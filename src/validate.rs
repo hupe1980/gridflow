@@ -1,0 +1,731 @@
+//! Validation: every problem of a grid, found before solving and reported at once.
+#![deny(clippy::indexing_slicing)]
+
+use crate::error::Problem;
+use crate::model::{
+    Connection, ElementKind as K, Id, Impedance, Line, Load, Model, Node, PowerSpec, Terminal,
+};
+use std::collections::{HashMap, HashSet};
+
+struct Check {
+    problems: Vec<Problem>,
+}
+
+impl Check {
+    fn push(
+        &mut self,
+        kind: K,
+        id: Option<Id>,
+        field: Option<&'static str>,
+        rule: &'static str,
+        message: impl Into<String>,
+        fix: impl Into<String>,
+    ) {
+        self.problems.push(Problem::new(kind, id, field, rule, message, fix));
+    }
+
+    fn finite(&mut self, kind: K, id: Id, field: &'static str, value: f64) -> bool {
+        if value.is_finite() {
+            true
+        } else {
+            self.push(
+                kind,
+                Some(id),
+                Some(field),
+                "not_finite",
+                format!("{value} is not a finite number"),
+                "give a finite value",
+            );
+            false
+        }
+    }
+
+    fn positive(&mut self, kind: K, id: Id, field: &'static str, value: f64) {
+        if self.finite(kind, id, field, value) && value <= 0.0 {
+            self.push(
+                kind,
+                Some(id),
+                Some(field),
+                "not_positive",
+                format!("{value} must be greater than zero"),
+                "give a positive value",
+            );
+        }
+    }
+
+    fn non_negative(&mut self, kind: K, id: Id, field: &'static str, value: f64) {
+        if self.finite(kind, id, field, value) && value < 0.0 {
+            self.push(
+                kind,
+                Some(id),
+                Some(field),
+                "negative",
+                format!("{value} must not be negative"),
+                "give zero or a positive value",
+            );
+        }
+    }
+
+    fn impedance(&mut self, kind: K, id: Id, field: &'static str, z: Impedance) {
+        if !(z.r.0.is_finite() && z.x.0.is_finite()) {
+            self.push(
+                kind,
+                Some(id),
+                Some(field),
+                "not_finite",
+                "the impedance is not finite",
+                "give finite r_ohm and x_ohm",
+            );
+        } else if z.r.0 < 0.0 {
+            self.push(
+                kind,
+                Some(id),
+                Some(field),
+                "negative",
+                "the resistance is negative",
+                "give r_ohm ≥ 0",
+            );
+        }
+    }
+
+    fn node<'a>(
+        &mut self,
+        nodes: &HashMap<Id, &'a Node>,
+        kind: K,
+        id: Id,
+        field: &'static str,
+        node: Id,
+    ) -> Option<&'a Node> {
+        let found = nodes.get(&node).copied();
+        if found.is_none() {
+            self.push(
+                kind,
+                Some(id),
+                Some(field),
+                "unknown_node",
+                format!("node {node} does not exist"),
+                "refer to the id of a node in the grid",
+            );
+        }
+        found
+    }
+}
+
+fn has_phases(node: &Node) -> bool {
+    Terminal::PHASES.iter().all(|t| node.terminals.contains(t))
+}
+
+/// Every problem of `model`; empty when it is valid.
+pub(crate) fn validate(model: &Model) -> Vec<Problem> {
+    let mut c = Check { problems: Vec::new() };
+    if !(model.frequency_hz.is_finite() && model.frequency_hz > 0.0) {
+        c.push(
+            K::Grid,
+            None,
+            Some("frequency_hz"),
+            "not_positive",
+            format!("frequency {} Hz is not a positive number", model.frequency_hz),
+            "give the system frequency, e.g. 50",
+        );
+    }
+
+    if model.sources.is_empty() && !model.nodes.is_empty() {
+        c.push(
+            K::Grid,
+            None,
+            Some("sources"),
+            "no_source",
+            "the grid has no source, so no node has a defined voltage",
+            "add a source (the feeding grid or transformer secondary) at the slack node",
+        );
+    }
+
+    // Ids unique across all kinds.
+    let mut seen: HashMap<Id, K> = HashMap::new();
+    let all = model
+        .nodes
+        .iter()
+        .map(|e| (K::Node, e.id))
+        .chain(model.lines.iter().map(|e| (K::Line, e.id)))
+        .chain(model.links.iter().map(|e| (K::Link, e.id)))
+        .chain(model.transformers.iter().map(|e| (K::Transformer, e.id)))
+        .chain(model.sources.iter().map(|e| (K::Source, e.id)))
+        .chain(model.loads.iter().map(|e| (K::Load, e.id)))
+        .chain(model.generators.iter().map(|e| (K::Generator, e.id)))
+        .chain(model.shunts.iter().map(|e| (K::Shunt, e.id)));
+    for (kind, id) in all {
+        if let Some(first) = seen.insert(id, kind) {
+            c.push(
+                kind,
+                Some(id),
+                Some("id"),
+                "duplicate_id",
+                format!("id {id} is also used by a {first}"),
+                "give every element its own id",
+            );
+        }
+    }
+
+    let mut nodes: HashMap<Id, &Node> = HashMap::new();
+    for n in &model.nodes {
+        nodes.entry(n.id).or_insert(n);
+        c.positive(K::Node, n.id, "u_rated_v", n.u_rated.0);
+        let unique: HashSet<_> = n.terminals.iter().collect();
+        if n.terminals.is_empty() || !n.terminals.iter().any(|t| t.phase_index().is_some()) {
+            c.push(
+                K::Node,
+                Some(n.id),
+                Some("terminals"),
+                "no_phase",
+                "the node has no phase terminal",
+                "list at least one of a, b, c",
+            );
+        }
+        if unique.len() != n.terminals.len() {
+            c.push(
+                K::Node,
+                Some(n.id),
+                Some("terminals"),
+                "duplicate_terminal",
+                "a terminal is listed twice",
+                "list each terminal once",
+            );
+        }
+        for (t, z) in &n.earthing {
+            if !n.terminals.contains(t) {
+                c.push(
+                    K::Node,
+                    Some(n.id),
+                    Some("earthing"),
+                    "unknown_terminal",
+                    format!("terminal {t} is earthed but not present"),
+                    "earth only terminals listed in terminals",
+                );
+            }
+            c.impedance(K::Node, n.id, "earthing", *z);
+        }
+    }
+
+    for l in &model.lines {
+        line(&mut c, &nodes, l);
+    }
+
+    for l in &model.links {
+        let a = c.node(&nodes, K::Link, l.id, "from", l.from);
+        let b = c.node(&nodes, K::Link, l.id, "to", l.to);
+        if l.from == l.to {
+            c.push(
+                K::Link,
+                Some(l.id),
+                Some("to"),
+                "same_node",
+                "both sides connect to the same node",
+                "connect two different nodes",
+            );
+        }
+        if let (Some(a), Some(b)) = (a, b) {
+            if !same_voltage(a, b) {
+                c.push(
+                    K::Link,
+                    Some(l.id),
+                    None,
+                    "voltage_mismatch",
+                    format!("nodes {} and {} have different rated voltages", a.id, b.id),
+                    "links connect nodes of equal rated voltage; use a transformer between voltage levels",
+                );
+            }
+            let (ta, tb): (HashSet<_>, HashSet<_>) =
+                (a.terminals.iter().collect(), b.terminals.iter().collect());
+            if ta != tb {
+                c.push(
+                    K::Link,
+                    Some(l.id),
+                    None,
+                    "terminal_mismatch",
+                    format!("nodes {} and {} have different terminals", a.id, b.id),
+                    "give both nodes the same terminals",
+                );
+            }
+        }
+    }
+
+    for t in &model.transformers {
+        let k = K::Transformer;
+        let a = c.node(&nodes, k, t.id, "from", t.from);
+        let b = c.node(&nodes, k, t.id, "to", t.to);
+        if t.from == t.to {
+            c.push(
+                k,
+                Some(t.id),
+                Some("to"),
+                "same_node",
+                "both sides connect to the same node",
+                "connect two different nodes",
+            );
+        }
+        for node in [a, b].into_iter().flatten() {
+            if !has_phases(node) {
+                c.push(
+                    k,
+                    Some(t.id),
+                    None,
+                    "missing_phase",
+                    format!("node {} lacks a phase terminal", node.id),
+                    "connect three-phase transformers to nodes with terminals a, b, c",
+                );
+            }
+        }
+        c.positive(k, t.id, "u1_v", t.u1.0);
+        c.positive(k, t.id, "u2_v", t.u2.0);
+        c.positive(k, t.id, "sn_va", t.sn.0);
+        if c.finite(k, t.id, "uk", t.uk) && !(t.uk > 0.0 && t.uk < 1.0) {
+            c.push(
+                k,
+                Some(t.id),
+                Some("uk"),
+                "out_of_range",
+                format!("uk = {} is outside (0, 1)", t.uk),
+                "give the relative short-circuit voltage, e.g. 0.04 for 4 %",
+            );
+        }
+        c.non_negative(k, t.id, "pk_w", t.pk.0);
+        if t.sn.0 > 0.0 && t.pk.0 / t.sn.0 > t.uk {
+            c.push(
+                k,
+                Some(t.id),
+                Some("pk_w"),
+                "out_of_range",
+                "pk_w / sn_va exceeds uk",
+                "copper losses cannot exceed uk · sn_va; check the units (W, VA)",
+            );
+        }
+        if c.finite(k, t.id, "i0", t.i0) && !(0.0..1.0).contains(&t.i0) {
+            c.push(
+                k,
+                Some(t.id),
+                Some("i0"),
+                "out_of_range",
+                format!("i0 = {} is outside [0, 1)", t.i0),
+                "give the relative no-load current, e.g. 0.005",
+            );
+        }
+        c.non_negative(k, t.id, "p0_w", t.p0.0);
+        if t.sn.0 > 0.0 && t.p0.0 / t.sn.0 > t.i0 {
+            c.push(
+                k,
+                Some(t.id),
+                Some("p0_w"),
+                "out_of_range",
+                "p0_w / sn_va exceeds i0",
+                "iron losses cannot exceed i0 · sn_va; give i0 or check the units",
+            );
+        }
+        if (-12..=12).contains(&t.clock) {
+            let delta =
+                (t.winding_from == crate::model::Winding::D) != (t.winding_to == crate::model::Winding::D);
+            if delta != (t.clock.rem_euclid(2) == 1) {
+                c.push(k, Some(t.id), Some("clock"), "clock_parity", format!("clock {} does not fit the windings", t.clock), "use an odd clock when exactly one side is delta (Dyn5, Yd11) and an even one otherwise (Yy0, Dd0)");
+            }
+        } else {
+            c.push(
+                k,
+                Some(t.id),
+                Some("clock"),
+                "out_of_range",
+                format!("clock {} is outside −12…12", t.clock),
+                "give the vector group's clock number, e.g. 5 for Dyn5",
+            );
+        }
+        if let Some(tap) = t.tap {
+            let (lo, hi) = (tap.min.min(tap.max), tap.min.max(tap.max));
+            if !(lo..=hi).contains(&tap.pos) {
+                c.push(
+                    k,
+                    Some(t.id),
+                    Some("tap"),
+                    "out_of_range",
+                    format!("tap position {} is outside {}…{}", tap.pos, tap.min, tap.max),
+                    "give a position between min and max",
+                );
+            }
+            if !(lo..=hi).contains(&tap.nom) {
+                c.push(
+                    k,
+                    Some(t.id),
+                    Some("tap"),
+                    "out_of_range",
+                    format!("nominal tap {} is outside {}…{}", tap.nom, tap.min, tap.max),
+                    "give a nominal position between min and max",
+                );
+            }
+            c.non_negative(k, t.id, "tap", tap.size.0);
+            let side_u = match tap.side {
+                crate::model::Side::From => t.u1.0,
+                crate::model::Side::To => t.u2.0,
+            };
+            let shift = f64::from(tap.pos - tap.nom) * tap.size.0;
+            if side_u + shift <= 0.0 {
+                c.push(
+                    k,
+                    Some(t.id),
+                    Some("tap"),
+                    "out_of_range",
+                    "the tapped winding voltage is not positive",
+                    "check tap size_v (volts per step) and the positions",
+                );
+            }
+        }
+        c.impedance(k, t.id, "earthing_from", t.earthing_from);
+        c.impedance(k, t.id, "earthing_to", t.earthing_to);
+        for (field, winding, earthing, node) in [
+            ("earthing_from", t.winding_from, t.earthing_from, a),
+            ("earthing_to", t.winding_to, t.earthing_to, b),
+        ] {
+            if earthing == crate::model::Impedance::default() {
+                continue;
+            }
+            let neutral = node.is_some_and(|n| n.terminals.contains(&Terminal::N));
+            if winding != crate::model::Winding::Yn || neutral {
+                c.push(
+                    k,
+                    Some(t.id),
+                    Some(field),
+                    "unused",
+                    if neutral {
+                        "the star point connects to the node's neutral, so this earthing is not used"
+                            .to_string()
+                    } else {
+                        format!(
+                            "a {} winding has no star point to earth",
+                            if winding == crate::model::Winding::D { "delta (d)" } else { "star (y)" }
+                        )
+                    },
+                    if neutral {
+                        "earth the neutral at the node (node earthing) instead"
+                    } else {
+                        "remove the earthing, or make the winding yn"
+                    },
+                );
+            }
+        }
+    }
+
+    for s in &model.sources {
+        let k = K::Source;
+        if let Some(node) = c.node(&nodes, k, s.id, "node", s.node) {
+            if !has_phases(node) {
+                c.push(
+                    k,
+                    Some(s.id),
+                    Some("node"),
+                    "missing_phase",
+                    format!("node {} lacks a phase terminal", node.id),
+                    "connect sources to nodes with terminals a, b, c",
+                );
+            }
+        }
+        c.positive(k, s.id, "u_ref_pu", s.u_ref_pu);
+        c.finite(k, s.id, "angle_rad", s.angle_rad);
+        c.positive(k, s.id, "sk_va", s.sk.0);
+        c.non_negative(k, s.id, "rx_ratio", s.rx_ratio);
+        c.positive(k, s.id, "z01_ratio", s.z01_ratio);
+    }
+
+    for (kind, list) in [(K::Load, &model.loads), (K::Generator, &model.generators)] {
+        for l in list {
+            appliance(&mut c, &nodes, kind, l);
+        }
+    }
+
+    for s in &model.shunts {
+        c.node(&nodes, K::Shunt, s.id, "node", s.node);
+        for (field, v) in [
+            ("g1_s", Some(s.g1.0)),
+            ("b1_s", Some(s.b1.0)),
+            ("g0_s", s.g0.map(|x| x.0)),
+            ("b0_s", s.b0.map(|x| x.0)),
+        ] {
+            if let Some(v) = v {
+                c.finite(K::Shunt, s.id, field, v);
+            }
+        }
+    }
+    c.problems
+}
+
+fn same_voltage(a: &Node, b: &Node) -> bool {
+    (a.u_rated.0 - b.u_rated.0).abs() <= 1e-9 * a.u_rated.0.abs().max(b.u_rated.0.abs())
+}
+
+fn line(c: &mut Check, nodes: &HashMap<Id, &Node>, l: &Line) {
+    let k = K::Line;
+    let a = c.node(nodes, k, l.id, "from", l.from);
+    let b = c.node(nodes, k, l.id, "to", l.to);
+    if l.from == l.to {
+        c.push(
+            k,
+            Some(l.id),
+            Some("to"),
+            "same_node",
+            "both sides connect to the same node",
+            "connect two different nodes",
+        );
+    }
+    if let (Some(a), Some(b)) = (a, b) {
+        if !same_voltage(a, b) {
+            c.push(
+                k,
+                Some(l.id),
+                None,
+                "voltage_mismatch",
+                format!("nodes {} and {} have different rated voltages", a.id, b.id),
+                "lines connect nodes of equal rated voltage; use a transformer between voltage levels",
+            );
+        }
+    }
+    if let Some(i) = l.i_rated {
+        c.positive(k, l.id, "i_rated_a", i.0);
+    }
+    match (&l.sequence, &l.matrix) {
+        (Some(s), None) => {
+            for (field, v) in
+                [("sequence.r1_ohm", s.r1.0), ("sequence.c1_f", s.c1.0), ("sequence.c0_f", s.c0.0)]
+            {
+                c.non_negative(k, l.id, field, v);
+            }
+            for (field, v) in
+                [("sequence.x1_ohm", s.x1.0), ("sequence.tan1", s.tan1), ("sequence.tan0", s.tan0)]
+            {
+                c.finite(k, l.id, field, v);
+            }
+            if s.r1.0 == 0.0 && s.x1.0 == 0.0 {
+                c.push(
+                    k,
+                    Some(l.id),
+                    Some("sequence.r1_ohm"),
+                    "zero_impedance",
+                    "r1 and x1 are both zero",
+                    "give the line impedance, or use a link for a zero-impedance connection",
+                );
+            }
+            match (s.r0, s.x0) {
+                (Some(r0), Some(x0)) => {
+                    c.non_negative(k, l.id, "sequence.r0_ohm", r0.0);
+                    c.finite(k, l.id, "sequence.x0_ohm", x0.0);
+                    if r0.0 == 0.0 && x0.0 == 0.0 {
+                        c.push(
+                            k,
+                            Some(l.id),
+                            Some("sequence.r0_ohm"),
+                            "zero_impedance",
+                            "r0 and x0 are both zero",
+                            "give the zero-sequence impedance",
+                        );
+                    }
+                }
+                (None, None) => {}
+                _ => c.push(
+                    k,
+                    Some(l.id),
+                    Some("sequence.r0_ohm"),
+                    "incomplete",
+                    "only one of r0_ohm and x0_ohm is given",
+                    "give both zero-sequence values or neither",
+                ),
+            }
+            for node in [a, b].into_iter().flatten() {
+                if !has_phases(node) {
+                    c.push(
+                        k,
+                        Some(l.id),
+                        Some("sequence"),
+                        "missing_phase",
+                        format!("node {} lacks a phase terminal", node.id),
+                        "sequence lines connect phases a, b, c; use matrix parameters for fewer conductors",
+                    );
+                }
+            }
+        }
+        (None, Some(m)) => {
+            let n = m.conductors.len();
+            let unique: HashSet<_> = m.conductors.iter().collect();
+            if n == 0 || n > 4 || unique.len() != n {
+                c.push(
+                    k,
+                    Some(l.id),
+                    Some("matrix.conductors"),
+                    "bad_conductors",
+                    "conductors must be 1 to 4 distinct terminals",
+                    "list the conductors in matrix order, e.g. [\"a\", \"b\", \"c\", \"n\"]",
+                );
+            }
+            for node in [a, b].into_iter().flatten() {
+                if let Some(t) = m.conductors.iter().find(|t| !node.terminals.contains(t)) {
+                    c.push(
+                        k,
+                        Some(l.id),
+                        Some("matrix.conductors"),
+                        "unknown_terminal",
+                        format!("node {} has no terminal {t}", node.id),
+                        "give the node that terminal or drop the conductor",
+                    );
+                }
+            }
+            let square = |mat: &Vec<Vec<f64>>| mat.len() == n && mat.iter().all(|r| r.len() == n);
+            let symmetric = |mat: &Vec<Vec<f64>>| {
+                (0..n).all(|i| {
+                    (0..n).all(|j| {
+                        let x = mat.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0);
+                        let y = mat.get(j).and_then(|r| r.get(i)).copied().unwrap_or(0.0);
+                        (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1e-300)
+                    })
+                })
+            };
+            let mut mats = vec![("matrix.r_ohm", &m.r_ohm), ("matrix.x_ohm", &m.x_ohm)];
+            if let Some(cf) = &m.c_f {
+                mats.push(("matrix.c_f", cf));
+            }
+            for (field, mat) in mats {
+                if !square(mat) {
+                    c.push(
+                        k,
+                        Some(l.id),
+                        Some(field),
+                        "not_square",
+                        format!("the matrix is not {n} × {n}"),
+                        "give one row and one column per conductor",
+                    );
+                } else if mat.iter().flatten().any(|v| !v.is_finite()) {
+                    c.push(
+                        k,
+                        Some(l.id),
+                        Some(field),
+                        "not_finite",
+                        "the matrix has a non-finite entry",
+                        "give finite values",
+                    );
+                } else if !symmetric(mat) {
+                    c.push(
+                        k,
+                        Some(l.id),
+                        Some(field),
+                        "not_symmetric",
+                        "the matrix is not symmetric",
+                        "give a symmetric matrix",
+                    );
+                }
+            }
+            if square(&m.r_ohm) && square(&m.x_ohm) {
+                for i in 0..n {
+                    let r = m.r_ohm.get(i).and_then(|row| row.get(i)).copied().unwrap_or(0.0);
+                    let x = m.x_ohm.get(i).and_then(|row| row.get(i)).copied().unwrap_or(0.0);
+                    let name = m.conductors.get(i).map_or_else(|| format!("{}", i + 1), ToString::to_string);
+                    if r < 0.0 {
+                        c.push(
+                            k,
+                            Some(l.id),
+                            Some("matrix.r_ohm"),
+                            "negative",
+                            format!("conductor {name} has a negative self resistance {r} Ω"),
+                            "give a non-negative self resistance per conductor",
+                        );
+                    } else if r == 0.0 && x == 0.0 {
+                        c.push(
+                            k,
+                            Some(l.id),
+                            Some("matrix.r_ohm"),
+                            "zero_impedance",
+                            format!("conductor {name} has no self impedance"),
+                            "give a positive self impedance per conductor",
+                        );
+                    }
+                }
+            }
+        }
+        _ => c.push(
+            k,
+            Some(l.id),
+            None,
+            "parameters",
+            "a line needs exactly one of sequence and matrix",
+            "give sequence parameters (r1_ohm, x1_ohm, …) or a matrix",
+        ),
+    }
+}
+
+fn appliance(c: &mut Check, nodes: &HashMap<Id, &Node>, kind: K, l: &Load) {
+    let node = c.node(nodes, kind, l.id, "node", l.node);
+    let phases: Vec<Terminal> = match (&l.phases, node) {
+        (Some(p), _) => p.clone(),
+        (None, Some(n)) => n.terminals.iter().copied().filter(|t| t.phase_index().is_some()).collect(),
+        (None, None) => Terminal::PHASES.to_vec(),
+    };
+    let unique: HashSet<_> = phases.iter().collect();
+    if phases.is_empty() || unique.len() != phases.len() || phases.contains(&Terminal::N) {
+        c.push(
+            kind,
+            Some(l.id),
+            Some("phases"),
+            "bad_phases",
+            "phases must be distinct phase terminals",
+            "list some of a, b, c once each",
+        );
+    }
+    if let Some(n) = node {
+        if let Some(t) = phases.iter().find(|t| !n.terminals.contains(t)) {
+            c.push(
+                kind,
+                Some(l.id),
+                Some("phases"),
+                "unknown_terminal",
+                format!("node {} has no terminal {t}", n.id),
+                "connect to phases the node has",
+            );
+        }
+    }
+    let count = match l.connection {
+        Connection::Wye => phases.len(),
+        Connection::Delta => match phases.len() {
+            2 => 1,
+            3 => 3,
+            _ => {
+                c.push(
+                    kind,
+                    Some(l.id),
+                    Some("connection"),
+                    "bad_phases",
+                    "a delta connection needs two or three phases",
+                    "connect delta elements between two or three phases",
+                );
+                0
+            }
+        },
+    };
+    for (field, spec) in [("p_w", &l.p), ("q_var", &l.q)] {
+        match spec {
+            PowerSpec::Total(v) => {
+                c.finite(kind, l.id, field, *v);
+            }
+            PowerSpec::PerPhase(values) => {
+                if values.iter().any(|v| !v.is_finite()) {
+                    c.push(
+                        kind,
+                        Some(l.id),
+                        Some(field),
+                        "not_finite",
+                        "a value is not finite",
+                        "give finite values",
+                    );
+                }
+                if count > 0 && values.len() != count {
+                    c.push(kind, Some(l.id), Some(field), "wrong_length", format!("{} for {}", plural(values.len(), "value"), plural(count, "phase connection")), "give one value per phase (wye) or per phase pair ab, bc, ca (delta), or a single total");
+                }
+            }
+        }
+    }
+}
+
+/// `n thing` or `n things`.
+pub(crate) fn plural(n: usize, thing: &str) -> String {
+    if n == 1 { format!("1 {thing}") } else { format!("{n} {thing}s") }
+}

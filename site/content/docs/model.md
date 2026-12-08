@@ -1,0 +1,186 @@
++++
+title = "Grid model"
+description = "The gridflow JSON format: nodes and their conductors, lines, links, transformers, sources, loads, generators and shunts."
+weight = 20
++++
+
+A grid is one JSON object with a list per element kind. Every element has an `id`, unique
+across all kinds. Every field names its unit (`_v`, `_w`, `_var`, `_va`, `_ohm`, `_f`,
+`_s`, `_a`, `_rad`, `_pu`); a field without a suffix is a ratio. Unknown fields are refused
+by name, so a typo never passes silently. In Rust the same structure is
+[`gridflow::Model`](https://docs.rs/gridflow/latest/gridflow/model/struct.Model.html).
+
+```json
+{
+  "frequency_hz": 50,
+  "nodes": [], "lines": [], "links": [], "transformers": [],
+  "sources": [], "loads": [], "generators": [], "shunts": []
+}
+```
+
+All lists are optional; `frequency_hz` defaults to 50.
+
+## Conductors and earthing
+
+A node is a set of conductor terminals: phases `a`, `b`, `c` and the neutral `n`. A
+three-wire node (`["a", "b", "c"]`, the default) refers its phases to earth. A four-wire
+node (`["a", "b", "c", "n"]`) carries a neutral, which is a conductor with its own voltage
+unless the node earths it. Earthing is per terminal and either solid or through an
+impedance:
+
+```json
+{"id": 7, "u_rated_v": 400, "terminals": ["a", "b", "c", "n"],
+ "earthing": {"n": {"r_ohm": 10.0}}}
+```
+
+`{}` (or `{"r_ohm": 0}`) is a solid connection. Neutral voltages, neutral currents and
+earth-return currents are results, not assumptions. A neutral with no path to earth or to a
+source is refused when solving (`floating_conductor`): its voltage would be undefined. A
+three-wire part of the grid fed only through `d` or `y` windings (an isolated network) is
+referenced to earth by a negligible symmetric capacitance (1 var per phase), standing in
+for its cables' capacitance: line-to-line values are exact and the phases sit near 1 pu to
+earth.
+
+| Node field | Unit | Default | |
+|---|---|---|---|
+| `id` | | required | |
+| `u_rated_v` | V | required | nominal line-to-line voltage; the per-unit base is `u_rated_v/√3` |
+| `terminals` | | `["a","b","c"]` | conductors present |
+| `earthing` | | none | terminal → `{"r_ohm", "x_ohm"}` |
+
+## Lines and cables
+
+A line is a pi model, given either by **sequence** values (a balanced, transposed line over
+phases a, b, c) or by full **matrices** over any conductors, neutral included. Values are
+totals for the line's length.
+
+```json
+{"id": 30, "from": 2, "to": 3, "i_rated_a": 270,
+ "sequence": {"r1_ohm": 0.0627, "x1_ohm": 0.0242, "c1_f": 0, "r0_ohm": 0.25, "x0_ohm": 0.097}}
+```
+
+```json
+{"id": 31, "from": 3, "to": 4,
+ "matrix": {"conductors": ["a", "b", "c", "n"],
+            "r_ohm": [[0.2, 0.05, 0.05, 0.05], [0.05, 0.2, 0.05, 0.05], [0.05, 0.05, 0.2, 0.05], [0.05, 0.05, 0.05, 0.2]],
+            "x_ohm": [[0.08, 0.03, 0.03, 0.03], [0.03, 0.08, 0.03, 0.03], [0.03, 0.03, 0.08, 0.03], [0.03, 0.03, 0.03, 0.08]]}}
+```
+
+| Line field | Unit | Default | |
+|---|---|---|---|
+| `from`, `to` | | required | node ids |
+| `from_status`, `to_status` | | `true` | side connected |
+| `sequence.r1_ohm`, `x1_ohm` | Ω | required | positive sequence |
+| `sequence.c1_f`, `tan1` | F, – | 0 | positive-sequence shunt capacitance, loss factor |
+| `sequence.r0_ohm`, `x0_ohm` | Ω | none | zero sequence; required for an asymmetric solve |
+| `sequence.c0_f`, `tan0` | F, – | 0 | zero-sequence shunt |
+| `matrix.conductors` | | required | matrix order; present at both nodes |
+| `matrix.r_ohm`, `x_ohm` | Ω | required | series matrices |
+| `matrix.c_f` | F | none | nodal shunt capacitance matrix |
+| `i_rated_a` | A | none | for `loading` |
+
+A matrix line whose neutral is not Kron-reduced keeps the neutral as a conductor, so a
+four-wire feeder computes neutral voltage rise and neutral current. A symmetric solve uses
+the positive sequence of a matrix line and needs all three phases.
+
+## Links
+
+A link is a zero-impedance connection (a busbar coupler, a closed switch); the nodes it
+joins become one electrical node. Link currents are reported per conductor.
+
+| Link field | Default | |
+|---|---|---|
+| `from`, `to` | required | node ids |
+| `from_status`, `to_status` | `true` | a link with an open side is open |
+
+## Transformers
+
+A two-winding, three-phase transformer, given by nameplate values.
+
+```json
+{"id": 20, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 400000,
+ "uk": 0.04, "pk_w": 4600, "i0": 0.005, "p0_w": 600,
+ "winding_from": "d", "winding_to": "yn", "clock": 5,
+ "tap": {"side": "from", "pos": 0, "min": -2, "max": 2, "nom": 0, "size_v": 250}}
+```
+
+| Transformer field | Unit | Default | |
+|---|---|---|---|
+| `u1_v`, `u2_v` | V | required | rated line-to-line voltages of side 1 (`from`) and 2 (`to`) |
+| `sn_va` | VA | required | rated power |
+| `uk` | – | required | short-circuit voltage (0.04 = 4 %) |
+| `pk_w` | W | 0 | short-circuit losses |
+| `i0`, `p0_w` | –, W | 0 | no-load current and losses |
+| `winding_from`, `winding_to` | | required | `y`, `yn` or `d` |
+| `clock` | | required | side 2 lags side 1 by 30° × clock |
+| `tap` | | none | `side`, `pos`, `min`, `max`, `nom`, `size_v` (volts per step) |
+| `earthing_from`, `earthing_to` | Ω | solid | star-point earthing of a `yn` side whose node has no neutral |
+| `from_status`, `to_status` | | `true` | |
+
+A `yn` winding at a four-wire node connects its star point to the node's neutral. Every
+standard vector group (Dyn5, Dyn11, Yyn0, Yd11, YNyn0, …) is supported, symmetric and
+asymmetric; the phase shift is exact in both. `loading` is the largest phase current of
+either side over its rated current `sn_va/(√3·u_v)`, so unbalance is not averaged away.
+
+## Sources
+
+An external grid: an ideal voltage behind its short-circuit impedance, star point earthed.
+
+| Source field | Unit | Default | |
+|---|---|---|---|
+| `node` | | required | |
+| `u_ref_pu` | pu | 1.0 | voltage magnitude over the node's base |
+| `angle_rad` | rad | 0 | angle of phase a |
+| `sk_va` | VA | 1e10 | short-circuit power |
+| `rx_ratio` | – | 0.1 | R/X of the source impedance |
+| `z01_ratio` | – | 1.0 | zero- over positive-sequence impedance |
+| `status` | | `true` | |
+
+## Loads and generators
+
+Loads consume, generators produce; both share one shape. Power is a total, split evenly
+over the phases, or one value per phase connection.
+
+```json
+{"id": 40, "node": 3, "p_w": 90000, "q_var": 20000}
+{"id": 41, "node": 7, "phases": ["a"], "p_w": 3000}
+{"id": 42, "node": 7, "connection": "delta", "p_w": [1000, 2000, 1500], "model": "impedance"}
+{"id": 43, "node": 7, "connection": "delta", "phases": ["a", "b"], "p_w": 2000}
+```
+
+| Load field | Unit | Default | |
+|---|---|---|---|
+| `node` | | required | |
+| `p_w`, `q_var` | W, var | 0 | a number (total) or a list (per phase connection) |
+| `phases` | | all phases of the node | `["a"]` is single-phase |
+| `connection` | | `wye` | `wye`: phase to neutral (to earth without a neutral); `delta`: phase to phase |
+| `model` | | `power` | `power`, `current` or `impedance` (power ∝ voltage⁰, ¹, ²) |
+| `status` | | `true` | |
+
+A delta element over two phases is one connection between them; over three phases it is
+a–b, b–c, c–a.
+
+## Shunts
+
+An admittance to earth (a capacitor bank, a reactor).
+
+| Shunt field | Unit | Default | |
+|---|---|---|---|
+| `node` | | required | |
+| `g1_s`, `b1_s` | S | 0 | positive sequence |
+| `g0_s`, `b0_s` | S | positive sequence | zero sequence |
+| `status` | | `true` | |
+
+## Validation
+
+Loading checks the whole grid and reports every problem at once: unknown or duplicate ids,
+a missing source, non-positive ratings, missing data for an asymmetric solve, phases a node
+does not have, unused earthing and more, each with the element, the field, a rule name and
+a fix. Solving adds the checks that depend on the symmetry, such as floating neutrals.
+Malformed JSON (a misspelt field, a wrong type) stops at the first error, with its line
+and column.
+Limits (256 MiB of input, a million elements, a million scenarios) refuse oversized input
+before it is parsed; `Grid::with_limits` sets others.
+
+Elements switched off, or in a part of the grid no source energizes, stay in the result
+tables with `energized` false and zero values.

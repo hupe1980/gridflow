@@ -1,0 +1,173 @@
+//! Current-injection Newton–Raphson in rectangular coordinates.
+//!
+//! Unknowns are the real and imaginary parts of every free pin voltage; the mismatch is the
+//! current balance `F(V) = Y_LL·V − b − i(V)` (Garcia, Pereira, Carneiro, da Costa & Martins
+//! 2000, IEEE TPWRS 15(2); four conductors: Penido, de Araujo, Carneiro, Pereira & Garcia 2008,
+//! IEEE TPWRS 23(2)). The Jacobian is the real form of `Y_LL` plus the load derivatives, which
+//! for `I = conj(S_n)·(|u|/u_n)^k / ū` are `∂I/∂u = conj(S_n)/u_n^k·(k/2)·|u|^{k−2}` and
+//! `∂I/∂ū = conj(S_n)/u_n^k·|u|^k/ū²·(k/2 − 1)` (Wirtinger calculus: Kreutz-Delgado 2009,
+//! arXiv:0906.4835, §4). Steps are damped by backtracking on ‖F‖₂ (Armijo, factor ½, at most
+//! 10 halvings; Dennis & Schnabel 1996, *Numerical Methods for Unconstrained Optimization and
+//! Nonlinear Equations*, §6.3).
+
+use super::fixed_point::State;
+use super::{Case, Prepared, inject, pin_voltage};
+use crate::error::StopReason;
+use crate::linalg::Pattern;
+use crate::network::{Injection, Pin};
+use faer::MatMut;
+use num_complex::Complex64 as C;
+
+/// The real Jacobian pattern: 2×2 blocks of `Y_LL` then of every load connection.
+pub(crate) fn pattern(prep: &Prepared) -> Option<Pattern> {
+    let net = &prep.network;
+    let mut entries = Vec::with_capacity(4 * net.y_entries.len() + 16 * net.injections.len());
+    for &(r, c) in &net.y_entries {
+        entries.extend([(2 * r, 2 * c), (2 * r, 2 * c + 1), (2 * r + 1, 2 * c), (2 * r + 1, 2 * c + 1)]);
+    }
+    for inj in &net.injections {
+        for (a, b) in blocks(inj) {
+            entries.extend([(2 * a, 2 * b), (2 * a, 2 * b + 1), (2 * a + 1, 2 * b), (2 * a + 1, 2 * b + 1)]);
+        }
+    }
+    Pattern::new(2 * net.free_base.len(), &entries).ok()
+}
+
+/// The Jacobian blocks a load connection touches, with their sign, in a fixed order.
+fn blocks(inj: &Injection) -> impl Iterator<Item = (usize, usize)> {
+    let free = |p: Pin| if let Pin::Free(i) = p { Some(i) } else { None };
+    let (a, b) = (free(inj.from), free(inj.to));
+    [(a, a), (a, b), (b, a), (b, b)].into_iter().filter_map(|(x, y)| Some((x?, y?)))
+}
+
+fn signed_blocks(inj: &Injection) -> impl Iterator<Item = f64> {
+    let free = |p: Pin| matches!(p, Pin::Free(_));
+    let (a, b) = (free(inj.from), free(inj.to));
+    [(a, a, 1.0), (a, b, -1.0), (b, a, -1.0), (b, b, 1.0)]
+        .into_iter()
+        .filter_map(|(x, y, s)| (x && y).then_some(s))
+}
+
+/// Real 2×2 derivative block of a load current with respect to its across-voltage.
+fn derivative(inj: &Injection, s: C, u: C) -> [[f64; 2]; 2] {
+    let r = u.norm();
+    if r == 0.0 {
+        return [[0.0; 2]; 2];
+    }
+    let k = f64::from(inj.k);
+    let c = s.conj() / inj.vn.powi(i32::from(inj.k));
+    let a = c * (k / 2.0) * r.powf(k - 2.0);
+    let b = c * r.powf(k) / (u.conj() * u.conj()) * (k / 2.0 - 1.0);
+    let (p, m) = (a + b, a - b);
+    [[p.re, -m.im], [p.im, m.re]]
+}
+
+fn mismatch(prep: &Prepared, case: &Case, v: &[C], inj: &mut [C], f: &mut [C]) -> f64 {
+    let net = &prep.network;
+    inject(net, &case.s, &case.fixed, v, inj);
+    for (i, x) in f.iter_mut().enumerate() {
+        *x = -case.b[i] - inj[i];
+    }
+    for (&(r, c), &y) in net.y_entries.iter().zip(&net.y_values) {
+        f[r] += y * v[c];
+    }
+    f.iter().map(C::norm_sqr).sum::<f64>().sqrt()
+}
+
+/// Outcome of a Newton attempt.
+pub(crate) struct Outcome {
+    pub x: Vec<C>,
+    pub iterations: u32,
+    pub residuals: Vec<f64>,
+    pub state: State,
+    pub worst: usize,
+}
+
+/// Newton from `x0` until the largest step is below `tolerance` (per unit).
+pub(crate) fn solve(prep: &Prepared, case: &Case, x0: Vec<C>, tolerance: f64, limit: u32) -> Outcome {
+    let net = &prep.network;
+    let n = net.free_base.len();
+    let mut out = Outcome { x: x0, iterations: 0, residuals: Vec::new(), state: State::Running, worst: 0 };
+    let Some(pattern) = prep.jacobian() else {
+        out.state = State::Failed(StopReason::Singular);
+        return out;
+    };
+    let mut inj = vec![C::new(0.0, 0.0); n];
+    let mut f = vec![C::new(0.0, 0.0); n];
+    let mut trial = vec![C::new(0.0, 0.0); n];
+    let mut base_values: Vec<f64> = Vec::with_capacity(4 * net.y_values.len());
+    for y in &net.y_values {
+        base_values.extend([y.re, -y.im, y.im, y.re]);
+    }
+    let mut values = base_values.clone();
+    let mut rhs = vec![0.0f64; 2 * n];
+    let mut norm = mismatch(prep, case, &out.x, &mut inj, &mut f);
+    while out.iterations < limit {
+        values.truncate(base_values.len());
+        values.copy_from_slice(&base_values);
+        for (inj, &s) in net.injections.iter().zip(&case.s) {
+            let u = pin_voltage(inj.from, &out.x, &case.fixed) - pin_voltage(inj.to, &out.x, &case.fixed);
+            let d = derivative(inj, s, u);
+            for sign in signed_blocks(inj) {
+                values.extend([sign * d[0][0], sign * d[0][1], sign * d[1][0], sign * d[1][1]]);
+            }
+        }
+        let Ok(factor) = pattern.factor(&values) else {
+            out.state = State::Failed(StopReason::Singular);
+            return out;
+        };
+        for i in 0..n {
+            rhs[2 * i] = -f[i].re;
+            rhs[2 * i + 1] = -f[i].im;
+        }
+        factor.solve(MatMut::from_column_major_slice_mut(&mut rhs, 2 * n, 1));
+        if rhs.iter().any(|x| !x.is_finite()) {
+            out.state = State::Failed(StopReason::Singular);
+            out.iterations += 1;
+            out.residuals.push(f64::INFINITY);
+            return out;
+        }
+        // The full step decides convergence; damping only shortens it.
+        let mut full: f64 = 0.0;
+        for i in 0..n {
+            let d = C::new(rhs[2 * i], rhs[2 * i + 1]).norm();
+            if d > full {
+                full = d;
+                out.worst = i;
+            }
+        }
+        if full <= tolerance {
+            // The full Newton step estimates the remaining error: converged.
+            for i in 0..n {
+                out.x[i] += C::new(rhs[2 * i], rhs[2 * i + 1]);
+            }
+            out.iterations += 1;
+            out.residuals.push(full);
+            out.state = State::Converged;
+            return out;
+        }
+        // Backtracking line search on ‖F‖₂.
+        let mut alpha = 1.0;
+        let mut trial_norm = f64::INFINITY;
+        for _ in 0..=10 {
+            for i in 0..n {
+                trial[i] = out.x[i] + alpha * C::new(rhs[2 * i], rhs[2 * i + 1]);
+            }
+            trial_norm = mismatch(prep, case, &trial, &mut inj, &mut f);
+            if trial_norm.is_finite() && trial_norm <= (1.0 - 1e-4 * alpha) * norm {
+                break;
+            }
+            alpha *= 0.5;
+        }
+        out.x.copy_from_slice(&trial);
+        norm = trial_norm;
+        out.iterations += 1;
+        out.residuals.push(full);
+        if !full.is_finite() || !norm.is_finite() {
+            out.state = State::Failed(StopReason::NonFinite);
+            return out;
+        }
+    }
+    out.state = State::Failed(StopReason::IterationLimit);
+    out
+}

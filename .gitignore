@@ -13,3 +13,13 @@ target/
 
 # The built documentation site
 /site/public/
+
+# Python build and tool output (python/)
+__pycache__/
+*.so
+*.pyd
+/python/dist/
+/python/.pytest_cache/
+/python/.ruff_cache/
+/python/.mypy_cache/
+/oracle/.venv/

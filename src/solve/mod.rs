@@ -1,0 +1,404 @@
+//! Solving: options, the automatic choice of symmetry and method, and the solve itself.
+
+pub(crate) mod anderson;
+pub(crate) mod batch;
+pub(crate) mod fixed_point;
+pub(crate) mod newton;
+
+use crate::error::{Attempt, Error, NotConverged, SolveMethod, StopReason};
+use crate::linalg::{Factor, Pattern};
+use crate::model::{Connection, Model, PowerSpec, Terminal};
+use crate::network::{Network, Owner, Pin};
+use fixed_point::{Column, State};
+use num_complex::Complex64 as C;
+use std::sync::OnceLock;
+
+/// Symmetric (positive sequence, one conductor per node) or asymmetric (every conductor).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Symmetry {
+    /// Asymmetric when the grid has a node with a neutral, without all three phases or with
+    /// an earthing, a matrix line, or an unbalanced load or generator; symmetric otherwise.
+    #[default]
+    Auto,
+    /// Balanced positive sequence: every load is spread evenly over the three phases.
+    Symmetric,
+    /// Every conductor, unbalanced loads, neutral and earthing.
+    Asymmetric,
+}
+
+impl Symmetry {
+    /// `auto`, `symmetric` or `asymmetric`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Symmetry::Auto => "auto",
+            Symmetry::Symmetric => "symmetric",
+            Symmetry::Asymmetric => "asymmetric",
+        }
+    }
+
+    /// The symmetry `Auto` resolves to for `model`.
+    #[must_use]
+    pub fn resolve(self, model: &Model) -> Symmetry {
+        match self {
+            Symmetry::Auto if needs_asymmetric(model) => Symmetry::Asymmetric,
+            Symmetry::Auto => Symmetry::Symmetric,
+            s => s,
+        }
+    }
+}
+
+fn needs_asymmetric(model: &Model) -> bool {
+    let balanced = |spec: &PowerSpec| match spec {
+        PowerSpec::Total(_) => true,
+        PowerSpec::PerPhase(v) => v.windows(2).all(|w| w.first() == w.get(1)) && v.len() == 3,
+    };
+    // Any earthing at a node: on a neutral it needs the conductor model; on a phase it is an
+    // unbalanced connection to earth that a symmetric solve cannot represent.
+    model.nodes.iter().any(|n| {
+        n.has_neutral() || !n.earthing.is_empty() || !Terminal::PHASES.iter().all(|t| n.terminals.contains(t))
+    }) || model.lines.iter().any(|l| l.matrix.is_some())
+        || model.loads.iter().chain(&model.generators).any(|l| {
+            !balanced(&l.p)
+                || !balanced(&l.q)
+                || l.phases.as_ref().is_some_and(|p| p.len() != 3)
+                || (l.connection == Connection::Delta && l.phases.as_ref().is_some_and(|p| p.len() != 3))
+        })
+}
+
+/// Which numerical method to use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Method {
+    /// Fixed point (accelerated); Newton when it does not converge.
+    #[default]
+    Auto,
+    /// Fixed point only.
+    FixedPoint,
+    /// Newton only.
+    Newton,
+}
+
+/// How to solve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    /// Symmetric, asymmetric or automatic (default).
+    pub symmetry: Symmetry,
+    /// Fixed point, Newton or automatic (default).
+    pub method: Method,
+    /// Largest voltage change per iteration at convergence, per unit (default 1e-8).
+    pub tolerance: f64,
+    /// Iteration limit per method (default 100 for the fixed point, 20 for Newton).
+    pub max_iterations: Option<u32>,
+    /// Anderson acceleration of the fixed point (default on).
+    pub acceleration: bool,
+    /// Worker threads for batches (default: all cores). Results do not depend on it.
+    pub threads: Option<usize>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            symmetry: Symmetry::Auto,
+            method: Method::Auto,
+            tolerance: 1e-8,
+            max_iterations: None,
+            acceleration: true,
+            threads: None,
+        }
+    }
+}
+
+impl Options {
+    /// These options with the given symmetry.
+    #[must_use]
+    pub fn symmetry(self, symmetry: Symmetry) -> Options {
+        Options { symmetry, ..self }
+    }
+
+    /// These options with the given method.
+    #[must_use]
+    pub fn method(self, method: Method) -> Options {
+        Options { method, ..self }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        if !(self.tolerance.is_finite() && self.tolerance > 0.0) {
+            return Err(Error::invalid(crate::error::Problem::new(
+                crate::model::ElementKind::Grid,
+                None,
+                Some("tolerance"),
+                "not_positive",
+                format!("tolerance {} is not a positive number", self.tolerance),
+                "give a tolerance in per unit, e.g. 1e-8",
+            )));
+        }
+        if self.max_iterations == Some(0) {
+            return Err(Error::invalid(crate::error::Problem::new(
+                crate::model::ElementKind::Grid,
+                None,
+                Some("max_iterations"),
+                "not_positive",
+                "max_iterations 0 allows no iteration",
+                "give at least 1, or none for the defaults (100 fixed point, 20 Newton)",
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn limit(&self, method: SolveMethod) -> u32 {
+        self.max_iterations.unwrap_or(match method {
+            SolveMethod::FixedPoint => 100,
+            SolveMethod::Newton => 20,
+        })
+    }
+}
+
+/// A network with its factorisations, built once per grid and mode.
+pub(crate) struct Prepared {
+    pub network: Network,
+    pattern: Option<Pattern>,
+    factor: Option<Factor<C>>,
+    jacobian: OnceLock<Option<Pattern>>,
+}
+
+impl Prepared {
+    pub fn new(network: Network) -> Prepared {
+        let n = network.free_base.len();
+        let pattern = Pattern::new(n, &network.y_entries).ok();
+        let factor = pattern.as_ref().and_then(|p| p.factor(&network.y_values).ok());
+        Prepared { network, pattern, factor, jacobian: OnceLock::new() }
+    }
+
+    pub fn factor(&self) -> Option<&Factor<C>> {
+        let _ = &self.pattern;
+        self.factor.as_ref()
+    }
+
+    pub fn jacobian(&self) -> Option<&Pattern> {
+        self.jacobian.get_or_init(|| newton::pattern(self)).as_ref()
+    }
+
+    pub fn size(&self) -> usize {
+        self.network.free_base.len()
+    }
+}
+
+/// The inputs that change between scenarios: load powers, source voltages, statuses.
+#[derive(Clone, Debug)]
+pub(crate) struct Case {
+    /// Power per injection (per unit).
+    pub s: Vec<C>,
+    /// Fixed pin voltages (per unit).
+    pub fixed: Vec<C>,
+    /// `−Y_LS·V_S`.
+    pub b: Vec<C>,
+    /// Per appliance: switched on.
+    pub status: Vec<bool>,
+}
+
+impl Case {
+    pub fn base(net: &Network, model: &Model) -> Case {
+        let _ = model;
+        let status = net.appliances.iter().map(|a| a.status).collect();
+        let mut case = Case {
+            s: net.injections.iter().map(|i| i.s).collect(),
+            fixed: net.fixed.clone(),
+            b: Vec::new(),
+            status,
+        };
+        case.update_b(net);
+        case
+    }
+
+    pub fn update_b(&mut self, net: &Network) {
+        self.b = vec![C::new(0.0, 0.0); net.free_base.len()];
+        for &(r, c, y) in &net.ys {
+            self.b[r] -= y * self.fixed[c];
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn pin_voltage(pin: Pin, v: &[C], fixed: &[C]) -> C {
+    match pin {
+        Pin::Free(i) => v.get(i).copied().unwrap_or_default(),
+        Pin::Fixed(i) => fixed.get(i).copied().unwrap_or_default(),
+        Pin::Earth | Pin::Open => C::new(0.0, 0.0),
+    }
+}
+
+/// Current drawn by a load connection at across-voltage `u` (per unit), ZIP model
+/// `I = conj(S_n)·(|u|/u_n)^k / ū` (IEEE Task Force on Load Representation 1993, IEEE TPWRS
+/// 8(2)).
+#[inline]
+pub(crate) fn load_current(k: u8, vn: f64, s: C, u: C) -> C {
+    if u == C::new(0.0, 0.0) {
+        return C::new(0.0, 0.0);
+    }
+    let i = s.conj() / u.conj();
+    match k {
+        0 => i,
+        1 => i * (u.norm() / vn),
+        _ => i * (u.norm_sqr() / (vn * vn)),
+    }
+}
+
+/// Currents injected into the free pins by all load connections at voltages `v`.
+pub(crate) fn inject(net: &Network, s: &[C], fixed: &[C], v: &[C], out: &mut [C]) {
+    out.fill(C::new(0.0, 0.0));
+    for (inj, &s) in net.injections.iter().zip(s) {
+        if s == C::new(0.0, 0.0) {
+            continue;
+        }
+        let u = pin_voltage(inj.from, v, fixed) - pin_voltage(inj.to, v, fixed);
+        let i = load_current(inj.k, inj.vn, s, u);
+        if let Pin::Free(a) = inj.from {
+            out[a] -= i;
+        }
+        if let Pin::Free(b) = inj.to {
+            out[b] += i;
+        }
+    }
+}
+
+/// A converged state and how it was reached.
+#[derive(Clone, Debug)]
+pub(crate) struct Converged {
+    pub v: Vec<C>,
+    pub method: SolveMethod,
+    pub iterations: u32,
+    pub residuals: Vec<f64>,
+}
+
+pub(crate) fn attempt(
+    net: &Network,
+    method: SolveMethod,
+    state: State,
+    iterations: u32,
+    residual: f64,
+    worst: usize,
+) -> Attempt {
+    let reason = match state {
+        State::Failed(r) => r,
+        _ => StopReason::IterationLimit,
+    };
+    let worst = match net.free_owner.get(worst) {
+        Some(Owner::Node(id, t)) => Some((*id, *t)),
+        _ => None,
+    };
+    Attempt { method, reason, iterations, residual, worst }
+}
+
+/// The no-load solution `Y_LL⁻¹·b`.
+pub(crate) fn no_load(prep: &Prepared, case: &Case) -> Option<Vec<C>> {
+    let mut x = case.b.clone();
+    prep.factor()?.solve_vec(&mut x);
+    x.iter().all(|z| z.re.is_finite() && z.im.is_finite()).then_some(x)
+}
+
+fn singular(options: &Options, method: SolveMethod) -> Error {
+    Error::NotConverged(Box::new(NotConverged {
+        tolerance: options.tolerance,
+        attempts: vec![Attempt {
+            method,
+            reason: StopReason::Singular,
+            iterations: 0,
+            residual: f64::INFINITY,
+            worst: None,
+        }],
+    }))
+}
+
+/// Newton for one case, after `attempts` failed.
+pub(crate) fn newton_attempt(
+    prep: &Prepared,
+    case: &Case,
+    options: &Options,
+    mut attempts: Vec<Attempt>,
+) -> Result<Converged, Error> {
+    let x0 = no_load(prep, case).unwrap_or_else(|| vec![C::new(1.0, 0.0); prep.size()]);
+    let out = newton::solve(prep, case, x0, options.tolerance, options.limit(SolveMethod::Newton));
+    if out.state == State::Converged {
+        return Ok(Converged {
+            v: out.x,
+            method: SolveMethod::Newton,
+            iterations: out.iterations,
+            residuals: out.residuals,
+        });
+    }
+    let last = out.residuals.last().copied().unwrap_or(f64::INFINITY);
+    attempts.push(attempt(&prep.network, SolveMethod::Newton, out.state, out.iterations, last, out.worst));
+    Err(Error::NotConverged(Box::new(NotConverged { tolerance: options.tolerance, attempts })))
+}
+
+/// Solve one case.
+pub(crate) fn run(prep: &Prepared, case: &Case, options: &Options) -> Result<Converged, Error> {
+    if prep.size() == 0 {
+        return Ok(Converged {
+            v: Vec::new(),
+            method: SolveMethod::FixedPoint,
+            iterations: 0,
+            residuals: Vec::new(),
+        });
+    }
+    if options.method == Method::Newton {
+        if prep.factor().is_none() && prep.jacobian().is_none() {
+            return Err(singular(options, SolveMethod::Newton));
+        }
+        return newton_attempt(prep, case, options, Vec::new());
+    }
+    let Some(factor) = prep.factor() else {
+        return if options.method == Method::Auto {
+            newton_attempt(
+                prep,
+                case,
+                options,
+                vec![Attempt {
+                    method: SolveMethod::FixedPoint,
+                    reason: StopReason::Singular,
+                    iterations: 0,
+                    residual: f64::INFINITY,
+                    worst: None,
+                }],
+            )
+        } else {
+            Err(singular(options, SolveMethod::FixedPoint))
+        };
+    };
+    let Some(x0) = no_load(prep, case) else { return Err(singular(options, SolveMethod::FixedPoint)) };
+    let mut column = Column::new(x0, options.acceleration);
+    let limit = options.limit(SolveMethod::FixedPoint);
+    let mut g = vec![C::new(0.0, 0.0); prep.size()];
+    while column.state == State::Running {
+        inject(&prep.network, &case.s, &case.fixed, &column.x, &mut g);
+        for (gi, bi) in g.iter_mut().zip(&case.b) {
+            *gi += *bi;
+        }
+        factor.solve_vec(&mut g);
+        column.advance(&g, options.tolerance, limit);
+    }
+    if column.state == State::Converged {
+        return Ok(Converged {
+            v: column.x,
+            method: SolveMethod::FixedPoint,
+            iterations: column.iterations,
+            residuals: column.residuals,
+        });
+    }
+    let failed = attempt(
+        &prep.network,
+        SolveMethod::FixedPoint,
+        column.state,
+        column.iterations,
+        column.last_residual(),
+        column.worst,
+    );
+    if options.method == Method::Auto {
+        newton_attempt(prep, case, options, vec![failed])
+    } else {
+        Err(Error::NotConverged(Box::new(NotConverged {
+            tolerance: options.tolerance,
+            attempts: vec![failed],
+        })))
+    }
+}

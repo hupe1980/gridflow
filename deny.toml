@@ -8,11 +8,15 @@ exclude-dev = true
 [advisories]
 unmaintained = "all"
 yanked = "deny"
-ignore = []
+ignore = [
+    # paste (unmaintained, proc-macro, compile time only) through faer → gemm 0.19; no runtime
+    # code. Drop when gemm moves off it.
+    { id = "RUSTSEC-2024-0436", reason = "compile-time macro via faer/gemm; no maintained alternative in faer 0.24" },
+]
 
 [licenses]
 # Exactly what the graph needs; a new licence is added deliberately, never by wildcard.
-allow = ["MIT", "Apache-2.0"]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0"]  # Unicode-3.0: unicode-ident (proc-macro2, build time)
 confidence-threshold = 0.93
 
 [bans]

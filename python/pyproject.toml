@@ -1,0 +1,72 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "gridflow"
+# From python/Cargo.toml: the version and the readme. A static readme would resolve to the
+# crate's README.md when a wheel is built from the sdist.
+dynamic = ["version", "readme"]
+description = "Power flow for distribution grids: symmetric and three-phase unbalanced, radial and meshed, from medium to low voltage"
+requires-python = ">=3.11"
+license = "MIT OR Apache-2.0"
+# Copies of the repository's files (`just python` checks they are identical).
+license-files = ["licenses/*"]
+authors = [{ name = "hupe1980" }]
+keywords = ["power-flow", "load-flow", "power-grid", "distribution-grid", "energy"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Typing :: Typed",
+]
+dependencies = ["numpy>=1.26"]
+
+[project.urls]
+Homepage = "https://hupe1980.github.io/gridflow/"
+Documentation = "https://hupe1980.github.io/gridflow/docs/"
+Repository = "https://github.com/hupe1980/gridflow"
+Changelog = "https://github.com/hupe1980/gridflow/blob/main/CHANGELOG.md"
+Issues = "https://github.com/hupe1980/gridflow/issues"
+
+[tool.maturin]
+module-name = "gridflow._native"
+features = ["pyo3/extension-module"]
+locked = true
+# A locally built extension or bytecode must never reach a wheel or the sdist.
+exclude = ["**/__pycache__/**", "**/*.pyc", "**/*.so", "**/*.pyd", "**/*.dylib"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "RUF"]
+
+[tool.mypy]
+strict = true
+
+# `just python`: build, test, type-check.
+[dependency-groups]
+dev = [
+    "maturin>=1.16,<2",
+    "mypy>=1.18",
+    "pytest>=8.4",
+    "pandas>=2.2",
+    "polars>=1.0",
+    "pandas-stubs>=2.2",
+    "ruff>=0.13",
+]

@@ -1,0 +1,785 @@
+//! Results as column tables, one per element type.
+
+use crate::error::SolveMethod;
+use crate::model::{ElementKind, Id, Model, Side, Terminal};
+use crate::network::{IdMap, Network, Pin, Port, S_BASE, Topology};
+use crate::solve::{Case, Symmetry, load_current, pin_voltage};
+use num_complex::Complex64;
+use std::collections::HashMap;
+
+/// Node voltages: one row per node terminal (asymmetric) or per node (symmetric, phase a).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeTable {
+    /// Node id.
+    pub node: Vec<Id>,
+    /// Terminal.
+    pub terminal: Vec<Terminal>,
+    /// Complex phase-to-earth voltage in volts.
+    pub voltage: Vec<Complex64>,
+    /// Base voltage `U_n/√3` in volts.
+    pub base: Vec<f64>,
+    /// Whether the node is connected to a source.
+    pub energized: Vec<bool>,
+}
+
+impl NodeTable {
+    /// Number of rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.node.len()
+    }
+    /// Whether the table has no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.node.is_empty()
+    }
+    /// Voltage magnitudes in volts.
+    #[must_use]
+    pub fn u(&self) -> Vec<f64> {
+        self.voltage.iter().map(|v| v.norm()).collect()
+    }
+    /// Voltage magnitudes relative to `U_n/√3`.
+    #[must_use]
+    pub fn u_pu(&self) -> Vec<f64> {
+        self.voltage.iter().zip(&self.base).map(|(v, b)| v.norm() / b).collect()
+    }
+    /// Voltage angles in radians.
+    #[must_use]
+    pub fn angle(&self) -> Vec<f64> {
+        self.voltage.iter().map(|v| v.arg()).collect()
+    }
+}
+
+/// Branch flows: one row per line, link and transformer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BranchTable {
+    /// Branch id.
+    pub id: Vec<Id>,
+    /// `line`, `link` or `transformer`.
+    pub kind: Vec<ElementKind>,
+    /// From node.
+    pub from: Vec<Id>,
+    /// To node.
+    pub to: Vec<Id>,
+    /// Active power into the branch at the from side (W).
+    pub p_from: Vec<f64>,
+    /// Reactive power into the branch at the from side (var).
+    pub q_from: Vec<f64>,
+    /// Active power into the branch at the to side (W).
+    pub p_to: Vec<f64>,
+    /// Reactive power into the branch at the to side (var).
+    pub q_to: Vec<f64>,
+    /// Largest conductor current at the from side (A).
+    pub i_from: Vec<f64>,
+    /// Largest conductor current at the to side (A).
+    pub i_to: Vec<f64>,
+    /// Lines: largest current over `i_rated_a`; transformers: largest phase current over the
+    /// rated current `sn_va/(√3·u_v)` of its side; `None` without a rating.
+    pub loading: Vec<Option<f64>>,
+    /// Whether a side is connected to an energized node.
+    pub energized: Vec<bool>,
+}
+
+impl BranchTable {
+    /// Number of rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.id.len()
+    }
+    /// Whether the table has no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty()
+    }
+    /// Losses per branch (W): `p_from + p_to`.
+    #[must_use]
+    pub fn losses(&self) -> Vec<f64> {
+        self.p_from.iter().zip(&self.p_to).map(|(a, b)| a + b).collect()
+    }
+}
+
+/// Conductor currents: one row per branch, side and conductor.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConductorTable {
+    /// Branch id.
+    pub id: Vec<Id>,
+    /// Side.
+    pub side: Vec<Side>,
+    /// Conductor.
+    pub terminal: Vec<Terminal>,
+    /// Complex current into the branch (A).
+    pub current: Vec<Complex64>,
+}
+
+impl ConductorTable {
+    /// Number of rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.id.len()
+    }
+    /// Whether the table has no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty()
+    }
+}
+
+/// Appliance powers per connection: one row per phase connection of a load or generator
+/// (`a`–`n`, `a`–`b`, …) and per conductor of a source or shunt. A symmetric solution has
+/// one row per phase, each a third of the total. Rows sum to [`ApplianceTable`]'s.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConnectionTable {
+    /// Appliance id.
+    pub id: Vec<Id>,
+    /// `source`, `load`, `generator` or `shunt`.
+    pub kind: Vec<ElementKind>,
+    /// Node.
+    pub node: Vec<Id>,
+    /// The terminal the connection starts at.
+    pub terminal: Vec<Terminal>,
+    /// The terminal it ends at; `None` for earth.
+    pub to: Vec<Option<Terminal>>,
+    /// Active power (W), same sign convention as [`ApplianceTable::p`].
+    pub p: Vec<f64>,
+    /// Reactive power (var), same sign convention as `p`.
+    pub q: Vec<f64>,
+}
+
+impl ConnectionTable {
+    /// Number of rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.id.len()
+    }
+    /// Whether the table has no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty()
+    }
+}
+
+/// Appliance powers: one row per source, load, generator and shunt.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ApplianceTable {
+    /// Appliance id.
+    pub id: Vec<Id>,
+    /// `source`, `load`, `generator` or `shunt`.
+    pub kind: Vec<ElementKind>,
+    /// Node.
+    pub node: Vec<Id>,
+    /// Active power (W): fed in by sources and generators, drawn by loads and shunts.
+    pub p: Vec<f64>,
+    /// Reactive power (var), same sign convention as `p`.
+    pub q: Vec<f64>,
+    /// Whether it is switched on and its node is energized.
+    pub energized: Vec<bool>,
+}
+
+impl ApplianceTable {
+    /// Number of rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.id.len()
+    }
+    /// Whether the table has no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty()
+    }
+}
+
+/// A converged power flow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Solution {
+    pub(crate) symmetry: Symmetry,
+    pub(crate) method: SolveMethod,
+    pub(crate) iterations: u32,
+    pub(crate) residuals: Vec<f64>,
+    pub(crate) tolerance: f64,
+    pub(crate) nodes: NodeTable,
+    pub(crate) branches: BranchTable,
+    pub(crate) conductors: ConductorTable,
+    pub(crate) appliances: ApplianceTable,
+    pub(crate) connections: ConnectionTable,
+    pub(crate) losses: f64,
+}
+
+impl Solution {
+    /// Symmetric or asymmetric.
+    #[must_use]
+    pub fn symmetry(&self) -> Symmetry {
+        self.symmetry
+    }
+    /// The method that converged.
+    #[must_use]
+    pub fn method(&self) -> SolveMethod {
+        self.method
+    }
+    /// Iterations of that method.
+    #[must_use]
+    pub fn iterations(&self) -> u32 {
+        self.iterations
+    }
+    /// Residual per iteration: largest voltage change in per unit.
+    #[must_use]
+    pub fn residuals(&self) -> &[f64] {
+        &self.residuals
+    }
+    /// The tolerance reached.
+    #[must_use]
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+    /// The gridflow version that computed this solution.
+    #[must_use]
+    pub fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+    /// Node voltages.
+    #[must_use]
+    pub fn nodes(&self) -> &NodeTable {
+        &self.nodes
+    }
+    /// Branch flows.
+    #[must_use]
+    pub fn branches(&self) -> &BranchTable {
+        &self.branches
+    }
+    /// Conductor currents.
+    #[must_use]
+    pub fn conductors(&self) -> &ConductorTable {
+        &self.conductors
+    }
+    /// Appliance powers.
+    #[must_use]
+    pub fn appliances(&self) -> &ApplianceTable {
+        &self.appliances
+    }
+    /// Appliance powers per phase connection.
+    #[must_use]
+    pub fn connections(&self) -> &ConnectionTable {
+        &self.connections
+    }
+    /// Total losses (W): branches and earthing impedances.
+    #[must_use]
+    pub fn losses(&self) -> f64 {
+        self.losses
+    }
+
+    /// The complex phase-to-earth voltage of a node terminal (V). In symmetric solutions
+    /// phases b and c are phase a rotated by −120° and +120°.
+    #[must_use]
+    pub fn voltage(&self, node: Id, terminal: Terminal) -> Option<Complex64> {
+        let t = &self.nodes;
+        if self.symmetry == Symmetry::Symmetric {
+            let i = t.node.iter().position(|&n| n == node)?;
+            let v = *t.voltage.get(i)?;
+            let rot = match terminal {
+                Terminal::A => Complex64::new(1.0, 0.0),
+                Terminal::B => Complex64::from_polar(1.0, -2.0 * core::f64::consts::PI / 3.0),
+                Terminal::C => Complex64::from_polar(1.0, 2.0 * core::f64::consts::PI / 3.0),
+                Terminal::N => return Some(Complex64::new(0.0, 0.0)),
+            };
+            return Some(v * rot);
+        }
+        let i = t.node.iter().zip(&t.terminal).position(|(&n, &x)| n == node && x == terminal)?;
+        t.voltage.get(i).copied()
+    }
+
+    /// The voltage magnitude of a node terminal relative to `U_n/√3`.
+    #[must_use]
+    pub fn u_pu(&self, node: Id, terminal: Terminal) -> Option<f64> {
+        let i = self.nodes.node.iter().position(|&n| n == node)?;
+        Some(self.voltage(node, terminal)?.norm() / self.nodes.base.get(i)?)
+    }
+}
+
+/// Node voltages of every scenario of a batch.
+///
+/// The keys hold one entry per row of [`NodeTable`], in its order. `voltage` is
+/// scenario-major: entry `k * rows + r` belongs to scenario `k` and row `r`. A scenario that
+/// failed is NaN throughout.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatchNodes {
+    /// Node id, one per row.
+    pub node: Vec<Id>,
+    /// Terminal, one per row.
+    pub terminal: Vec<Terminal>,
+    /// Base voltage `U_n/√3` in volts, one per row.
+    pub base: Vec<f64>,
+    /// Complex phase-to-earth voltage in volts, scenario-major.
+    pub voltage: Vec<Complex64>,
+}
+
+impl BatchNodes {
+    /// Number of rows (node terminals) per scenario.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.node.len()
+    }
+    /// Voltage magnitudes in per unit of `base`, scenario-major.
+    #[must_use]
+    pub fn u_pu(&self) -> Vec<f64> {
+        let n = self.rows().max(1);
+        self.voltage.iter().enumerate().map(|(i, v)| v.norm() / self.base[i % n]).collect()
+    }
+}
+
+/// Branch and appliance results of every scenario of a batch, from
+/// [`BatchSolution::flows`](crate::BatchSolution::flows).
+///
+/// Value columns are scenario-major: entry `k * rows + r` belongs to scenario `k` and row `r`,
+/// with rows in the order of the single-solution tables ([`BranchTable`], [`ApplianceTable`]).
+/// A scenario that failed is NaN throughout.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatchFlows {
+    /// Branch ids, one per branch row.
+    pub branch_id: Vec<Id>,
+    /// Branch kinds, one per branch row.
+    pub branch_kind: Vec<ElementKind>,
+    /// Active power into the branch at its from side (W).
+    pub p_from: Vec<f64>,
+    /// Reactive power into the branch at its from side (var).
+    pub q_from: Vec<f64>,
+    /// Active power into the branch at its to side (W).
+    pub p_to: Vec<f64>,
+    /// Reactive power into the branch at its to side (var).
+    pub q_to: Vec<f64>,
+    /// Largest conductor current at the from side (A).
+    pub i_from: Vec<f64>,
+    /// Largest conductor current at the to side (A).
+    pub i_to: Vec<f64>,
+    /// Loading (see [`BranchTable::loading`]); NaN where no rating is given.
+    pub loading: Vec<f64>,
+    /// Appliance ids, one per appliance row.
+    pub appliance_id: Vec<Id>,
+    /// Appliance kinds, one per appliance row.
+    pub appliance_kind: Vec<ElementKind>,
+    /// Appliance active power (W), signs as in [`ApplianceTable::p`].
+    pub p: Vec<f64>,
+    /// Appliance reactive power (var).
+    pub q: Vec<f64>,
+    /// Total losses per scenario (W).
+    pub losses: Vec<f64>,
+}
+
+impl BatchFlows {
+    /// Append one scenario's tables, or NaN rows for a failed scenario.
+    pub(crate) fn push(&mut self, tables: Option<&Tables>) {
+        let (nb, na) = (self.branch_id.len(), self.appliance_id.len());
+        let nan = |n| std::iter::repeat_n(f64::NAN, n);
+        let Some(t) = tables else {
+            for c in [&mut self.p_from, &mut self.q_from, &mut self.p_to, &mut self.q_to] {
+                c.extend(nan(nb));
+            }
+            for c in [&mut self.i_from, &mut self.i_to, &mut self.loading] {
+                c.extend(nan(nb));
+            }
+            self.p.extend(nan(na));
+            self.q.extend(nan(na));
+            self.losses.push(f64::NAN);
+            return;
+        };
+        let b = &t.branches;
+        self.p_from.extend(&b.p_from);
+        self.q_from.extend(&b.q_from);
+        self.p_to.extend(&b.p_to);
+        self.q_to.extend(&b.q_to);
+        self.i_from.extend(&b.i_from);
+        self.i_to.extend(&b.i_to);
+        self.loading.extend(b.loading.iter().map(|l| l.unwrap_or(f64::NAN)));
+        self.p.extend(&t.appliances.p);
+        self.q.extend(&t.appliances.q);
+        self.losses.push(t.losses);
+    }
+
+    /// Append another part (later scenarios with the same rows).
+    pub(crate) fn append(&mut self, mut other: BatchFlows) {
+        for (a, b) in [
+            (&mut self.p_from, &mut other.p_from),
+            (&mut self.q_from, &mut other.q_from),
+            (&mut self.p_to, &mut other.p_to),
+            (&mut self.q_to, &mut other.q_to),
+            (&mut self.i_from, &mut other.i_from),
+            (&mut self.i_to, &mut other.i_to),
+            (&mut self.loading, &mut other.loading),
+            (&mut self.p, &mut other.p),
+            (&mut self.q, &mut other.q),
+            (&mut self.losses, &mut other.losses),
+        ] {
+            a.append(b);
+        }
+    }
+
+    /// Number of scenarios.
+    #[must_use]
+    pub fn scenarios(&self) -> usize {
+        self.losses.len()
+    }
+}
+
+/// Everything computed from a converged state.
+pub(crate) struct Tables {
+    pub nodes: NodeTable,
+    pub branches: BranchTable,
+    pub conductors: ConductorTable,
+    pub appliances: ApplianceTable,
+    pub connections: ConnectionTable,
+    pub losses: f64,
+}
+
+struct Flow {
+    p: [f64; 2],
+    q: [f64; 2],
+    i: [f64; 2],
+    /// Largest phase-conductor current (a, b, c; not the neutral) per side (A).
+    phase: [f64; 2],
+}
+
+/// Compute all tables from the free pin voltages `v` (per unit).
+pub(crate) fn tables(
+    net: &Network,
+    model: &Model,
+    topology: &Topology,
+    case: &Case,
+    v: &[Complex64],
+) -> Tables {
+    let scale = if net.symmetric { 3.0 } else { 1.0 };
+    let volt = |pin: Pin| pin_voltage(pin, v, &case.fixed);
+    let mut nodes = NodeTable::default();
+    for r in &net.rows {
+        nodes.node.push(r.node);
+        nodes.terminal.push(r.terminal);
+        nodes.voltage.push(volt(r.pin) * r.base * r.rotation);
+        nodes.base.push(r.base);
+        nodes.energized.push(r.energized);
+    }
+
+    // Currents of every stamp, and the current leaving each free pin into non-source elements.
+    let mut leaving = vec![Complex64::new(0.0, 0.0); net.free_base.len()];
+    let mut at_node: IdMap<(Id, Terminal), Complex64> = IdMap::default();
+    let track_nodes = !model.links.is_empty();
+    // Stamp currents, flat: stamp `k` owns `currents[offsets[k]..offsets[k + 1]]`.
+    let mut offsets = Vec::with_capacity(net.stamps.len() + 1);
+    let mut currents: Vec<Complex64> = Vec::with_capacity(net.stamps.iter().map(|s| s.pins.len()).sum());
+    for s in &net.stamps {
+        offsets.push(currents.len());
+        let m = s.pins.len();
+        for (row, &p) in s.y.data.chunks(m.max(1)).zip(&s.pins) {
+            let i: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * volt(q)).sum();
+            currents.push(i);
+            if s.kind != ElementKind::Source {
+                if let Pin::Free(f) = p {
+                    leaving[f] += i;
+                }
+            }
+        }
+        if track_nodes && s.kind != ElementKind::Source {
+            let i = &currents[currents.len() - m..];
+            for (k, port) in s.ports.iter().enumerate() {
+                if let Port::Conductor { node, terminal, .. } = *port {
+                    *at_node.entry((node, terminal)).or_default() += i[k] * S_BASE / s.bases[k];
+                }
+            }
+        }
+    }
+    offsets.push(currents.len());
+    let current_of = |k: usize| currents.get(offsets[k]..offsets[k + 1]).unwrap_or_default();
+
+    // Appliances (loads first, because sources balance them).
+    let mut appliances = ApplianceTable::default();
+    let mut rows: Vec<(f64, f64)> = vec![(0.0, 0.0); net.appliances.len()];
+    // Per connection: appliance, terminal, other terminal (None: earth), power (W, var).
+    let mut parts: Vec<(usize, Terminal, Option<Terminal>, Complex64)> =
+        Vec::with_capacity(net.injections.len() + 4 * net.stamps.len().saturating_sub(net.branch_stamps));
+    for (k, a) in net.appliances.iter().enumerate() {
+        if !matches!(a.kind, ElementKind::Load | ElementKind::Generator) {
+            continue;
+        }
+        let mut s_total = Complex64::new(0.0, 0.0);
+        let base = model_base(model, topology, a.node);
+        for idx in a.injections.clone() {
+            let (Some(inj), Some(&s)) = (net.injections.get(idx), case.s.get(idx)) else { continue };
+            let u = volt(inj.from) - volt(inj.to);
+            let i = load_current(inj.k, inj.vn, s, u);
+            let part = u * i.conj() * S_BASE * scale;
+            s_total += part;
+            let sign = if a.kind == ElementKind::Generator { -1.0 } else { 1.0 };
+            parts.push((k, inj.at.0, inj.at.1, part * sign));
+            if let Pin::Free(f) = inj.from {
+                leaving[f] += i;
+            }
+            if let Pin::Free(f) = inj.to {
+                leaving[f] -= i;
+            }
+            if track_nodes {
+                *at_node.entry((a.node, inj.at.0)).or_default() += i * S_BASE / base;
+                if let Some(t) = inj.at.1 {
+                    *at_node.entry((a.node, t)).or_default() -= i * S_BASE / base;
+                }
+            }
+        }
+        let sign = if a.kind == ElementKind::Generator { -1.0 } else { 1.0 };
+        rows[k] = (sign * s_total.re, sign * s_total.im);
+    }
+    // Sources: by current balance at their node when alone there (exact even for a stiff
+    // source); by their own stamp when several share a node.
+    let mut per_topo: IdMap<usize, usize> = IdMap::default();
+    for a in net.appliances.iter().filter(|a| a.kind == ElementKind::Source && a.stamp.is_some()) {
+        if let Some(&i) = topology.index.get(&a.node) {
+            *per_topo.entry(topology.topo[i]).or_default() += 1;
+        }
+    }
+    for (k, a) in net.appliances.iter().enumerate() {
+        let Some(si) = a.stamp else { continue };
+        let Some(stamp) = net.stamps.get(si) else { continue };
+        let i = current_of(si);
+        let mut s_total = Complex64::new(0.0, 0.0);
+        let alone = topology.index.get(&a.node).is_some_and(|&i| per_topo.get(&topology.topo[i]) == Some(&1));
+        for (j, port) in stamp.ports.iter().enumerate() {
+            if !matches!(port, Port::Conductor { .. }) {
+                continue;
+            }
+            let pin = stamp.pins[j];
+            let current = if a.kind == ElementKind::Source {
+                match (alone, pin) {
+                    (true, Pin::Free(f)) => leaving[f],
+                    _ => -i[j],
+                }
+            } else {
+                i[j]
+            };
+            let part = volt(pin) * current.conj() * S_BASE * scale;
+            s_total += part;
+            if let Port::Conductor { terminal, .. } = *port {
+                parts.push((k, terminal, None, part));
+            }
+            if track_nodes && a.kind == ElementKind::Source {
+                if let Port::Conductor { node, terminal, .. } = *port {
+                    *at_node.entry((node, terminal)).or_default() -= current * S_BASE / stamp.bases[j];
+                }
+            }
+        }
+        rows[k] = (s_total.re, s_total.im);
+    }
+    for (k, a) in net.appliances.iter().enumerate() {
+        appliances.id.push(a.id);
+        appliances.kind.push(a.kind);
+        appliances.node.push(a.node);
+        appliances.p.push(rows[k].0);
+        appliances.q.push(rows[k].1);
+        appliances.energized.push(a.energized && case.status.get(k).copied().unwrap_or(false));
+    }
+    parts.sort_by_key(|part| part.0);
+    let rows_out = if net.symmetric { 3 * parts.len() } else { parts.len() };
+    let mut connections = ConnectionTable {
+        id: Vec::with_capacity(rows_out),
+        kind: Vec::with_capacity(rows_out),
+        node: Vec::with_capacity(rows_out),
+        terminal: Vec::with_capacity(rows_out),
+        to: Vec::with_capacity(rows_out),
+        p: Vec::with_capacity(rows_out),
+        q: Vec::with_capacity(rows_out),
+    };
+    let mut push = |a: &crate::network::Appliance, terminal, to, s: Complex64| {
+        connections.id.push(a.id);
+        connections.kind.push(a.kind);
+        connections.node.push(a.node);
+        connections.terminal.push(terminal);
+        connections.to.push(to);
+        connections.p.push(s.re);
+        connections.q.push(s.im);
+    };
+    for (k, terminal, to, s) in parts {
+        let Some(a) = net.appliances.get(k) else { continue };
+        if net.symmetric {
+            // Balanced by construction: a third per phase.
+            for t in Terminal::PHASES {
+                push(a, t, to, s / 3.0);
+            }
+        } else {
+            push(a, terminal, to, s);
+        }
+    }
+
+    // Branches in model order: lines, links, transformers.
+    let mut branches = BranchTable::default();
+    let mut conductors = ConductorTable::default();
+    let mut losses = 0.0;
+    let stamp_flow = |k: usize, conductors: &mut ConductorTable| -> Flow {
+        let s = &net.stamps[k];
+        let i = current_of(k);
+        let mut f = Flow { p: [0.0; 2], q: [0.0; 2], i: [0.0; 2], phase: [0.0; 2] };
+        let mut power = [Complex64::new(0.0, 0.0); 2];
+        for (j, port) in s.ports.iter().enumerate() {
+            let Port::Conductor { side, terminal, .. } = *port else { continue };
+            let side_index = usize::from(side == Side::To);
+            let current = i[j] * S_BASE / s.bases[j];
+            power[side_index] += volt(s.pins[j]) * i[j].conj() * S_BASE * scale;
+            f.i[side_index] = f.i[side_index].max(current.norm());
+            if terminal != Terminal::N {
+                f.phase[side_index] = f.phase[side_index].max(current.norm());
+            }
+            conductors.id.push(s.id);
+            conductors.side.push(side);
+            conductors.terminal.push(terminal);
+            conductors.current.push(current);
+        }
+        for k in 0..2 {
+            f.p[k] = power[k].re;
+            f.q[k] = power[k].im;
+        }
+        f
+    };
+    let push = |branches: &mut BranchTable, id, kind, from, to, f: Flow, loading, energized| {
+        branches.id.push(id);
+        branches.kind.push(kind);
+        branches.from.push(from);
+        branches.to.push(to);
+        branches.p_from.push(f.p[0]);
+        branches.q_from.push(f.q[0]);
+        branches.p_to.push(f.p[1]);
+        branches.q_to.push(f.q[1]);
+        branches.i_from.push(f.i[0]);
+        branches.i_to.push(f.i[1]);
+        branches.loading.push(loading);
+        branches.energized.push(energized);
+    };
+    let zero = || Flow { p: [0.0; 2], q: [0.0; 2], i: [0.0; 2], phase: [0.0; 2] };
+    for (l, stamp) in model.lines.iter().zip(&net.line_stamps) {
+        let energized = (l.from_status && topology.node_energized(l.from))
+            || (l.to_status && topology.node_energized(l.to));
+        let f = stamp.map_or_else(zero, |k| stamp_flow(k, &mut conductors));
+        losses += f.p[0] + f.p[1];
+        let loading = l.i_rated.map(|r| f.i[0].max(f.i[1]) / r.0);
+        push(&mut branches, l.id, ElementKind::Line, l.from, l.to, f, loading, energized);
+    }
+    let link_flows =
+        if model.links.is_empty() { HashMap::new() } else { links(net, model, topology, &at_node) };
+    for l in &model.links {
+        let energized = topology.node_energized(l.from) || topology.node_energized(l.to);
+        let mut f = zero();
+        if let Some(flows) = link_flows.get(&l.id) {
+            let mut power = Complex64::new(0.0, 0.0);
+            let base = model_base(model, topology, l.from);
+            for &(terminal, current) in flows {
+                let row = net.rows.iter().position(|r| r.node == l.from && r.terminal == terminal);
+                let v = row.and_then(|r| nodes.voltage.get(r)).copied().unwrap_or_default();
+                power += v * current.conj() * if net.symmetric { 3.0 } else { 1.0 };
+                f.i[0] = f.i[0].max(current.norm());
+                f.i[1] = f.i[0];
+                for side in [Side::From, Side::To] {
+                    conductors.id.push(l.id);
+                    conductors.side.push(side);
+                    conductors.terminal.push(terminal);
+                    conductors.current.push(if side == Side::From { current } else { -current });
+                }
+            }
+            let _ = base;
+            f.p = [power.re, -power.re];
+            f.q = [power.im, -power.im];
+        }
+        push(&mut branches, l.id, ElementKind::Link, l.from, l.to, f, None, energized);
+    }
+    for (t, stamp) in model.transformers.iter().zip(&net.transformer_stamps) {
+        let energized = (t.from_status && topology.node_energized(t.from))
+            || (t.to_status && topology.node_energized(t.to));
+        let f = stamp.map_or_else(zero, |k| stamp_flow(k, &mut conductors));
+        losses += f.p[0] + f.p[1];
+        // Rated line current per side, `S_r/(√3·U_r)` (IEC 60076-1:2011, §3.4, rated quantities); the worst
+        // phase counts, so unbalance is not averaged away.
+        let rated = |u: f64| t.sn.0 / (3f64.sqrt() * u);
+        let loading = Some((f.phase[0] / rated(t.u1.0)).max(f.phase[1] / rated(t.u2.0)));
+        push(&mut branches, t.id, ElementKind::Transformer, t.from, t.to, f, loading, energized);
+    }
+    // Earthing impedances at nodes.
+    for (k, s) in net.stamps.iter().enumerate().take(net.branch_stamps) {
+        if s.kind == ElementKind::Node {
+            let i = current_of(k);
+            for (j, &p) in s.pins.iter().enumerate() {
+                losses += (volt(p) * i[j].conj()).re * S_BASE * scale;
+            }
+        }
+    }
+    Tables { nodes, branches, conductors, appliances, connections, losses }
+}
+
+fn model_base(model: &Model, topology: &Topology, node: Id) -> f64 {
+    topology.index.get(&node).and_then(|&i| model.nodes.get(i)).map_or(1.0, |n| n.u_rated.0 / 3f64.sqrt())
+}
+
+/// Link currents (A) per link and terminal, from the current each node of a merged cluster
+/// must pass on: the equal-admittance Laplacian `L·φ = −d`, `f_uv = φ_u − φ_v` (the
+/// minimum-norm split of a zero-impedance mesh; Power Grid Model docs, link: "topological
+/// nodes"; Dörfler, Simpson-Porco & Bullo 2018, Proc. IEEE 106(5), §II.B).
+fn links(
+    net: &Network,
+    model: &Model,
+    topology: &Topology,
+    at_node: &IdMap<(Id, Terminal), Complex64>,
+) -> HashMap<Id, Vec<(Terminal, Complex64)>> {
+    let mut out = HashMap::new();
+    let closed: Vec<_> = model.links.iter().filter(|l| l.from_status && l.to_status).collect();
+    let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, &t) in topology.topo.iter().enumerate() {
+        clusters.entry(t).or_default().push(i);
+    }
+    for (t, members) in clusters {
+        if members.len() < 2 || !topology.energized.get(t).copied().unwrap_or(false) {
+            continue;
+        }
+        let local: HashMap<Id, usize> =
+            members.iter().enumerate().filter_map(|(k, &i)| Some((model.nodes.get(i)?.id, k))).collect();
+        let edges: Vec<_> =
+            closed.iter().filter(|l| local.contains_key(&l.from) && local.contains_key(&l.to)).collect();
+        let n = members.len();
+        let terminals: Vec<Terminal> = if net.symmetric {
+            vec![Terminal::A]
+        } else {
+            members.first().and_then(|&i| model.nodes.get(i)).map(|n| n.terminals.clone()).unwrap_or_default()
+        };
+        // Grounded Laplacian over nodes 1..n (node 0 is the reference).
+        let mut entries = Vec::new();
+        let mut values = Vec::new();
+        for l in &edges {
+            let (a, b) = (local[&l.from], local[&l.to]);
+            for (x, y, v) in [(a, a, 1.0), (b, b, 1.0), (a, b, -1.0), (b, a, -1.0)] {
+                if x > 0 && y > 0 {
+                    entries.push((x - 1, y - 1));
+                    values.push(v);
+                }
+            }
+        }
+        for k in 0..n.saturating_sub(1) {
+            entries.push((k, k));
+            values.push(0.0);
+        }
+        let Ok(pattern) = crate::linalg::Pattern::new(n - 1, &entries) else { continue };
+        let Ok(factor) = pattern.factor::<f64>(&values) else { continue };
+        let cols = 2 * terminals.len();
+        let mut rhs = vec![0.0; (n - 1) * cols];
+        for (k, &i) in members.iter().enumerate().skip(1) {
+            let Some(node) = model.nodes.get(i) else { continue };
+            for (c, &term) in terminals.iter().enumerate() {
+                let d = at_node.get(&(node.id, term)).copied().unwrap_or_default();
+                rhs[(2 * c) * (n - 1) + k - 1] = -d.re;
+                rhs[(2 * c + 1) * (n - 1) + k - 1] = -d.im;
+            }
+        }
+        factor.solve(faer::MatMut::from_column_major_slice_mut(&mut rhs, n - 1, cols));
+        let phi = |k: usize, c: usize| -> Complex64 {
+            if k == 0 {
+                Complex64::new(0.0, 0.0)
+            } else {
+                Complex64::new(rhs[(2 * c) * (n - 1) + k - 1], rhs[(2 * c + 1) * (n - 1) + k - 1])
+            }
+        };
+        for l in edges {
+            let (a, b) = (local[&l.from], local[&l.to]);
+            let flows =
+                terminals.iter().enumerate().map(|(c, &term)| (term, phi(a, c) - phi(b, c))).collect();
+            out.insert(l.id, flows);
+        }
+    }
+    out
+}

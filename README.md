@@ -1,28 +1,55 @@
 # gridflow
 
 **Power flow for distribution grids in pure Rust: symmetric and three-phase unbalanced,
-radial and meshed, from medium to low voltage.**
+radial and meshed, three- and four-wire, from medium to low voltage.**
 
+[![crates.io](https://img.shields.io/crates/v/gridflow)](https://crates.io/crates/gridflow)
+[![PyPI](https://img.shields.io/pypi/v/gridflow)](https://pypi.org/project/gridflow/)
 [![CI](https://github.com/hupe1980/gridflow/actions/workflows/ci.yml/badge.svg)](https://github.com/hupe1980/gridflow/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 [![unsafe](https://img.shields.io/badge/unsafe-forbidden-success)](https://github.com/hupe1980/gridflow/blob/main/src/lib.rs)
 
-**[Documentation](https://hupe1980.github.io/gridflow/) · [API reference](https://docs.rs/gridflow)**
+**[Documentation](https://hupe1980.github.io/gridflow/) · [API reference](https://docs.rs/gridflow) · [Python package](https://pypi.org/project/gridflow/)**
 
-> 🚧 **Reserved.** Version 0.0.1 holds the name and the project setup; it has no API yet.
+```sh
+cargo add gridflow      # Rust
+pip install gridflow    # Python 3.11+
+```
 
-## What it will do
+```rust
+use gridflow::{Grid, Options, Terminal};
 
-| | In the first release |
+let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+let solution = grid.solve(&Options::default())?;
+println!("{:.4} pu", solution.u_pu(3, Terminal::A).unwrap_or_default()); // 0.9551 pu
+```
+
+```python
+import gridflow
+
+solution = gridflow.load("examples/feeder.json").solve()
+solution.nodes.to_pandas()
+```
+
+Use it for low-voltage planning, hosting capacity for solar, heat pumps and electric
+vehicles, time series over a year of load profiles, and neutral-current and unbalance
+studies.
+
+## What it does
+
+| | |
 |---|---|
-| Power flow | Newton-Raphson and a method for radial grids, symmetric and three-phase unbalanced (four-wire low voltage included) |
-| Grid model | nodes, lines, cables, transformers, loads, generators and sources, with typed units; radial and weakly meshed |
-| Input | its own JSON and the Power Grid Model input format, so existing grids load unchanged |
-| Results | voltages, currents, loading per branch and losses, each with the iteration that reached it |
-| Checked against | Power Grid Model and other open power-flow tools on the same grids, in CI |
+| Power flow | fixed point with Anderson acceleration and Newton-Raphson, chosen and combined automatically; symmetric or asymmetric |
+| Conductors | every node a set of terminals a, b, c, n: explicit neutral, earthing per terminal, neutral voltage rise as a result |
+| Elements | sequence and matrix lines, links, transformers of every vector group with taps, sources, loads and generators (wye, delta, single-phase, ZIP), shunts |
+| Batches | load, generation and source-voltage profiles; 8760 scenarios of a 1000-node feeder in 0.8 s on one core and 0.12 s on 14, 2–3× faster than Power Grid Model |
+| Input | its own JSON with units in every field name; the Power Grid Model format, so existing grids load unchanged |
+| Results | tables of voltages, branch flows and loading, conductor currents, appliance powers in total and per phase, and losses |
+| Errors | every validation problem of a grid at once, each naming the element, the field and the fix; a solve converges or says why not |
+| Checked against | Power Grid Model (twelve grids) and OpenDSS (four-wire feeders), in the test suite |
 
-Pure Rust, no C or C++ toolchain, MIT OR Apache-2.0 throughout, including the linear
-algebra.
+Pure Rust, `unsafe` forbidden, no C or C++ toolchain, builds for WebAssembly, MIT OR
+Apache-2.0 throughout, including the linear algebra.
 
 ## License
 

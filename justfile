@@ -5,13 +5,13 @@ export RUSTFLAGS := "-D warnings"
 default: ci
 
 # Everything CI gates on, runnable locally (site aside).
-ci: test lint deny
+ci: test lint wasm deny
 
 # Check the tools the recipes need.
 doctor:
     #!/usr/bin/env bash
     set -uo pipefail
-    for tool in cargo rustup just zola cargo-deny; do
+    for tool in cargo rustup just zola cargo-deny uv; do
         if command -v "$tool" >/dev/null; then echo "ok       $tool"; else echo "missing  $tool"; fi
     done
     rustup toolchain list | grep -q '^1.85.0' && echo "ok       rust 1.85.0 (MSRV)" || echo "missing  rustup toolchain install 1.85.0"
@@ -32,9 +32,27 @@ lint:
 fmt:
     cargo fmt --all
 
+# The crate builds for the browser (wasm32, single-threaded).
+wasm:
+    cargo build --locked --lib --target wasm32-unknown-unknown
+
+# Regenerate the oracle data in tests/data/oracle (Power Grid Model, OpenDSS; needs uv).
+oracle:
+    uv run --project oracle python oracle/generate.py
+    uv run --project oracle python oracle/four_wire.py
+
+# Benchmark against Power Grid Model; writes site/data/bench.json (needs uv).
+bench *args:
+    uv sync -q --project oracle --reinstall-package gridflow
+    uv run --project oracle python oracle/bench.py {{args}}
+
 # Licences, advisories, sources (deny.toml).
 deny:
     cargo deny --all-features check
+
+# The Python package: clippy, build, ruff, mypy, stubtest, pytest (needs uv).
+python:
+    tools/python-check.sh
 
 # The documentation site (site/).
 site:

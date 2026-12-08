@@ -1,6 +1,6 @@
 base_url = "https://hupe1980.github.io/gridflow"
 title = "gridflow"
-description = "Power flow for distribution grids in pure Rust: symmetric and three-phase unbalanced, radial and meshed, from medium to low voltage."
+description = "Open-source power flow for distribution grids in Rust and Python: three-phase unbalanced and four-wire, radial and meshed, medium to low voltage, with fast time-series batches."
 default_language = "en"
 author = "hupe1980"
 
@@ -25,7 +25,8 @@ dark_theme = "ayu-dark"
 [extra]
 repository = "https://github.com/hupe1980/gridflow"
 crate_name = "gridflow"
-version = "0.0.1"
+version = "0.1.0"
 crates_io = "https://crates.io/crates/gridflow"
 docs_rs = "https://docs.rs/gridflow"
+pypi = "https://pypi.org/project/gridflow/"
 license = "MIT OR Apache-2.0"

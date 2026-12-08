@@ -1,0 +1,30 @@
+{
+  "nodes": 1000,
+  "scenarios": 8760,
+  "gridflow": "0.0.1",
+  "power_grid_model": "1.13.253",
+  "machine": {
+    "system": "Darwin",
+    "machine": "arm64",
+    "processor": "arm",
+    "cpus": 14,
+    "python": "3.13.12"
+  },
+  "seconds": {
+    "single": {
+      "gridflow": 0.0005248754750937223,
+      "pgm_newton": 0.0006170840351842344,
+      "pgm_iterative_current": 0.0005656040739268064
+    },
+    "batch_1_thread": {
+      "gridflow": 0.7844292089575902,
+      "pgm_newton": 3.0624909580219537,
+      "pgm_iterative_current": 2.4128882500808686
+    },
+    "batch_all_threads": {
+      "gridflow": 0.12410583405289799,
+      "pgm_newton": 0.30162291694432497,
+      "pgm_iterative_current": 0.262147624976933
+    }
+  }
+}

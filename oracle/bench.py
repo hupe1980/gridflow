@@ -1,0 +1,128 @@
+"""Benchmark gridflow against Power Grid Model on the same grids, same machine.
+
+Run: uv run --project oracle python oracle/bench.py [--quick]
+Prints a table and writes site/data/bench.json. Both libraries solve the same Power Grid
+Model input; times are the median of repeated runs, construction of the model excluded.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import statistics
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from power_grid_model import (
+    CalculationMethod,
+    ComponentType as C,
+    DatasetType,
+    LoadGenType,
+    PowerGridModel,
+    initialize_array,
+)
+from power_grid_model.utils import json_serialize
+
+import gridflow
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def radial(nodes: int, seed: int = 1) -> dict:
+    """A 10 kV feeder tree with one 0.4 kV transformer station per 25 nodes."""
+    rng = np.random.default_rng(seed)
+    n = initialize_array(DatasetType.input, C.node, nodes)
+    n["id"] = np.arange(nodes)
+    n["u_rated"] = 10e3
+    parent = np.array([0] + [int(rng.integers(max(0, k - 40), k)) for k in range(1, nodes)])
+    lines = initialize_array(DatasetType.input, C.line, nodes - 1)
+    lines["id"] = np.arange(nodes, 2 * nodes - 1)
+    lines["from_node"] = parent[1:]
+    lines["to_node"] = np.arange(1, nodes)
+    lines["from_status"] = lines["to_status"] = 1
+    length = rng.uniform(0.1, 0.6, nodes - 1)
+    lines["r1"], lines["x1"], lines["c1"], lines["tan1"] = 0.2 * length, 0.1 * length, 0.25e-6 * length, 0.0
+    lines["r0"], lines["x0"], lines["c0"], lines["tan0"] = 0.6 * length, 0.3 * length, 0.15e-6 * length, 0.0
+    lines["i_n"] = 300.0
+    source = initialize_array(DatasetType.input, C.source, 1)
+    source["id"], source["node"], source["status"], source["u_ref"] = 2 * nodes, 0, 1, 1.03
+    loads = initialize_array(DatasetType.input, C.sym_load, nodes - 1)
+    loads["id"] = np.arange(2 * nodes + 1, 3 * nodes)
+    loads["node"] = np.arange(1, nodes)
+    loads["status"] = 1
+    loads["type"] = LoadGenType.const_power
+    loads["p_specified"] = rng.uniform(2e3, 12e3, nodes - 1)
+    loads["q_specified"] = 0.3 * loads["p_specified"]
+    return {C.node: n, C.line: lines, C.source: source, C.sym_load: loads}
+
+
+def profiles(data: dict, scenarios: int, seed: int = 2) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    hours = np.arange(scenarios)
+    daily = 0.6 + 0.4 * np.sin(2 * np.pi * (hours % 24) / 24 - 1.5)
+    return daily[:, None] * rng.uniform(0.5, 1.5, (scenarios, len(data[C.sym_load])))
+
+
+def median_time(run, repeat: int) -> float:
+    times = []
+    for _ in range(repeat):
+        t = time.perf_counter()
+        run()
+        times.append(time.perf_counter() - t)
+    return statistics.median(times)
+
+
+def main() -> None:
+    quick = "--quick" in sys.argv
+    nodes, scenarios = 1000, (876 if quick else 8760)
+    data = radial(nodes)
+    text = json_serialize(data, dataset_type=DatasetType.input)
+    scale = profiles(data, scenarios)
+    p = data[C.sym_load]["p_specified"] * scale
+    q = data[C.sym_load]["q_specified"] * scale
+    results: dict[str, dict[str, float]] = {}
+
+    # Single symmetric solve, fresh model each time (construction excluded).
+    def pgm_single(method):
+        models = [PowerGridModel(data) for _ in range(20)]
+        it = iter(models)
+        return median_time(lambda: next(it).calculate_power_flow(symmetric=True, error_tolerance=1e-8, calculation_method=method), 20)
+
+    grids = iter([gridflow.Grid.from_pgm_json(text) for _ in range(20)])
+    results["single"] = {
+        "gridflow": median_time(lambda: next(grids).solve(symmetry="symmetric"), 20),
+        "pgm_newton": pgm_single(CalculationMethod.newton_raphson),
+        "pgm_iterative_current": pgm_single(CalculationMethod.iterative_current),
+    }
+
+    # Batch: one scenario per hour, load p and q.
+    update = initialize_array(DatasetType.update, C.sym_load, (scenarios, len(p[0])))
+    update["id"] = data[C.sym_load]["id"]
+    update["p_specified"], update["q_specified"] = p, q
+    grid = gridflow.Grid.from_pgm_json(text)
+    ids = data[C.sym_load]["id"]
+    model = PowerGridModel(data)
+    for label, threads, pgm_threading in [("batch_1_thread", 1, -1), ("batch_all_threads", None, 0)]:
+        results[label] = {
+            "gridflow": median_time(lambda: grid.solve_batch({"loads": {"id": ids, "p_w": p, "q_var": q}}, symmetry="symmetric", threads=threads), 3),
+        }
+        for name, method in [("pgm_newton", CalculationMethod.newton_raphson), ("pgm_iterative_current", CalculationMethod.iterative_current)]:
+            results[label][name] = median_time(lambda: model.calculate_power_flow(symmetric=True, error_tolerance=1e-8, calculation_method=method, update_data={C.sym_load: update}, threading=pgm_threading), 3)
+
+    machine = {"system": platform.system(), "machine": platform.machine(), "processor": platform.processor(), "cpus": os.cpu_count(), "python": platform.python_version()}
+    out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": __import__("power_grid_model").__version__ if hasattr(__import__("power_grid_model"), "__version__") else "1.13.253", "machine": machine, "seconds": results}
+    print(f"{nodes} nodes, {scenarios} scenarios, {machine['machine']} ({machine['cpus']} cpus)")
+    for label, row in results.items():
+        cells = "  ".join(f"{k} {v * 1e3:9.2f} ms" for k, v in row.items())
+        print(f"{label:18} {cells}")
+    if not quick:
+        target = ROOT / "site" / "data" / "bench.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(out, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

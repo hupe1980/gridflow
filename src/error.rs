@@ -1,0 +1,283 @@
+//! Errors: what went wrong, where, and how to fix it.
+//!
+//! Loading reports every problem of a grid at once ([`Error::Invalid`]); solving reports every
+//! attempt that failed ([`Error::NotConverged`]). Text taken from the input is shown with
+//! control characters escaped, so an error message cannot rewrite a terminal.
+
+use crate::model::{ElementKind, Id, Terminal};
+use core::fmt;
+
+/// Everything that can go wrong when loading or solving a grid.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Error {
+    /// The input is not well-formed (JSON syntax, wrong types, unknown fields).
+    Parse {
+        /// The input format: `gridflow` or `power-grid-model`.
+        format: &'static str,
+        /// What the parser reports.
+        message: String,
+    },
+    /// The input is larger than a configured limit.
+    Limit {
+        /// What was counted: `bytes`, `elements` or `scenarios`.
+        what: &'static str,
+        /// The limit.
+        limit: u64,
+        /// The size found (or a lower bound of it).
+        actual: u64,
+    },
+    /// The input uses something gridflow does not model.
+    Unsupported {
+        /// What it is, by name.
+        what: String,
+    },
+    /// The grid has problems; all of them are listed.
+    Invalid(Vec<Problem>),
+    /// No method reached the tolerance.
+    NotConverged(Box<NotConverged>),
+}
+
+impl Error {
+    /// A stable snake-case name of the kind of error.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Error::Parse { .. } => "parse",
+            Error::Limit { .. } => "limit",
+            Error::Unsupported { .. } => "unsupported",
+            Error::Invalid(_) => "invalid",
+            Error::NotConverged(_) => "not_converged",
+        }
+    }
+
+    /// The problems of an [`Error::Invalid`]; empty for other kinds.
+    #[must_use]
+    pub fn problems(&self) -> &[Problem] {
+        match self {
+            Error::Invalid(problems) => problems,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn invalid(problem: Problem) -> Error {
+        Error::Invalid(vec![problem])
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Parse { format, message } => {
+                write!(f, "cannot read {format} input: {}", Escaped(message))
+            }
+            Error::Limit { what, limit, actual } => {
+                write!(f, "input has {actual} {what}, more than the limit of {limit}; raise it with Limits")
+            }
+            Error::Unsupported { what } => write!(f, "not supported: {}", Escaped(what)),
+            Error::Invalid(problems) => {
+                let n = problems.len();
+                write!(f, "the grid has {n} problem{}:", if n == 1 { "" } else { "s" })?;
+                for p in problems {
+                    write!(f, "\n  - {p}")?;
+                }
+                Ok(())
+            }
+            Error::NotConverged(nc) => nc.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// One problem of a grid: which element, which field, which rule, and how to fix it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Problem {
+    /// The kind of element.
+    pub element: ElementKind,
+    /// Its id (`None` for the grid as a whole).
+    pub id: Option<Id>,
+    /// The field concerned, as named in gridflow JSON (`None` for the element as a whole).
+    pub field: Option<&'static str>,
+    /// A stable snake-case code of the rule broken, e.g. `duplicate_id`.
+    pub rule: &'static str,
+    /// What is wrong.
+    pub message: String,
+    /// How to fix it.
+    pub fix: String,
+}
+
+impl Problem {
+    pub(crate) fn new(
+        element: ElementKind,
+        id: Option<Id>,
+        field: Option<&'static str>,
+        rule: &'static str,
+        message: impl Into<String>,
+        fix: impl Into<String>,
+    ) -> Problem {
+        Problem { element, id, field, rule, message: message.into(), fix: fix.into() }
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.element)?;
+        if let Some(id) = self.id {
+            write!(f, " {id}")?;
+        }
+        if let Some(field) = self.field {
+            write!(f, ", {field}")?;
+        }
+        write!(f, ": {} [{}]; fix: {}", Escaped(&self.message), self.rule, Escaped(&self.fix))
+    }
+}
+
+/// A numerical method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SolveMethod {
+    /// Fixed point on the admittance matrix (implicit Z-bus), with or without acceleration.
+    FixedPoint,
+    /// Current-injection Newton–Raphson.
+    Newton,
+}
+
+impl SolveMethod {
+    /// `fixed_point` or `newton`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SolveMethod::FixedPoint => "fixed_point",
+            SolveMethod::Newton => "newton",
+        }
+    }
+}
+
+impl fmt::Display for SolveMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why an attempt stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StopReason {
+    /// The iteration limit was reached.
+    IterationLimit,
+    /// The residual stopped decreasing.
+    Stagnation,
+    /// The residual grew beyond any physical voltage.
+    Divergence,
+    /// An iterate became infinite or NaN.
+    NonFinite,
+    /// A linear system could not be solved (the network matrix is singular).
+    Singular,
+}
+
+impl StopReason {
+    /// A stable snake-case name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            StopReason::IterationLimit => "iteration_limit",
+            StopReason::Stagnation => "stagnation",
+            StopReason::Divergence => "divergence",
+            StopReason::NonFinite => "non_finite",
+            StopReason::Singular => "singular",
+        }
+    }
+}
+
+/// One failed attempt of a method.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attempt {
+    /// The method.
+    pub method: SolveMethod,
+    /// Why it stopped.
+    pub reason: StopReason,
+    /// Iterations done.
+    pub iterations: u32,
+    /// The last residual: largest voltage change in per unit.
+    pub residual: f64,
+    /// The node and terminal with the largest change, when known.
+    pub worst: Option<(Id, Terminal)>,
+}
+
+/// No method reached the tolerance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotConverged {
+    /// The tolerance asked for (per unit).
+    pub tolerance: f64,
+    /// Every attempt, in order.
+    pub attempts: Vec<Attempt>,
+}
+
+impl fmt::Display for NotConverged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "power flow did not converge to {:e} pu", self.tolerance)?;
+        for a in &self.attempts {
+            write!(
+                f,
+                "\n  - {}: {} after {} iteration{}, residual {:.3e} pu",
+                a.method,
+                a.reason.as_str().replace("non_finite", "non-finite").replace('_', " "),
+                a.iterations,
+                if a.iterations == 1 { "" } else { "s" },
+                a.residual
+            )?;
+            if let Some((node, terminal)) = a.worst {
+                write!(f, ", largest at node {node} terminal {terminal}")?;
+            }
+        }
+        let newton_tried = self.attempts.iter().any(|a| a.method == SolveMethod::Newton);
+        let diverged = self.attempts.iter().any(|a| a.reason == StopReason::Divergence);
+        if diverged && !newton_tried {
+            return write!(
+                f,
+                "\n  fix: use the Newton method (newton or auto); the fixed point diverges where a \
+                 part of the grid is held to earth only weakly (behind an unearthed or delta winding, \
+                 by line capacitance alone)"
+            );
+        }
+        write!(
+            f,
+            "\n  fix: check for overloads (loads far above what the grid can carry), \
+             very long lines or wrong units; solve a lighter scenario to see the voltage profile"
+        )
+    }
+}
+
+/// Text from the input, shown with control characters escaped.
+pub(crate) struct Escaped<'a>(pub &'a str);
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for c in self.0.chars() {
+            if c.is_control() {
+                write!(f, "{}", c.escape_unicode())?;
+            } else {
+                fmt::Write::write_char(f, c)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `text` with control characters escaped.
+pub(crate) fn escape(text: &str) -> String {
+    Escaped(text).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_characters_are_escaped() {
+        let e = Error::Unsupported { what: "component \u{1b}[2Jevil".into() };
+        let text = e.to_string();
+        assert!(!text.contains('\u{1b}'));
+        assert!(text.contains("\\u{1b}"));
+    }
+}

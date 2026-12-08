@@ -1,43 +1,103 @@
 {% extends "base.html" %}
 
-{% block structured_data %}
-{{ super() }}
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "FAQPage",
-  "mainEntity": [
-    {%- for item in section.extra.faq %}
+{#- The landing page. Copy lives in content/_index.md (`extra.features`, `extra.faq`, the
+    examples); the numbers come from data/bench.json, written by `just bench`. -#}
+
+{% block structured_data %},
     {
-      "@type": "Question",
-      "name": {{ item.q | json_encode | safe }},
-      "acceptedAnswer": { "@type": "Answer", "text": {{ item.a | json_encode | safe }} }
-    }{% if not loop.last %},{% endif %}
-    {%- endfor %}
-  ]
-}
-</script>
-{% endblock %}
+      "@type": "FAQPage",
+      "mainEntity": [
+        {%- for item in section.extra.faq %}
+        {
+          "@type": "Question",
+          "name": {{ item.q | json_encode | safe }},
+          "acceptedAnswer": { "@type": "Answer", "text": {{ item.a | json_encode | safe }} }
+        }{% if not loop.last %},{% endif %}
+        {%- endfor %}
+      ]
+    }
+{%- endblock %}
 
 {% block content %}
-<div class="wrap">
-  <section class="hero">
-    <p class="eyebrow">Rust library · MIT or Apache-2.0</p>
-    <h1>Power flow for distribution grids</h1>
-    <p class="lede">Symmetric and three-phase unbalanced, radial and meshed, from medium to low voltage, in pure Rust. Reserved: version 0.0.1 has no API yet.</p>
-    <p class="install"><code>cargo add gridflow</code></p>
-    <div class="cta">
-      <a class="btn btn-primary" href="{{ get_url(path='@/docs/status.md') }}">Status</a>
-      <a class="btn" href="{{ config.extra.repository }}">Source</a>
+{%- set b = load_data(path="data/bench.json") -%}
+{%- set s = b.seconds -%}
+{%- set pgm_1 = s.batch_1_thread.pgm_iterative_current -%}
+{%- if s.batch_1_thread.pgm_newton < pgm_1 %}{% set pgm_1 = s.batch_1_thread.pgm_newton %}{% endif -%}
+{%- set pgm_n = s.batch_all_threads.pgm_iterative_current -%}
+{%- if s.batch_all_threads.pgm_newton < pgm_n %}{% set pgm_n = s.batch_all_threads.pgm_newton %}{% endif -%}
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <p class="eyebrow">Open source · Rust and Python · MIT or Apache-2.0</p>
+      <h1>Power flow for <span class="hl">distribution grids</span></h1>
+      <p class="lede">Voltages, currents, loading and losses of medium- and low-voltage grids:
+        three-phase unbalanced with an explicit neutral, radial or meshed, one snapshot or a
+        year of time series. Pure Rust, with a Python package.</p>
+      <div class="cta">
+        <a class="btn btn-primary" href="{{ get_url(path='@/docs/getting-started.md') }}">Get started</a>
+        <a class="btn" href="{{ config.extra.repository }}">View on GitHub</a>
+      </div>
+      <ul class="install" aria-label="Install">
+        <li><span>Python</span><code>pip install gridflow</code></li>
+        <li><span>Rust</span><code>cargo add gridflow</code></li>
+      </ul>
     </div>
-  </section>
 
-  <section aria-labelledby="faq">
-    <h2 id="faq">Questions</h2>
-    {%- for item in section.extra.faq %}
-    <h3>{{ item.q }}</h3>
-    <p>{{ item.a }}</p>
+    {#- Tabs without JavaScript: two radio buttons decide which panel shows. Without CSS
+        both panels show, one after the other. -#}
+    <div class="tabs" role="group" aria-label="Example">
+      <input type="radio" name="lang" id="tab-python" checked>
+      <label for="tab-python">Python</label>
+      <input type="radio" name="lang" id="tab-rust">
+      <label for="tab-rust">Rust</label>
+      <div class="panel panel-python">{{ section.extra.python | markdown | safe }}</div>
+      <div class="panel panel-rust">{{ section.extra.rust | markdown | safe }}</div>
+    </div>
+  </div>
+</section>
+
+<section class="stats" aria-label="Benchmark">
+  <div class="wrap">
+    <dl>
+      <div><dt>A year of hourly scenarios</dt><dd>{{ s.batch_all_threads.gridflow | round(precision=2) }} s</dd><p>{{ b.scenarios }} solves of a {{ b.nodes }}-node feeder on {{ b.machine.cpus }} cores</p></div>
+      <div><dt>On one core</dt><dd>{{ (pgm_1 / s.batch_1_thread.gridflow) | round(precision=1) }}× faster</dd><p>than Power Grid Model on the same batch</p></div>
+      <div><dt>On all cores</dt><dd>{{ (pgm_n / s.batch_all_threads.gridflow) | round(precision=1) }}× faster</dd><p>with bitwise identical results for any thread count</p></div>
+      <div><dt>Checked against</dt><dd>2 tools</dd><p>Power Grid Model and OpenDSS, on every change</p></div>
+    </dl>
+    <p class="note"><a href="{{ get_url(path='@/docs/verification.md') }}#performance">Setup, machine and the script to reproduce →</a></p>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="features">
+  <h2 id="features" class="section-title">What it does</h2>
+  <div class="grid features">
+    {%- for f in section.extra.features %}
+    <a class="card card-link" href="{{ get_url(path=f.link) }}">
+      <h3>{{ f.title }}</h3>
+      <p>{{ f.text }}</p>
+    </a>
     {%- endfor %}
-  </section>
-</div>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="faq">
+  <h2 id="faq" class="section-title">Questions</h2>
+  <div class="faq">
+    {%- for item in section.extra.faq %}
+    <details{% if loop.first %} open{% endif %}>
+      <summary>{{ item.q }}</summary>
+      <p>{{ item.a }}</p>
+    </details>
+    {%- endfor %}
+  </div>
+</section>
+
+<section class="wrap closing">
+  <h2>Solve your first grid</h2>
+  <p>Load a grid from JSON, solve it and read the voltages, in Rust or in Python.</p>
+  <div class="cta">
+    <a class="btn btn-primary" href="{{ get_url(path='@/docs/getting-started.md') }}">Get started</a>
+    <a class="btn" href="{{ get_url(path='@/docs/model.md') }}">The grid model</a>
+  </div>
+</section>
 {% endblock %}

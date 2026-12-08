@@ -25,6 +25,12 @@ Power flow for distribution grids in pure Rust. `README.md` describes the produc
 ## Build and test
 
 ```bash
-just ci     # test, lint, deny: the gate
-just site   # the documentation site
+just ci      # test, lint, wasm, deny: the gate
+just python  # the Python package: clippy, build, ruff, mypy, stubtest, pytest
+just site    # the documentation site
+just oracle  # regenerate tests/data/oracle from Power Grid Model and OpenDSS (uv)
+just bench   # benchmark against Power Grid Model, writes site/data/bench.json (uv)
 ```
+
+A change to the batch or result API touches the Rust crate, the Python bindings
+(`python/src/lib.rs`, `python/gridflow/`) and the guides in `site/content/docs/` together.

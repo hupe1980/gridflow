@@ -1,0 +1,12 @@
+{#- The benchmark table of the verification page, from site/data/bench.json (just bench). -#}
+{%- set b = load_data(path="data/bench.json") -%}
+{%- set s = b.seconds -%}
+<table>
+  <thead><tr><th></th><th>gridflow</th><th>PGM Newton-Raphson</th><th>PGM iterative current</th></tr></thead>
+  <tbody>
+    <tr><td>Single solve</td><td>{{ (s.single.gridflow * 1000) | round(precision=2) }} ms</td><td>{{ (s.single.pgm_newton * 1000) | round(precision=2) }} ms</td><td>{{ (s.single.pgm_iterative_current * 1000) | round(precision=2) }} ms</td></tr>
+    <tr><td>{{ b.scenarios }} scenarios, 1 thread</td><td>{{ s.batch_1_thread.gridflow | round(precision=2) }} s</td><td>{{ s.batch_1_thread.pgm_newton | round(precision=2) }} s</td><td>{{ s.batch_1_thread.pgm_iterative_current | round(precision=2) }} s</td></tr>
+    <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads</td><td>{{ s.batch_all_threads.gridflow | round(precision=2) }} s</td><td>{{ s.batch_all_threads.pgm_newton | round(precision=2) }} s</td><td>{{ s.batch_all_threads.pgm_iterative_current | round(precision=2) }} s</td></tr>
+  </tbody>
+</table>
+<p class="note">{{ b.nodes }} nodes; gridflow {{ b.gridflow }}, Power Grid Model {{ b.power_grid_model }}; {{ b.machine.system }} {{ b.machine.machine }}, {{ b.machine.cpus }} cores, Python {{ b.machine.python }}.</p>

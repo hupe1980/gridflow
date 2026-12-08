@@ -1,0 +1,25 @@
+{
+  "version": "1.0",
+  "type": "input",
+  "is_batch": false,
+  "attributes": {},
+  "data": {
+    "node": [
+      {"id": 1, "u_rated": 10500},
+      {"id": 3, "u_rated": 400},
+      {"id": 5, "u_rated": 400}
+    ],
+    "source": [
+      {"id": 2, "node": 1, "status": 1, "u_ref": 1, "u_ref_angle": 0.10000000000000001, "sk": 100000000, "rx_ratio": 0.10000000000000001, "z01_ratio": 1}
+    ],
+    "transformer": [
+      {"id": 4, "from_node": 1, "to_node": 3, "from_status": 1, "to_status": 1, "u1": 10500, "u2": 420, "sn": 630000, "uk": 0.059999999999999998, "pk": 6000, "i0": 0.0030000000000000001, "p0": 800, "winding_from": 2, "winding_to": 1, "clock": 5, "tap_side": 0, "tap_pos": -2, "tap_min": -2, "tap_max": 2, "tap_nom": 0, "tap_size": 250}
+    ],
+    "line": [
+      {"id": 6, "from_node": 3, "to_node": 5, "from_status": 1, "to_status": 1, "r1": 0.02, "x1": 0.0080000000000000002, "c1": 4.9999999999999998e-08, "tan1": 0, "r0": 0.059999999999999998, "x0": 0.024, "c0": 2.9999999999999997e-08, "tan0": 0, "i_n": 300}
+    ],
+    "asym_load": [
+      {"id": 7, "node": 5, "status": 1, "type": 0, "p_specified": [90000, 40000, 70000], "q_specified": [20000, 5000, 15000]}
+    ]
+  }
+}

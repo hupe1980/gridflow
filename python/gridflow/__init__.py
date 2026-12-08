@@ -1,0 +1,375 @@
+"""Power flow for distribution grids, backed by the Rust crate ``gridflow``.
+
+    >>> import gridflow
+    >>> grid = gridflow.load("examples/feeder.json")  # doctest: +SKIP
+    >>> sol = grid.solve()  # doctest: +SKIP
+    >>> sol.u_pu(3)  # doctest: +SKIP
+    0.955...
+
+Grids load from gridflow JSON or Power Grid Model input JSON; every problem of a grid is
+reported at once as a :class:`gridflow.Error`. Results are :class:`Table` objects whose
+columns are NumPy arrays.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
+import numpy.typing as npt
+
+from . import _native
+from ._native import Error, __version__
+
+if TYPE_CHECKING:
+    import pandas
+    import polars
+
+__all__ = ["BatchSolution", "Error", "Grid", "Solution", "Table", "__version__", "load"]
+
+Symmetry = Literal["auto", "symmetric", "asymmetric"]
+Method = Literal["auto", "fixed_point", "newton"]
+Terminal = Literal["a", "b", "c", "n"]
+
+_DTYPES = {"f8": "<f8", "i8": "<i8", "c16": "<c16", "bool": "?"}
+
+
+def _column(kind: str, payload: Any, shape: tuple[int, ...] | None = None) -> npt.NDArray[Any]:
+    if kind == "str":
+        array = np.asarray(payload, dtype=object)
+    else:
+        array = np.frombuffer(payload, dtype=_DTYPES[kind])
+    return array.reshape(shape) if shape is not None else array
+
+
+class Table(Mapping[str, "npt.NDArray[Any]"]):
+    """Columns of NumPy arrays (read-only), one entry per row.
+
+    In batch results, row keys (such as ``id``) are one-dimensional and value columns are
+    shaped (scenarios, rows); ``to_pandas`` and ``to_polars`` give the long form, one record
+    per scenario and row with a ``scenario`` column.
+    """
+
+    def __init__(self, columns: dict[str, npt.NDArray[Any]]) -> None:
+        self._columns = columns
+
+    @classmethod
+    def _from_native(cls, columns: list[tuple[str, str, Any]]) -> Table:
+        return cls({name: _column(kind, payload) for name, kind, payload in columns})
+
+    def __getitem__(self, name: str) -> npt.NDArray[Any]:
+        return self._columns[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._columns)
+
+    def __len__(self) -> int:
+        """Number of columns; ``rows`` is the number of rows."""
+        return len(self._columns)
+
+    @property
+    def rows(self) -> int:
+        """Number of rows."""
+        return len(next(iter(self._columns.values()), ()))
+
+    def __repr__(self) -> str:
+        return f"Table({self.rows} rows: {', '.join(self._columns)})"
+
+    def _records(self) -> dict[str, npt.NDArray[Any]]:
+        """Columns of one entry per record: batch columns in long form."""
+        wide = [c for c in self._columns.values() if c.ndim == 2]
+        if not wide:
+            return dict(self._columns)
+        scenarios, rows = wide[0].shape
+        out: dict[str, npt.NDArray[Any]] = {"scenario": np.repeat(np.arange(scenarios), rows)}
+        for name, column in self._columns.items():
+            out[name] = column.reshape(-1) if column.ndim == 2 else np.tile(column, scenarios)
+        return out
+
+    def to_pandas(self) -> pandas.DataFrame:
+        """A pandas DataFrame (needs pandas)."""
+        import pandas
+
+        return pandas.DataFrame(self._records())
+
+    def to_polars(self) -> polars.DataFrame:
+        """A polars DataFrame (needs polars); complex columns become real and imaginary parts."""
+        import polars
+
+        data: dict[str, Any] = {}
+        for name, column in self._records().items():
+            if np.iscomplexobj(column):
+                data[f"{name}_re"] = column.real
+                data[f"{name}_im"] = column.imag
+            else:
+                data[name] = column
+        return polars.DataFrame(data)
+
+
+class Solution:
+    """A converged power flow."""
+
+    def __init__(self, native: _native.Solution) -> None:
+        self._native = native
+
+    @property
+    def method(self) -> str:
+        """``fixed_point`` or ``newton``."""
+        return self._native.method
+
+    @property
+    def symmetry(self) -> str:
+        """``symmetric`` or ``asymmetric``."""
+        return self._native.symmetry
+
+    @property
+    def iterations(self) -> int:
+        """Iterations of the method that converged."""
+        return self._native.iterations
+
+    @property
+    def residuals(self) -> list[float]:
+        """Largest voltage change per iteration (per unit)."""
+        return self._native.residuals
+
+    @property
+    def tolerance(self) -> float:
+        """The tolerance reached (per unit)."""
+        return self._native.tolerance
+
+    @property
+    def losses(self) -> float:
+        """Total losses in watts."""
+        return self._native.losses
+
+    @property
+    def version(self) -> str:
+        """The gridflow version that computed this solution."""
+        return self._native.version
+
+    @property
+    def nodes(self) -> Table:
+        """node, terminal, voltage (complex V), u, u_pu, angle, base, energized."""
+        return Table._from_native(self._native.table("nodes"))
+
+    @property
+    def branches(self) -> Table:
+        """id, kind, from, to, p_from, q_from, p_to, q_to, i_from, i_to, loading, energized."""
+        return Table._from_native(self._native.table("branches"))
+
+    @property
+    def conductors(self) -> Table:
+        """id, side, terminal, current (complex A)."""
+        return Table._from_native(self._native.table("conductors"))
+
+    @property
+    def appliances(self) -> Table:
+        """id, kind, node, p, q, energized."""
+        return Table._from_native(self._native.table("appliances"))
+
+    @property
+    def connections(self) -> Table:
+        """id, kind, node, terminal, to (a terminal or ``earth``), p, q: per phase connection."""
+        return Table._from_native(self._native.table("connections"))
+
+    def voltage(self, node: int, terminal: Terminal = "a") -> complex | None:
+        """Complex phase-to-earth voltage of a node terminal in volts."""
+        v = self._native.voltage(node, terminal)
+        return None if v is None else complex(*v)
+
+    def u_pu(self, node: int, terminal: Terminal = "a") -> float | None:
+        """Voltage magnitude of a node terminal relative to U_n/√3."""
+        return self._native.u_pu(node, terminal)
+
+    def __repr__(self) -> str:
+        return (
+            f"Solution({self.symmetry}, {self.method}, {self.iterations} iterations, "
+            f"losses {self.losses:.1f} W)"
+        )
+
+
+class BatchSolution:
+    """Results of a batch: per scenario a solution or the error that says why."""
+
+    def __init__(self, native: _native.BatchSolution) -> None:
+        self._native = native
+        self._flow_columns: dict[str, npt.NDArray[Any]] | None = None
+
+    def __len__(self) -> int:
+        return len(self._native)
+
+    @property
+    def symmetry(self) -> str:
+        """``symmetric`` or ``asymmetric``."""
+        return self._native.symmetry
+
+    @property
+    def ok(self) -> npt.NDArray[np.bool_]:
+        """Per scenario: converged."""
+        return np.frombuffer(self._native.ok(), dtype="?")
+
+    @property
+    def iterations(self) -> npt.NDArray[np.int64]:
+        """Per scenario: iterations (-1 when it failed)."""
+        return np.frombuffer(self._native.iterations(), dtype="<i8")
+
+    def error(self, scenario: int) -> Error | None:
+        """The error of a scenario that failed."""
+        return self._native.error(scenario)
+
+    def solution(self, scenario: int) -> Solution:
+        """The full solution of one scenario; raises its error if it failed."""
+        return Solution(self._native.solution(scenario))
+
+    @property
+    def nodes(self) -> Table:
+        """Row keys (node, terminal, base) and, shaped (scenarios, rows): voltage, u_pu."""
+        columns: dict[str, npt.NDArray[Any]] = {}
+        for name, kind, payload in self._native.nodes():
+            columns[name] = _column(kind, payload)
+        rows = len(columns["node"])
+        voltage = columns["voltage"].reshape(len(self), rows)
+        columns["voltage"] = voltage
+        columns["u_pu"] = np.abs(voltage) / columns["base"]
+        return Table(columns)
+
+    def _flows(self) -> dict[str, npt.NDArray[Any]]:
+        if self._flow_columns is None:
+            self._flow_columns = {
+                name: _column(kind, payload) for name, kind, payload in self._native.flows()
+            }
+        return self._flow_columns
+
+    @property
+    def branches(self) -> Table:
+        """Row keys (id, kind) and, shaped (scenarios, branches): p_from, q_from, p_to, q_to,
+        i_from, i_to, loading; NaN where a scenario failed."""
+        f = self._flows()
+        columns: dict[str, npt.NDArray[Any]] = {"id": f["branch_id"], "kind": f["branch_kind"]}
+        for name in ("p_from", "q_from", "p_to", "q_to", "i_from", "i_to", "loading"):
+            columns[name] = f[name].reshape(len(self), -1)
+        return Table(columns)
+
+    @property
+    def appliances(self) -> Table:
+        """Row keys (id, kind) and, shaped (scenarios, appliances): p, q; NaN where failed."""
+        f = self._flows()
+        return Table(
+            {
+                "id": f["appliance_id"],
+                "kind": f["appliance_kind"],
+                "p": f["p"].reshape(len(self), -1),
+                "q": f["q"].reshape(len(self), -1),
+            }
+        )
+
+    @property
+    def losses(self) -> npt.NDArray[np.float64]:
+        """Per scenario: total losses in watts; NaN where a scenario failed."""
+        return self._flows()["losses"]
+
+    def __repr__(self) -> str:
+        return f"BatchSolution({len(self)} scenarios, {int((~self.ok).sum())} failed)"
+
+
+_UpdateSpec = Mapping[str, Any]
+
+
+class Grid:
+    """A validated grid, ready to solve."""
+
+    def __init__(self, native: _native.Grid) -> None:
+        self._native = native
+
+    @classmethod
+    def from_json(cls, text: str) -> Grid:
+        """Read gridflow JSON."""
+        return cls(_native.Grid.from_json(text))
+
+    @classmethod
+    def from_pgm_json(cls, text: str) -> Grid:
+        """Read Power Grid Model input JSON (format version 1.0)."""
+        return cls(_native.Grid.from_pgm_json(text))
+
+    def to_json(self) -> str:
+        """The grid as gridflow JSON."""
+        return self._native.to_json()
+
+    def solve(
+        self,
+        symmetry: Symmetry = "auto",
+        method: Method = "auto",
+        tolerance: float = 1e-8,
+        max_iterations: int | None = None,
+        acceleration: bool = True,
+    ) -> Solution:
+        """Solve the power flow; raises :class:`Error` when it does not converge."""
+        return Solution(
+            self._native.solve(symmetry, method, tolerance, max_iterations, acceleration)
+        )
+
+    def solve_batch(
+        self,
+        updates: str | Mapping[str, _UpdateSpec],
+        symmetry: Symmetry = "auto",
+        method: Method = "auto",
+        tolerance: float = 1e-8,
+        max_iterations: int | None = None,
+        acceleration: bool = True,
+        threads: int | None = None,
+    ) -> BatchSolution:
+        """Solve many scenarios.
+
+        ``updates`` is a Power Grid Model batch update (JSON text) or a mapping of
+        ``loads``, ``generators`` and ``sources`` to ``{"id": ids, field: array}``, where each
+        array has one row per scenario and one column per id (and a third axis of three
+        values for per-phase powers); NaN keeps the grid's value. Fields: ``p_w``, ``q_var``,
+        ``status`` (loads, generators) and ``u_ref_pu``, ``angle_rad`` (sources).
+        """
+        args = (symmetry, method, tolerance, max_iterations, acceleration, threads)
+        if isinstance(updates, str):
+            return BatchSolution(self._native.solve_batch_pgm(updates, *args))
+        count: int | None = None
+        native: list[tuple[str, bytes, list[tuple[str, bytes, int]]]] = []
+        for component, spec in updates.items():
+            ids = np.ascontiguousarray(spec["id"], dtype="<i8")
+            columns = []
+            for field, values in spec.items():
+                if field == "id":
+                    continue
+                array = np.ascontiguousarray(values, dtype="<f8")
+                if array.ndim not in (2, 3) or array.shape[1] != len(ids):
+                    raise ValueError(
+                        f"{component}.{field} must be shaped (scenarios, {len(ids)}[, 3]), "
+                        f"not {array.shape}"
+                    )
+                if count is None:
+                    count = array.shape[0]
+                elif array.shape[0] != count:
+                    raise ValueError(
+                        f"{component}.{field} has {array.shape[0]} scenarios, others {count}"
+                    )
+                width = 1 if array.ndim == 2 else array.shape[2]
+                # Id-major, so each element's profile is one contiguous run.
+                columns.append((field, np.swapaxes(array, 0, 1).tobytes(), width))
+            native.append((component, ids.tobytes(), columns))
+        return BatchSolution(self._native.solve_batch_arrays(count or 0, native, *args))
+
+    def __repr__(self) -> str:
+        return f"Grid({self._native.element_count()} elements)"
+
+
+def load(path: str | os.PathLike[str]) -> Grid:
+    """Read a grid file: gridflow JSON or Power Grid Model input JSON (detected)."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    try:
+        head = json.loads(text)
+    except json.JSONDecodeError:
+        return Grid.from_json(text)  # raises gridflow.Error with the position
+    if isinstance(head, dict) and "version" in head and "data" in head:
+        return Grid.from_pgm_json(text)
+    return Grid.from_json(text)

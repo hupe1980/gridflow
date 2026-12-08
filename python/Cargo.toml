@@ -1,0 +1,31 @@
+[package]
+name = "gridflow-python"
+version.workspace = true
+edition = "2024"
+rust-version = "1.85"
+description = "The Python package gridflow: the crate behind a typed Python module"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hupe1980/gridflow"
+# The PyPI description (`readme` is dynamic in pyproject.toml: a static one would resolve to
+# the crate's README.md when a wheel is built from the sdist).
+readme = "README.md"
+publish = false
+
+[lib]
+name = "gridflow_python"
+crate-type = ["cdylib"]
+
+[dependencies]
+# abi3: one wheel per platform for every CPython from 3.11.
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+gridflow = { path = ".." }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"

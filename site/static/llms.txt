@@ -1,8 +1,28 @@
 # gridflow
 
-> Power flow for distribution grids in pure Rust: symmetric and three-phase unbalanced, radial and meshed, from medium to low voltage. MIT OR Apache-2.0. Version 0.0.1 reserves the name; it has no API yet.
+> Open-source power flow for distribution grids in Rust and Python. Computes node voltages per conductor, branch currents, flows, loading and losses of medium- and low-voltage grids: symmetric or three-phase unbalanced, three- or four-wire (explicit neutral and earthing), radial or meshed. Batches of many scenarios (time series) run over all cores. MIT OR Apache-2.0.
 
-- Crate: https://crates.io/crates/gridflow
-- API reference: https://docs.rs/gridflow
-- Source: https://github.com/hupe1980/gridflow
-- Status: https://hupe1980.github.io/gridflow/docs/status/
+Key facts:
+
+- Input: gridflow JSON (units in every field name) or Power Grid Model input and batch update JSON.
+- Solvers: fixed point with Anderson acceleration, Newton–Raphson in current-injection form, automatic fallback; a result is converged within the tolerance or an error.
+- Verification: compared with Power Grid Model (twelve grids) and OpenDSS (four-wire feeders) on every change.
+- Performance: a year of hourly scenarios (8760) on a 1000-node feeder in 0.8 s on one core and 0.12 s on fourteen, 2–3× faster than Power Grid Model; a single solve in about 0.5 ms.
+- Install: `cargo add gridflow` (Rust), `pip install gridflow` (Python 3.11+, wheels for Linux, macOS, Windows).
+- Not affiliated with LF Energy or the Power Grid Model project.
+
+## Docs
+
+- [Getting started](https://hupe1980.github.io/gridflow/docs/getting-started/): load a grid, solve it, read results in Rust and Python
+- [Grid model](https://hupe1980.github.io/gridflow/docs/model/): every element and field of the JSON format
+- [Methods](https://hupe1980.github.io/gridflow/docs/methods/): element models, solvers, convergence, with sources
+- [Batches](https://hupe1980.github.io/gridflow/docs/batches/): profiles, time series, per-scenario results
+- [Power Grid Model input](https://hupe1980.github.io/gridflow/docs/power-grid-model/): which components and fields are read
+- [Verification and performance](https://hupe1980.github.io/gridflow/docs/verification/): test grids, tolerances, benchmark
+- [Scope](https://hupe1980.github.io/gridflow/docs/scope/): what is covered and what is not
+
+## Optional
+
+- [API reference](https://docs.rs/gridflow)
+- [Source](https://github.com/hupe1980/gridflow)
+- [Python package](https://pypi.org/project/gridflow/)

@@ -1,0 +1,17 @@
+[project]
+name = "gridflow-oracle"
+version = "0"
+description = "Reference answers for gridflow's tests from Power Grid Model and OpenDSS (not published)"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "power-grid-model==1.13.253",
+    "dss-python==0.15.7",
+    "numpy>=2",
+    "gridflow",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+gridflow = { path = "../python" }

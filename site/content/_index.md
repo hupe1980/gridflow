@@ -2,15 +2,89 @@
 title = "gridflow"
 template = "index.html"
 
-[[extra.faq]]
-q = "What is gridflow?"
-a = "A power-flow library for distribution grids, written in pure Rust: it computes voltages, currents, branch loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, radial or meshed."
+[extra]
+python = '''
+```python
+import gridflow
+
+grid = gridflow.load("feeder.json")   # or Power Grid Model input
+solution = grid.solve()
+
+solution.u_pu(3)                      # 0.9551
+solution.nodes.to_pandas()            # every node and conductor
+
+# A year of hourly loads, all cores
+result = grid.solve_batch({"loads": {"id": ids, "p_w": p}})
+result.nodes["u_pu"]                  # scenarios × node rows
+```
+'''
+rust = '''
+```rust
+use gridflow::{Grid, Options, Terminal};
+
+let grid = Grid::from_json(&json)?;   // or Grid::from_pgm_json
+let solution = grid.solve(&Options::default())?;
+
+solution.u_pu(3, Terminal::A);        // Some(0.9551)
+solution.losses();                    // total losses in W
+
+// A year of hourly loads, all cores
+let result = grid.solve_batch(batch, &Options::default())?;
+let u = result.nodes().u_pu();       // every node, every scenario
+```
+'''
+
+[[extra.features]]
+title = "Three-phase unbalanced, four-wire"
+text = "Every conductor is modelled: phases, neutral and earthing, so neutral-point shift and single-phase loads come out right in low-voltage grids."
+link = "@/docs/model.md"
+
+[[extra.features]]
+title = "Radial and meshed"
+text = "An accelerated fixed point for radial feeders, Newton for meshed and heavily loaded grids, chosen automatically. A result is converged or an error that says why."
+link = "@/docs/methods.md"
+
+[[extra.features]]
+title = "Time series and scenarios"
+text = "Load, generation and source profiles for thousands of scenarios, solved in parallel with a shared factorisation. A failed scenario carries its own error."
+link = "@/docs/batches.md"
+
+[[extra.features]]
+title = "Power Grid Model input"
+text = "Reads Power Grid Model input and batch update files as they are, next to its own JSON format with units in every field name."
+link = "@/docs/power-grid-model.md"
+
+[[extra.features]]
+title = "Verified on every change"
+text = "Twelve grids against Power Grid Model and four-wire feeders against OpenDSS, plus analytic cases with closed-form answers."
+link = "@/docs/verification.md"
+
+[[extra.features]]
+title = "Rust, Python, WebAssembly"
+text = "Safe Rust with no native dependencies; a Python package with NumPy, pandas and Polars tables; compiles to WebAssembly."
+link = "@/docs/getting-started.md"
 
 [[extra.faq]]
-q = "Can I use gridflow today?"
-a = "Not yet. Version 0.0.1 reserves the name and holds the project setup; the first release brings symmetric and unbalanced power flow. The status page says what exists."
+q = "What is gridflow?"
+a = "gridflow is an open-source power-flow library for distribution grids, written in Rust with a Python package. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
+
+[[extra.faq]]
+q = "What is it for?"
+a = "Grid studies that need many power flows: hosting capacity for photovoltaics, heat pumps and electric vehicles, time-series simulation of a year of smart-meter or synthetic profiles, voltage-band and loading checks in low-voltage planning, and unbalance and neutral-current analysis."
 
 [[extra.faq]]
 q = "How does it relate to Power Grid Model?"
-a = "gridflow will read the Power Grid Model input format and is checked against Power Grid Model's results on the same grids. It is an independent implementation in Rust, not a binding and not a port, and it is not affiliated with LF Energy."
+a = "gridflow reads the Power Grid Model input and batch update format and is tested against Power Grid Model's results on the same grids. It adds four-wire grids with an explicit neutral and earthing. It is an independent implementation, not a binding or a port, and it is not affiliated with LF Energy."
+
+[[extra.faq]]
+q = "How fast is it?"
+a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.8 s on one core and 0.12 s on fourteen, against 2.4 s and 0.26 s for Power Grid Model on the same machine. A single solve takes about 0.5 ms, slightly faster than Power Grid Model. The verification page has the setup and the script to reproduce it."
+
+[[extra.faq]]
+q = "How do I know the results are right?"
+a = "Every change is tested against Power Grid Model (twelve grids, symmetric and asymmetric) and OpenDSS (four-wire feeders), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
+
+[[extra.faq]]
+q = "How do I install it?"
+a = "Rust: cargo add gridflow. Python 3.11 or later: pip install gridflow, with wheels for Linux, macOS and Windows. No C or C++ toolchain is needed. The scope page lists which elements and studies are covered."
 +++
