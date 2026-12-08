@@ -1,0 +1,318 @@
+//! Grid-code control of generators: fixed cos φ, cos φ(P), Q(U) and P(U).
+//!
+//! The four steady-state modes of EN 50549-1:2019, §4.7.2 (reactive power) and §4.7.3
+//! (voltage-related active power reduction); the cos φ(P) default is the standard
+//! characteristic of VDE-AR-N 4105:2018-11. Fixed cos φ and cos φ(P) depend on the active
+//! power only and are applied once per scenario to the injection powers. Q(U) and P(U) depend
+//! on the generator's voltage `U = (1/m)·Σ_k |u_k|/u_n,k`, the mean over its `m` connections:
+//! the voltage across each connection (phase to neutral for a wye with neutral), as the inverter
+//! measures it at its own terminals. They are evaluated from the iterate inside both solvers, so
+//! a converged voltage satisfies them.
+//!
+//! Powers are per unit and consumed, as everywhere in the network: a generator producing `P`
+//! and `Q` has `s = −P − jQ`.
+
+use super::{Injection, Network, Pin, S_BASE};
+use crate::model::{Control as ModelControl, Excitation};
+use num_complex::Complex64 as C;
+
+/// Rated power up to which VDE-AR-N 4105 asks for cos φ 0.95 (above: 0.90), in VA.
+const SMALL_UNIT_VA: f64 = 4600.0;
+
+/// A control in the network, per unit.
+#[derive(Clone, Debug)]
+pub(crate) enum Kind {
+    /// `Q = sign·P·tan φ`.
+    CosPhi { tan: f64 },
+    /// cos φ from `P/sn`, then `Q = sign·P·tan φ`.
+    CosPhiP { points: Vec<[f64; 2]>, sign: f64 },
+    /// `Q/sn` from `U`.
+    QU { points: Vec<[f64; 2]> },
+    /// `P = P_available·factor(U)`.
+    PU { start: f64, end: f64 },
+}
+
+/// The control of one generator.
+#[derive(Clone, Debug)]
+pub(crate) struct Control {
+    pub kind: Kind,
+    /// Its injections.
+    pub injections: core::ops::Range<usize>,
+    /// Its appliance index.
+    pub appliance: usize,
+    /// Rated power per injection (per unit), `sn/S_BASE/m` (`sn/S_BASE/3` symmetric).
+    pub share: f64,
+}
+
+impl Control {
+    /// The network form of a model control; `sn` in VA (validated to exist where needed).
+    pub fn new(
+        control: &ModelControl,
+        sn: Option<f64>,
+        injections: core::ops::Range<usize>,
+        appliance: usize,
+        per_phase: bool,
+    ) -> Control {
+        let sn = sn.unwrap_or(0.0);
+        let count = if per_phase { 3 } else { injections.len().max(1) };
+        let sign = |e: Excitation| if e == Excitation::Over { 1.0 } else { -1.0 };
+        let kind = match control {
+            ModelControl::CosPhi { cos_phi, excitation } => {
+                Kind::CosPhi { tan: sign(*excitation) * tan(*cos_phi) }
+            }
+            ModelControl::CosPhiP { points, excitation } => Kind::CosPhiP {
+                points: points.clone().unwrap_or_else(|| {
+                    let end = if sn <= SMALL_UNIT_VA { 0.95 } else { 0.90 };
+                    vec![[0.0, 1.0], [0.5, 1.0], [1.0, end]]
+                }),
+                sign: sign(*excitation),
+            },
+            ModelControl::QU { points } => Kind::QU { points: points.clone() },
+            ModelControl::PU { start_pu, end_pu } => Kind::PU { start: *start_pu, end: *end_pu },
+        };
+        Control { kind, injections, appliance, share: sn / S_BASE / count as f64 }
+    }
+
+    /// Whether the control depends on the voltage.
+    pub fn dynamic(&self) -> bool {
+        matches!(self.kind, Kind::QU { .. } | Kind::PU { .. })
+    }
+}
+
+fn tan(cos_phi: f64) -> f64 {
+    (1.0 - cos_phi * cos_phi).max(0.0).sqrt() / cos_phi
+}
+
+/// A piecewise-linear characteristic at `x`: value, slope and whether `x` lies at or beyond
+/// an end point (the value is constant there).
+pub(crate) fn curve(points: &[[f64; 2]], x: f64) -> (f64, f64, bool) {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return (0.0, 0.0, false) };
+    if x <= first[0] {
+        return (first[1], 0.0, true);
+    }
+    if x >= last[0] {
+        return (last[1], 0.0, true);
+    }
+    for (a, b) in points.iter().zip(points.iter().skip(1)) {
+        if x < b[0] {
+            let slope = (b[1] - a[1]) / (b[0] - a[0]);
+            return (a[1] + slope * (x - a[0]), slope, false);
+        }
+    }
+    (last[1], 0.0, true)
+}
+
+/// P(U): the share of the available power delivered, its slope, and whether it is reduced.
+fn reduction(start: f64, end: f64, u: f64) -> (f64, f64, bool) {
+    if u <= start {
+        (1.0, 0.0, false)
+    } else if u >= end {
+        (0.0, 0.0, true)
+    } else {
+        ((end - u) / (end - start), -1.0 / (end - start), true)
+    }
+}
+
+fn across(inj: &Injection, v: &[C], fixed: &[C]) -> C {
+    crate::solve::pin_voltage(inj.from, v, fixed) - crate::solve::pin_voltage(inj.to, v, fixed)
+}
+
+/// The control voltage: mean of `|u_k|/u_n,k` over the generator's connections.
+fn voltage(net: &Network, c: &Control, v: &[C], fixed: &[C]) -> f64 {
+    let injections = net.injections.get(c.injections.clone()).unwrap_or_default();
+    let sum: f64 = injections.iter().map(|inj| across(inj, v, fixed).norm() / inj.vn).sum();
+    sum / injections.len().max(1) as f64
+}
+
+/// Set the reactive power of fixed cos φ and cos φ(P) generators from their active power in
+/// `s` (one scenario's injection powers).
+pub(crate) fn apply_p_controls(net: &Network, s: &mut [C]) {
+    for c in net.controls.iter().filter(|c| !c.dynamic()) {
+        let Some(own) = s.get_mut(c.injections.clone()) else { continue };
+        let tan = match &c.kind {
+            Kind::CosPhi { tan } => *tan,
+            Kind::CosPhiP { points, sign } => {
+                let produced: f64 = own.iter().map(|x| -x.re).sum();
+                let rated = c.share * own.len() as f64;
+                let x = if rated > 0.0 { produced / rated } else { 0.0 };
+                sign * tan(curve(points, x).0)
+            }
+            Kind::QU { .. } | Kind::PU { .. } => continue,
+        };
+        for x in own {
+            // Produced Q = tan·P; consumed form s = −P − jQ.
+            x.im = x.re * tan;
+        }
+    }
+}
+
+/// Whether any control depends on the voltage.
+pub(crate) fn has_dynamic(net: &Network) -> bool {
+    net.controls.iter().any(Control::dynamic)
+}
+
+/// The injection powers at voltages `v`: `s` with Q(U) and P(U) applied. `on` is the
+/// generator's switching state per appliance.
+pub(crate) fn effective(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], out: &mut Vec<C>) {
+    out.clear();
+    out.extend_from_slice(s);
+    for c in net.controls.iter().filter(|c| c.dynamic()) {
+        if !on.get(c.appliance).copied().unwrap_or(false) {
+            continue;
+        }
+        let u = voltage(net, c, v, fixed);
+        let Some(own) = out.get_mut(c.injections.clone()) else { continue };
+        match &c.kind {
+            Kind::QU { points } => {
+                let q = curve(points, u).0 * c.share;
+                for x in own {
+                    x.im = -q;
+                }
+            }
+            Kind::PU { start, end } => {
+                let r = reduction(*start, *end, u).0;
+                for x in own {
+                    x.re *= r;
+                }
+            }
+            Kind::CosPhi { .. } | Kind::CosPhiP { .. } => {}
+        }
+    }
+}
+
+/// Free pins a connection touches, with the sign of its across-voltage.
+fn signed_pins(inj: &Injection) -> impl Iterator<Item = (usize, f64)> {
+    [(inj.from, 1.0), (inj.to, -1.0)].into_iter().filter_map(|(p, s)| match p {
+        Pin::Free(i) => Some((i, s)),
+        _ => None,
+    })
+}
+
+/// The Jacobian blocks the voltage-dependent controls add, in a fixed order: for every
+/// controlled pair of connections `(j, k)` of one generator, the free pins of `j` (rows)
+/// against those of `k` (columns).
+pub(crate) fn pattern(net: &Network, out: &mut Vec<(usize, usize)>) {
+    for c in net.controls.iter().filter(|c| c.dynamic()) {
+        let own = net.injections.get(c.injections.clone()).unwrap_or_default();
+        for j in own {
+            for k in own {
+                for (r, _) in signed_pins(j) {
+                    for (col, _) in signed_pins(k) {
+                        out.push((r, col));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Real 2×2 blocks of `∂F/∂V` from the controls, in the order of [`pattern`].
+///
+/// A constant-power connection carries `I_j = conj(S_j(U))/ū_j`; through `U` it depends on
+/// every connection `k` of its generator: `∂I_j/∂u_k = conj(S_j'(U))/ū_j·ū_k/(2m·u_n,k·|u_k|)`
+/// and `∂I_j/∂ū_k = conj(S_j'(U))/ū_j·u_k/(2m·u_n,k·|u_k|)` (Wirtinger calculus:
+/// Kreutz-Delgado 2009, arXiv:0906.4835, §4). The own term with `S_j` held is the ordinary
+/// constant-power derivative of the effective power. At a kink the slope of the segment the
+/// iterate lies on is used.
+pub(crate) fn values(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], out: &mut Vec<f64>) {
+    for c in net.controls.iter().filter(|c| c.dynamic()) {
+        let own = net.injections.get(c.injections.clone()).unwrap_or_default();
+        let m = own.len().max(1) as f64;
+        let active = on.get(c.appliance).copied().unwrap_or(false);
+        let u = voltage(net, c, v, fixed);
+        for (jdx, j) in own.iter().enumerate() {
+            // dS_j/dU (consumed form).
+            let ds = if active {
+                match &c.kind {
+                    Kind::QU { points } => C::new(0.0, -curve(points, u).1 * c.share),
+                    Kind::PU { start, end } => {
+                        let available = s.get(c.injections.start + jdx).map_or(0.0, |x| x.re);
+                        C::new(available * reduction(*start, *end, u).1, 0.0)
+                    }
+                    Kind::CosPhi { .. } | Kind::CosPhiP { .. } => C::new(0.0, 0.0),
+                }
+            } else {
+                C::new(0.0, 0.0)
+            };
+            let uj = across(j, v, fixed);
+            for k in own {
+                let uk = across(k, v, fixed);
+                let r = uk.norm();
+                let (a, b) = if uj == C::new(0.0, 0.0) || r == 0.0 {
+                    (C::new(0.0, 0.0), C::new(0.0, 0.0))
+                } else {
+                    let g = ds.conj() / uj.conj() / (2.0 * m * k.vn * r);
+                    (g * uk.conj(), g * uk)
+                };
+                let (p, q) = (a + b, a - b);
+                let block = [p.re, -q.im, p.im, q.re];
+                for (_, rs) in signed_pins(j) {
+                    for (_, cs) in signed_pins(k) {
+                        out.extend(block.iter().map(|x| rs * cs * x));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Per appliance at the solved voltages: curtailed active power (W) and whether the control
+/// is at an end of its characteristic or reduces P. `scale` turns per-phase into total power.
+pub(crate) fn state(
+    net: &Network,
+    s: &[C],
+    on: &[bool],
+    v: &[C],
+    fixed: &[C],
+    scale: f64,
+) -> Vec<(f64, bool)> {
+    let mut out = vec![(0.0, false); net.appliances.len()];
+    for c in &net.controls {
+        let active = on.get(c.appliance).copied().unwrap_or(false);
+        let Some(slot) = out.get_mut(c.appliance) else { continue };
+        if !active {
+            continue;
+        }
+        let own = s.get(c.injections.clone()).unwrap_or_default();
+        *slot = match &c.kind {
+            Kind::CosPhi { .. } => (0.0, false),
+            Kind::CosPhiP { points, .. } => {
+                let produced: f64 = own.iter().map(|x| -x.re).sum();
+                let rated = c.share * own.len() as f64;
+                let x = if rated > 0.0 { produced / rated } else { 0.0 };
+                let at_end = points.last().is_some_and(|p| x >= p[0]);
+                (0.0, at_end)
+            }
+            Kind::QU { points } => (0.0, curve(points, voltage(net, c, v, fixed)).2),
+            Kind::PU { start, end } => {
+                let (r, _, reduced) = reduction(*start, *end, voltage(net, c, v, fixed));
+                let available: f64 = own.iter().map(|x| -x.re).sum();
+                (available * (1.0 - r) * S_BASE * scale, reduced)
+            }
+        };
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curve_is_linear_inside_and_constant_beyond() {
+        let p = [[0.93, 0.4], [0.97, 0.0], [1.03, 0.0], [1.07, -0.4]];
+        assert_eq!(curve(&p, 0.9), (0.4, 0.0, true));
+        assert_eq!(curve(&p, 1.0), (0.0, 0.0, false));
+        let (q, slope, end) = curve(&p, 1.05);
+        assert!((q + 0.2).abs() < 1e-12 && (slope + 10.0).abs() < 1e-9 && !end);
+        assert_eq!(curve(&p, 1.2), (-0.4, 0.0, true));
+    }
+
+    #[test]
+    fn reduction_is_linear_between_start_and_end() {
+        assert_eq!(reduction(1.06, 1.1, 1.0), (1.0, 0.0, false));
+        let (r, _, reduced) = reduction(1.06, 1.1, 1.08);
+        assert!((r - 0.5).abs() < 1e-12 && reduced);
+        assert_eq!(reduction(1.06, 1.1, 1.2).0, 0.0);
+    }
+}

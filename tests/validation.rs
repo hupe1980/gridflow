@@ -191,3 +191,55 @@ fn options_without_a_tolerance_or_iterations_are_refused() {
         assert_eq!(error.kind(), "invalid", "{error}");
     }
 }
+
+#[test]
+fn invalid_controls_are_reported_together() {
+    let many: Vec<String> = (0..65).map(|k| format!("[{}, 0]", 0.9 + 0.001 * f64::from(k))).collect();
+    let text = format!(
+        r#"{{"nodes": [{{"id": 1, "u_rated_v": 400}}],
+        "sources": [{{"id": 10, "node": 1}}],
+        "loads": [{{"id": 40, "node": 1, "p_w": 1000, "control": {{"mode": "cos_phi", "cos_phi": 0.9}}}}],
+        "generators": [
+          {{"id": 50, "node": 1, "p_w": 1000, "sn_va": 2000, "control": {{"mode": "q_u", "points": [[1.03, 0], [0.97, 0]]}}}},
+          {{"id": 51, "node": 1, "p_w": 1000, "control": {{"mode": "cos_phi_p"}}}},
+          {{"id": 52, "node": 1, "p_w": 1000, "control": {{"mode": "cos_phi", "cos_phi": 1.2}}}},
+          {{"id": 53, "node": 1, "p_w": 1000, "sn_va": 2000, "control": {{"mode": "p_u", "start_pu": 1.1, "end_pu": 1.05}}}},
+          {{"id": 54, "node": 1, "p_w": 1000, "q_var": 100, "sn_va": 2000, "control": {{"mode": "cos_phi_p"}}}},
+          {{"id": 55, "node": 1, "p_w": 1000, "sn_va": 2000, "control": {{"mode": "q_u", "points": [{}]}}}},
+          {{"id": 56, "node": 1, "p_w": 1000, "sn_va": 2000, "model": "impedance", "control": {{"mode": "p_u", "start_pu": 1.05, "end_pu": 1.1}}}},
+          {{"id": 57, "node": 1, "p_w": 1000, "sn_va": 2000, "control": {{"mode": "q_u", "points": [[0.97, 0]]}}}}
+        ]}}"#,
+        many.join(",")
+    );
+    let found = rules(&text);
+    for (id, rule) in [
+        (40, "control_on_load"),
+        (50, "bad_points"),
+        (51, "missing_rating"),
+        (52, "out_of_range"),
+        (53, "out_of_range"),
+        (54, "q_with_control"),
+        (55, "too_many_points"),
+        (56, "control_needs_constant_power"),
+        (57, "bad_points"),
+    ] {
+        assert!(
+            found.iter().any(|(_, i, r)| *i == Some(id) && *r == rule),
+            "missing {id} {rule} in {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_non_finite_control_point_is_refused_without_panicking() {
+    let mut model: gridflow::Model = serde_json::from_str(include_str!("../examples/feeder.json")).unwrap();
+    let mut generator =
+        gridflow::model::Load::new(50, 3, gridflow::units::kw(5.0), gridflow::units::kvar(0.0));
+    generator = generator.controlled(
+        gridflow::units::VoltAmperes(5000.0),
+        gridflow::model::Control::QU { points: vec![[0.97, 0.0], [f64::NAN, 0.0]] },
+    );
+    model.generators.push(generator);
+    let Err(Error::Invalid(problems)) = Grid::new(model) else { panic!("expected invalid") };
+    assert!(problems.iter().any(|p| p.rule == "not_finite" && p.id == Some(50)), "{problems:?}");
+}

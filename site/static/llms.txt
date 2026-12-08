@@ -6,8 +6,9 @@ Key facts:
 
 - Input: gridflow JSON (units in every field name) or Power Grid Model input and batch update JSON.
 - Solvers: fixed point with Anderson acceleration, Newton–Raphson in current-injection form, automatic fallback; a result is converged within the tolerance or an error.
-- Verification: compared with Power Grid Model (twelve grids) and OpenDSS (four-wire feeders) on every change.
-- Performance: a year of hourly scenarios (8760) on a 1000-node feeder in 0.8 s on one core and 0.12 s on fourteen, 2–3× faster than Power Grid Model; a single solve in about 0.5 ms.
+- Inverter control: fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1:2019 and VDE-AR-N 4105:2018, solved exactly in both solvers; results report curtailed power and controls at a limit.
+- Verification: compared with Power Grid Model (twelve grids) and OpenDSS (four-wire feeders, inverter control) on every change.
+- Performance: a year of hourly scenarios (8760) on a 1000-node feeder in 0.8 s on one core and 0.13 s on fourteen, 2–3× faster than Power Grid Model; a single solve in about 0.5 ms.
 - Install: `cargo add gridflow` (Rust), `pip install gridflow` (Python 3.11+, wheels for Linux, macOS, Windows).
 - Not affiliated with LF Energy or the Power Grid Model project.
 

@@ -572,6 +572,66 @@ pub struct Load {
     /// Voltage dependence (default constant power).
     #[serde(default)]
     pub model: LoadModel,
+    /// Rated apparent power, the reference of a generator's control characteristic.
+    #[serde(rename = "sn_va", default, skip_serializing_if = "Option::is_none")]
+    pub sn: Option<crate::units::VoltAmperes>,
+    /// Grid-code control of a generator's reactive or active power (generators only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<Control>,
+}
+
+/// Whether a generator absorbs reactive power (under-excited, inductive) or produces it
+/// (over-excited, capacitive).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Excitation {
+    /// Absorbs reactive power: lowers the voltage.
+    #[default]
+    Under,
+    /// Produces reactive power: raises the voltage.
+    Over,
+}
+
+/// A generator's steady-state grid-code control: the reactive power modes of
+/// EN 50549-1:2019, §4.7.2, and its voltage-related active power reduction, §4.7.3; the
+/// cos φ(P) standard characteristic of VDE-AR-N 4105:2018-11 (reactive power for static
+/// voltage support).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Control {
+    /// Fixed power factor: `Q = ∓P·tan(arccos cos φ)`.
+    CosPhi {
+        /// Power factor in (0, 1].
+        cos_phi: f64,
+        /// Under-excited (default) or over-excited.
+        #[serde(default)]
+        excitation: Excitation,
+    },
+    /// Power factor from the active power: points `[P/sn, cos φ]`, linear in between.
+    /// Without points, the VDE-AR-N 4105 standard characteristic: cos φ = 1 up to half the
+    /// rated power, then linear to 0.95 (sn ≤ 4.6 kVA) or 0.90 at the rated power.
+    CosPhiP {
+        /// Characteristic points `[P/sn, cos φ]`, P increasing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<Vec<[f64; 2]>>,
+        /// Under-excited (default) or over-excited.
+        #[serde(default)]
+        excitation: Excitation,
+    },
+    /// Reactive power from the voltage: points `[U in pu, Q/sn]`, Q > 0 produced, linear in
+    /// between and constant beyond the end points.
+    QU {
+        /// Characteristic points `[U/U_n, Q/sn]`, U increasing.
+        points: Vec<[f64; 2]>,
+    },
+    /// Active power reduced linearly from the available power at `start_pu` to zero at
+    /// `end_pu`.
+    PU {
+        /// Voltage in pu where the reduction starts.
+        start_pu: f64,
+        /// Voltage in pu where the active power reaches zero.
+        end_pu: f64,
+    },
 }
 
 impl Load {
@@ -587,7 +647,17 @@ impl Load {
             p: PowerSpec::Total(p.0),
             q: PowerSpec::Total(q.0),
             model: LoadModel::Power,
+            sn: None,
+            control: None,
         }
+    }
+
+    /// The same generator with a rated power and a control.
+    #[must_use]
+    pub fn controlled(mut self, sn: crate::units::VoltAmperes, control: Control) -> Load {
+        self.sn = Some(sn);
+        self.control = Some(control);
+        self
     }
 
     /// The same element connected to the given phases only.

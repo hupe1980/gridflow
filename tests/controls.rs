@@ -1,0 +1,285 @@
+//! Grid-code control of generators: fixed cos φ, cos φ(P), Q(U), P(U).
+
+mod common;
+
+use gridflow::model::{Control, Excitation, Model};
+use gridflow::{Batch, ElementKind, Grid, Method, Options, Profile, Solution, Symmetry, Terminal};
+
+/// A four-wire LV feeder, 10 kV/0.4 kV Dyn5, five 120 m segments, earthed at the
+/// transformer, with generators added by each test.
+fn feeder(generators: &str) -> Model {
+    let line = |id: u32, from: u32, to: u32| {
+        format!(
+            r#"{{"id": {id}, "from": {from}, "to": {to}, "matrix": {{"conductors": ["a","b","c","n"],
+            "r_ohm": [[0.0254,0.006,0.006,0.006],[0.006,0.0254,0.006,0.006],[0.006,0.006,0.0254,0.006],[0.006,0.006,0.006,0.0254]],
+            "x_ohm": [[0.0096,0.0036,0.0036,0.0036],[0.0036,0.0096,0.0036,0.0036],[0.0036,0.0036,0.0096,0.0036],[0.0036,0.0036,0.0036,0.0096]]}}}}"#
+        )
+    };
+    let lines: Vec<String> = (0..5).map(|k| line(30 + k, 2 + k, 3 + k)).collect();
+    let nodes: Vec<String> = (2..=7)
+        .map(|k| {
+            let earth = if k == 2 { r#", "earthing": {"n": {}}"# } else { "" };
+            format!(r#"{{"id": {k}, "u_rated_v": 400, "terminals": ["a","b","c","n"]{earth}}}"#)
+        })
+        .collect();
+    let text = format!(
+        r#"{{"nodes": [{{"id": 1, "u_rated_v": 10000}}, {}],
+        "sources": [{{"id": 10, "node": 1}}],
+        "transformers": [{{"id": 20, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 400000,
+          "uk": 0.04, "pk_w": 4600, "winding_from": "d", "winding_to": "yn", "clock": 5}}],
+        "lines": [{}],
+        "loads": [{{"id": 40, "node": 4, "phases": ["b"], "p_w": 2000}}],
+        "generators": [{generators}]}}"#,
+        nodes.join(","),
+        lines.join(",")
+    );
+    serde_json::from_str(&text).unwrap()
+}
+
+const Q_U: &str = r#"{"mode": "q_u", "points": [[0.93, 0.436], [0.97, 0], [1.03, 0], [1.07, -0.436]]}"#;
+
+/// The control voltage of a generator: mean phase-to-neutral voltage of its phases in pu.
+fn control_voltage(sol: &Solution, node: i64, phases: &[Terminal]) -> f64 {
+    let n = sol.nodes();
+    let v = |t: Terminal| {
+        (0..n.len())
+            .find(|&r| n.node[r] == node && n.terminal[r] == t)
+            .map(|r| (n.voltage[r], n.base[r]))
+            .unwrap()
+    };
+    let (vn, _) = v(Terminal::N);
+    phases.iter().map(|&t| (v(t).0 - vn).norm() / v(t).1).sum::<f64>() / phases.len() as f64
+}
+
+fn generator(sol: &Solution, id: i64) -> (f64, f64, f64, bool) {
+    let a = sol.appliances();
+    let k = (0..a.len()).find(|&k| a.id[k] == id && a.kind[k] == ElementKind::Generator).unwrap();
+    (a.p[k], a.q[k], a.curtailed[k], a.limited[k])
+}
+
+fn interp(points: &[[f64; 2]], x: f64) -> f64 {
+    if x <= points[0][0] {
+        return points[0][1];
+    }
+    for w in points.windows(2) {
+        if x < w[1][0] {
+            return w[0][1] + (w[1][1] - w[0][1]) * (x - w[0][0]) / (w[1][0] - w[0][0]);
+        }
+    }
+    points[points.len() - 1][1]
+}
+
+#[test]
+fn fixed_cos_phi_equals_the_fixed_q_solve() {
+    let tan = (1.0f64 - 0.95 * 0.95).sqrt() / 0.95;
+    for symmetry in [Symmetry::Symmetric, Symmetry::Asymmetric] {
+        let mut controlled = feeder(r#"{"id": 50, "node": 6, "p_w": 30000}"#);
+        controlled.generators[0].control =
+            Some(Control::CosPhi { cos_phi: 0.95, excitation: Excitation::Under });
+        let mut fixed =
+            feeder(&format!(r#"{{"id": 50, "node": 6, "p_w": 30000, "q_var": {}}}"#, -30000.0 * tan));
+        // A symmetric solve needs a balanced grid: drop the single-phase load.
+        if symmetry == Symmetry::Symmetric {
+            controlled.loads.clear();
+            fixed.loads.clear();
+        }
+        let options = Options::default().symmetry(symmetry);
+        let a = Grid::new(controlled).unwrap();
+        let a = a.solve(&options).unwrap();
+        let b = Grid::new(fixed).unwrap().solve(&options).unwrap();
+        let (p, q, _, limited) = generator(&a, 50);
+        assert!((q + 30000.0 * tan).abs() < 1e-6 * 30000.0 && (p - 30000.0).abs() < 1e-6, "{p} {q}");
+        assert!(!limited);
+        for k in 0..a.nodes().len() {
+            assert!((a.nodes().voltage[k] - b.nodes().voltage[k]).norm() < 1e-9 * 400.0);
+        }
+    }
+}
+
+#[test]
+fn cos_phi_p_follows_the_vde_ar_n_4105_standard_curve() {
+    let curve = r#""sn_va": 10000, "control": {"mode": "cos_phi_p"}"#;
+    // Below half the rated power: cos φ = 1.
+    let low = Grid::new(feeder(&format!(r#"{{"id": 50, "node": 6, "p_w": 4000, {curve}}}"#))).unwrap();
+    let sol = low.solve(&Options::default()).unwrap();
+    let (_, q, _, limited) = generator(&sol, 50);
+    assert!(q.abs() < 1e-6 && !limited, "{q}");
+    // At the rated power of a unit above 4.6 kVA: cos φ = 0.90 under-excited, at its end point.
+    let full = Grid::new(feeder(&format!(r#"{{"id": 50, "node": 6, "p_w": 10000, {curve}}}"#))).unwrap();
+    let sol = full.solve(&Options::default()).unwrap();
+    let (p, q, _, limited) = generator(&sol, 50);
+    let tan = (1.0f64 - 0.81).sqrt() / 0.9;
+    assert!((q + p * tan).abs() < 1e-6 * p && limited, "{p} {q}");
+    common::check(&full, &sol);
+    // Three-quarters on a 4.6 kVA unit: halfway between 1 and 0.95.
+    let small = r#""sn_va": 4600, "control": {"mode": "cos_phi_p"}"#;
+    let mid =
+        Grid::new(feeder(&format!(r#"{{"id": 50, "node": 6, "p_w": 3450, "phases": ["a"], {small}}}"#)));
+    let sol = mid.unwrap().solve(&Options::default()).unwrap();
+    let (p, q, _, _) = generator(&sol, 50);
+    let cos = 0.975f64;
+    assert!((q + p * (1.0 - cos * cos).sqrt() / cos).abs() < 1e-6 * p, "{p} {q}");
+}
+
+/// PV along the feeder raises the voltage into the Q(U) and P(U) ranges.
+fn controlled_feeder() -> Grid {
+    let generators = format!(
+        r#"{{"id": 50, "node": 4, "p_w": 30000, "sn_va": 30000, "control": {Q_U}}},
+           {{"id": 51, "node": 7, "p_w": 40000, "sn_va": 40000, "control": {Q_U}}},
+           {{"id": 52, "node": 6, "phases": ["a"], "p_w": 12000, "sn_va": 12000,
+             "control": {{"mode": "p_u", "start_pu": 1.05, "end_pu": 1.12}}}},
+           {{"id": 53, "node": 5, "phases": ["c"], "p_w": 8000, "sn_va": 8000, "control": {{"mode": "cos_phi_p"}}}}"#
+    );
+    Grid::new(feeder(&generators)).unwrap()
+}
+
+fn assert_on_characteristic(sol: &Solution) {
+    let q_u = [[0.93, 0.436], [0.97, 0.0], [1.03, 0.0], [1.07, -0.436]];
+    for (id, node, sn) in [(50, 4, 30000.0), (51, 7, 40000.0)] {
+        let u = control_voltage(sol, node, &Terminal::PHASES);
+        let (_, q, _, _) = generator(sol, id);
+        assert!((q - interp(&q_u, u) * sn).abs() < 1e-5 * sn, "generator {id}: q {q} at u {u}");
+    }
+    let u = control_voltage(sol, 6, &[Terminal::A]);
+    let (p, _, curtailed, limited) = generator(sol, 52);
+    let share = ((1.12 - u) / (1.12 - 1.05)).clamp(0.0, 1.0);
+    assert!((p - 12000.0 * share).abs() < 1e-5 * 12000.0, "p {p} at u {u}");
+    assert!((p + curtailed - 12000.0).abs() < 1e-6 * 12000.0);
+    assert_eq!(limited, u > 1.05);
+}
+
+#[test]
+fn q_u_and_p_u_hold_at_the_solved_voltage_for_every_method() {
+    let grid = controlled_feeder();
+    let mut solutions = Vec::new();
+    for method in [Method::Auto, Method::FixedPoint, Method::Newton] {
+        let sol = grid.solve(&Options::default().method(method)).unwrap();
+        assert_eq!(sol.symmetry(), Symmetry::Asymmetric);
+        assert_on_characteristic(&sol);
+        common::check(&grid, &sol);
+        solutions.push(sol);
+    }
+    let u = control_voltage(&solutions[0], 7, &Terminal::PHASES);
+    assert!(u > 1.03, "the far end must reach the Q(U) range: {u}");
+    let (_, _, curtailed, limited) = generator(&solutions[0], 52);
+    assert!(curtailed > 0.0 && limited, "P(U) must act: {curtailed}");
+    let (a, b) = (&solutions[1], &solutions[2]);
+    for k in 0..a.nodes().len() {
+        assert!((a.nodes().voltage[k] - b.nodes().voltage[k]).norm() < 1e-6 * 400.0);
+    }
+    // Newton converges quadratically with the control derivative.
+    assert!(solutions[2].iterations() <= 8, "{}", solutions[2].iterations());
+}
+
+#[test]
+fn a_q_u_dead_band_gives_no_reactive_power() {
+    let generators = format!(r#"{{"id": 50, "node": 3, "p_w": 2000, "sn_va": 10000, "control": {Q_U}}}"#);
+    let grid = Grid::new(feeder(&generators)).unwrap();
+    let sol = grid.solve(&Options::default()).unwrap();
+    let (_, q, _, limited) = generator(&sol, 50);
+    assert!(q.abs() < 1e-9 && !limited, "{q}");
+}
+
+#[test]
+fn a_q_u_at_its_limit_is_marked() {
+    // A low voltage: a heavy load at the far end, a Q(U) unit next to it.
+    let generators = format!(r#"{{"id": 50, "node": 7, "p_w": 1000, "sn_va": 10000, "control": {Q_U}}}"#);
+    let mut model = feeder(&generators);
+    model.loads[0].p = gridflow::model::PowerSpec::Total(150_000.0);
+    model.loads[0].phases = None;
+    model.loads[0].node = 7;
+    let grid = Grid::new(model).unwrap();
+    let sol = grid.solve(&Options::default()).unwrap();
+    let u = control_voltage(&sol, 7, &Terminal::PHASES);
+    let (_, q, _, limited) = generator(&sol, 50);
+    assert!(u < 0.93 && limited && (q - 4360.0).abs() < 1e-6 * 10000.0, "u {u} q {q}");
+}
+
+#[test]
+fn symmetric_solves_use_the_positive_sequence_voltage() {
+    let generators = format!(r#"{{"id": 50, "node": 7, "p_w": 60000, "sn_va": 60000, "control": {Q_U}}}"#);
+    let mut model = feeder(&generators);
+    model.loads.clear();
+    let grid = Grid::new(model).unwrap();
+    for method in [Method::FixedPoint, Method::Newton] {
+        let sol = grid.solve(&Options::default().symmetry(Symmetry::Symmetric).method(method)).unwrap();
+        let u = sol.u_pu(7, Terminal::A).unwrap();
+        let (_, q, _, _) = generator(&sol, 50);
+        let q_u = [[0.93, 0.436], [0.97, 0.0], [1.03, 0.0], [1.07, -0.436]];
+        assert!(u > 1.03 && (q - interp(&q_u, u) * 60000.0).abs() < 1e-5 * 60000.0, "u {u} q {q}");
+    }
+}
+
+#[test]
+fn a_batch_with_controls_equals_single_solves_and_is_deterministic() {
+    let grid = controlled_feeder();
+    let n = 40;
+    let p: Vec<f64> = (0..n).map(|k| 2000.0 + 1000.0 * k as f64).collect();
+    let batch = Batch::new(n)
+        .generator(Profile::new(51).p_w(p.clone()))
+        .generator(Profile::new(53).p_w((0..n).map(|k| 200.0 * k as f64).collect()));
+    let one = grid.solve_batch(batch.clone(), &Options { threads: Some(1), ..Options::default() }).unwrap();
+    let four = grid.solve_batch(batch, &Options { threads: Some(4), ..Options::default() }).unwrap();
+    assert_eq!(one.failed(), 0);
+    let bits = |f: &gridflow::BatchFlows| -> Vec<u64> {
+        f.q.iter().chain(&f.curtailed).map(|x| x.to_bits()).collect()
+    };
+    assert_eq!(bits(one.flows()), bits(four.flows()));
+    assert_eq!(one.flows().limited, four.flows().limited);
+    let flows = one.flows();
+    let rows = flows.appliance_id.len();
+    for k in [0, 17, 39] {
+        let sol = one.solution(k).unwrap();
+        assert_on_characteristic(&sol);
+        let a = sol.appliances();
+        for r in 0..rows {
+            assert!((flows.q[k * rows + r] - a.q[r]).abs() < 1e-9 * 1e5);
+            assert_eq!(flows.limited[k * rows + r], a.limited[r]);
+        }
+    }
+}
+
+#[test]
+fn controls_round_trip_through_the_json_format() {
+    let grid = controlled_feeder();
+    let again = Grid::from_json(&grid.to_json()).unwrap();
+    assert_eq!(grid.model(), again.model());
+    let text = grid.to_json();
+    assert!(text.contains(r#""mode": "q_u""#) && text.contains(r#""mode": "cos_phi_p""#), "{text}");
+}
+
+#[test]
+fn a_steep_q_u_is_converged_or_an_error_never_an_unsettled_state() {
+    // 0.436 of the rated power over 0.02 % of voltage, where the feeder settles: a slope far
+    // beyond any grid code.
+    let steep = r#"{"mode": "q_u", "points": [[1.0199, 0.436], [1.0200, 0], [1.0201, -0.436]]}"#;
+    let generators = format!(r#"{{"id": 50, "node": 7, "p_w": 40000, "sn_va": 40000, "control": {steep}}}"#);
+    let grid = Grid::new(feeder(&generators)).unwrap();
+    for method in [Method::FixedPoint, Method::Newton, Method::Auto] {
+        match grid.solve(&Options::default().method(method)) {
+            Ok(sol) => {
+                let u = control_voltage(&sol, 7, &Terminal::PHASES);
+                let (_, q, _, _) = generator(&sol, 50);
+                let q_u = [[1.0199, 0.436], [1.0200, 0.0], [1.0201, -0.436]];
+                assert!((q - interp(&q_u, u) * 40000.0).abs() < 1e-5 * 40000.0, "{method:?}: q {q} at u {u}");
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), "not_converged", "{e}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unsettled_control_is_named_in_the_error() {
+    let steep = r#"{"mode": "q_u", "points": [[1.0199, 0.436], [1.0200, 0], [1.0201, -0.436]]}"#;
+    let generators = format!(r#"{{"id": 50, "node": 7, "p_w": 40000, "sn_va": 40000, "control": {steep}}}"#);
+    let grid = Grid::new(feeder(&generators)).unwrap();
+    let options = Options { max_iterations: Some(2), ..Options::default().method(Method::FixedPoint) };
+    let Err(gridflow::Error::NotConverged(e)) = grid.solve(&options) else {
+        panic!("converged in 2 iterations")
+    };
+    assert_eq!(e.attempts[0].controls, vec![50], "{e}");
+    let text = e.to_string();
+    assert!(text.contains("generator 50 controls the voltage") && text.contains("flatten"), "{text}");
+}

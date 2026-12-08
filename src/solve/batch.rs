@@ -13,7 +13,7 @@
 use super::fixed_point::{Column, State};
 use super::{Case, Converged, Method, Options, Prepared, inject, newton_attempt};
 use crate::error::{Error, NotConverged, Problem, SolveMethod};
-use crate::model::{ElementKind, Id, Load, Model, Terminal};
+use crate::model::{Control, ElementKind, Id, Load, Model, Terminal};
 use crate::network::{IdMap, S_BASE, appliance};
 use faer::MatMut;
 use num_complex::Complex64 as C;
@@ -264,6 +264,18 @@ impl Plan {
                     ));
                 }
                 let phases = phase_count(l, model, &nodes);
+                let sets_q = matches!(
+                    l.control,
+                    Some(Control::CosPhi { .. } | Control::CosPhiP { .. } | Control::QU { .. })
+                );
+                if sets_q && profile.q_var.is_some() {
+                    problems.push(problem(
+                        "q_var",
+                        "q_with_control",
+                        format!("{kind} {id} sets its reactive power by its control"),
+                        "drop q_var from this profile",
+                    ));
+                }
                 if profile.status.as_ref().is_some_and(|s| s.len() != n) {
                     problems.push(problem(
                         "status",
@@ -411,6 +423,9 @@ impl Plan {
             }
         }
         for (k, case) in range.zip(cases.iter_mut()) {
+            if !self.slots.is_empty() {
+                crate::network::control::apply_p_controls(&prep.network, &mut case.s);
+            }
             if self.apply_sources(k, &mut case.fixed) {
                 case.update_b(&prep.network);
             }
@@ -525,7 +540,7 @@ fn block(prep: &Prepared, cases: &[Case], options: &Options) -> Vec<Result<Conve
     while !active.is_empty() {
         for (slot, &c) in active.iter().enumerate() {
             let out = &mut g[slot * n..(slot + 1) * n];
-            inject(&prep.network, &cases[c].s, &cases[c].fixed, &columns[c].x, out);
+            inject(&prep.network, &cases[c], &columns[c].x, out);
             for (o, b) in out.iter_mut().zip(&cases[c].b) {
                 *o += *b;
             }

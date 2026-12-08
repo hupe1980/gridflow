@@ -41,6 +41,12 @@ with unequal per-phase values or on fewer than three phases.
 | Source | ideal three-phase voltage behind `z = U_n²/S_k` (R/X and Z₀/Z₁ as given), star point earthed | IEC 60909-0:2016, §6.2 |
 | Load, generator | ZIP: `I = conj(S_n)·(|u|/u_n)^k / ū`, k = 0, 1, 2; wye per phase, delta per phase pair | IEEE Task Force on Load Representation 1993, IEEE TPWRS 8(2) |
 | Shunt | sequence admittances to earth | Kersting 2017, §6.3 |
+| Generator control | fixed cos φ, cos φ(P), Q(U), P(U) as steady-state characteristics | EN 50549-1:2019, §4.7.2–4.7.3; VDE-AR-N 4105:2018-11 (cos φ(P) standard curve) |
+
+Fixed cos φ and cos φ(P) depend on the active power only and set the reactive power once
+per scenario. Q(U) and P(U) are part of the equations both solvers solve: each iteration
+evaluates the characteristic at the current voltage, so a converged result lies on it.
+There is no outer control loop and no damping factor to tune.
 
 ## Solvers
 
@@ -62,7 +68,8 @@ Numer. Anal. 58(1), §5). Without a new best for 15 iterations it stops as stagn
 coordinates (current injection: Garcia, Pereira, Carneiro, da Costa & Martins 2000, IEEE
 TPWRS 15(2); four conductors: Penido, de Araujo, Carneiro, Pereira & Garcia 2008, IEEE
 TPWRS 23(2)). The Jacobian is `Y_LL` plus the load derivatives, taken with Wirtinger
-calculus so that voltage-dependent loads stay exact (Kreutz-Delgado 2009,
+calculus so that voltage-dependent loads and Q(U) and P(U) controls stay exact, including
+the coupling of a three-phase control over its phases (Kreutz-Delgado 2009,
 arXiv:0906.4835, §4). Steps are damped by backtracking on ‖F‖₂ (Armijo, factor ½; Dennis
 & Schnabel 1996, *Numerical Methods for Unconstrained Optimization and Nonlinear
 Equations*, §6.3).
@@ -85,7 +92,7 @@ The tolerance (default `1e-8` pu) bounds the largest voltage change of the last 
 over all terminals. A result is returned only when it is reached. Otherwise the error
 lists each method tried with its stop reason (iteration limit, stagnation, divergence,
 non-finite values, singular matrix), the last residual and the terminal where it was
-largest. The fixed point diverges where a part of the grid is tied to earth only weakly,
+largest, with any Q(U) or P(U) generator at that node. The fixed point diverges where a part of the grid is tied to earth only weakly,
 for example by line capacitance behind an unearthed winding; `Method::Auto` then continues
 with Newton. The
 fixed point runs at most 100 iterations, Newton at most 20, unless `max_iterations` says

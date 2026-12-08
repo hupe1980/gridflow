@@ -3,7 +3,7 @@
 
 use crate::error::Problem;
 use crate::model::{
-    Connection, ElementKind as K, Id, Impedance, Line, Load, Model, Node, PowerSpec, Terminal,
+    Connection, Control, ElementKind as K, Id, Impedance, Line, Load, Model, Node, PowerSpec, Terminal,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -723,6 +723,148 @@ fn appliance(c: &mut Check, nodes: &HashMap<Id, &Node>, kind: K, l: &Load) {
             }
         }
     }
+    control(c, kind, l);
+}
+
+/// Most points a control characteristic may have.
+pub(crate) const MAX_POINTS: usize = 64;
+
+/// A generator's control and rated power (EN 50549-1:2019, §4.7.2 and §4.7.3).
+fn control(c: &mut Check, kind: K, l: &Load) {
+    if let Some(sn) = l.sn {
+        if c.finite(kind, l.id, "sn_va", sn.0) && sn.0 <= 0.0 {
+            c.push(
+                kind,
+                Some(l.id),
+                Some("sn_va"),
+                "not_positive",
+                format!("sn_va {} is not positive", sn.0),
+                "give the inverter's rated apparent power in VA",
+            );
+        }
+    }
+    let Some(control) = &l.control else { return };
+    let mut bad = |rule: &'static str, message: String, fix: &str| {
+        c.push(kind, Some(l.id), Some("control"), rule, message, fix);
+    };
+    if kind != K::Generator {
+        bad(
+            "control_on_load",
+            "only generators carry a control".to_string(),
+            "move the element to generators, or remove the control",
+        );
+        return;
+    }
+    if l.model != crate::model::LoadModel::Power {
+        bad(
+            "control_needs_constant_power",
+            "a controlled generator sets its own power; a voltage-dependent model does not apply".to_string(),
+            "remove `model`, or remove the control",
+        );
+    }
+    let sets_q = !matches!(control, Control::PU { .. });
+    if sets_q && l.q.total() != 0.0 {
+        bad(
+            "q_with_control",
+            "the control sets the reactive power, so q_var is not used".to_string(),
+            "remove q_var",
+        );
+    }
+    let needs_rating = !matches!(control, Control::CosPhi { .. });
+    if needs_rating && l.sn.is_none() {
+        bad(
+            "missing_rating",
+            "this control is relative to the rated power, which is not given".to_string(),
+            "give sn_va, the inverter's rated apparent power",
+        );
+    }
+    let cos_ok = |x: f64| x > 0.0 && x <= 1.0;
+    match control {
+        Control::CosPhi { cos_phi, .. } => {
+            if !cos_phi.is_finite() {
+                bad(
+                    "not_finite",
+                    format!("cos_phi {cos_phi} is not finite"),
+                    "give a power factor in (0, 1]",
+                );
+            } else if !cos_ok(*cos_phi) {
+                bad(
+                    "out_of_range",
+                    format!("cos_phi {cos_phi} is outside (0, 1]"),
+                    "give a power factor in (0, 1], e.g. 0.95",
+                );
+            }
+        }
+        Control::CosPhiP { points: Some(points), .. } => {
+            if check_points(&mut bad, points, "P/sn") && points.iter().any(|p| !cos_ok(p[1])) {
+                bad("out_of_range", "a cos φ is outside (0, 1]".to_string(), "give power factors in (0, 1]");
+            }
+        }
+        Control::CosPhiP { points: None, .. } => {}
+        Control::QU { points } => {
+            if check_points(&mut bad, points, "U") {
+                if points.first().is_some_and(|p| p[0] <= 0.0) {
+                    bad(
+                        "out_of_range",
+                        "a voltage is not positive".to_string(),
+                        "give voltages in pu, e.g. 0.93 … 1.07",
+                    );
+                }
+                if points.iter().any(|p| p[1].abs() > 1.0) {
+                    bad(
+                        "out_of_range",
+                        "a Q/sn is outside −1 … 1".to_string(),
+                        "give Q relative to sn_va, e.g. 0.436 for cos φ 0.9",
+                    );
+                }
+            }
+        }
+        Control::PU { start_pu, end_pu } => {
+            if !(start_pu.is_finite() && end_pu.is_finite()) {
+                bad("not_finite", "start_pu or end_pu is not finite".to_string(), "give voltages in pu");
+            } else if !(*start_pu > 0.0 && start_pu < end_pu) {
+                bad(
+                    "out_of_range",
+                    format!("start_pu {start_pu} and end_pu {end_pu} are not 0 < start < end"),
+                    "give a start below the end, e.g. 1.06 and 1.10",
+                );
+            }
+        }
+    }
+}
+
+/// Points of a characteristic: 2 to [`MAX_POINTS`], finite, x strictly increasing. Reports
+/// what is wrong and returns whether the points are usable.
+fn check_points(bad: &mut impl FnMut(&'static str, String, &str), points: &[[f64; 2]], x: &str) -> bool {
+    if points.len() < 2 {
+        bad(
+            "bad_points",
+            format!("{} given, at least 2 needed", plural(points.len(), "point")),
+            "give the characteristic as at least two [x, y] points",
+        );
+        return false;
+    }
+    if points.len() > MAX_POINTS {
+        bad(
+            "too_many_points",
+            format!("{} points, at most {MAX_POINTS}", points.len()),
+            "simplify the characteristic",
+        );
+        return false;
+    }
+    if points.iter().flatten().any(|v| !v.is_finite()) {
+        bad("not_finite", "a point is not finite".to_string(), "give finite values");
+        return false;
+    }
+    if points.iter().zip(points.iter().skip(1)).any(|(a, b)| a[0] >= b[0]) {
+        bad(
+            "bad_points",
+            format!("{x} does not increase strictly from point to point"),
+            "order the points by increasing x, each x once",
+        );
+        return false;
+    }
+    true
 }
 
 /// `n thing` or `n things`.

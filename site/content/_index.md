@@ -56,13 +56,13 @@ link = "@/docs/power-grid-model.md"
 
 [[extra.features]]
 title = "Verified on every change"
-text = "Twelve grids against Power Grid Model and four-wire feeders against OpenDSS, plus analytic cases with closed-form answers."
+text = "Twelve grids against Power Grid Model, four-wire feeders and inverter control against OpenDSS, plus analytic cases with closed-form answers."
 link = "@/docs/verification.md"
 
 [[extra.features]]
-title = "Rust, Python, WebAssembly"
-text = "Safe Rust with no native dependencies; a Python package with NumPy, pandas and Polars tables; compiles to WebAssembly."
-link = "@/docs/getting-started.md"
+title = "Grid-code inverter control"
+text = "Fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, solved exactly inside both solvers, with curtailed power and limits in the results."
+link = "@/docs/model.md#grid-code-control"
 
 [[extra.faq]]
 q = "What is gridflow?"
@@ -70,7 +70,7 @@ a = "gridflow is an open-source power-flow library for distribution grids, writt
 
 [[extra.faq]]
 q = "What is it for?"
-a = "Grid studies that need many power flows: hosting capacity for photovoltaics, heat pumps and electric vehicles, time-series simulation of a year of smart-meter or synthetic profiles, voltage-band and loading checks in low-voltage planning, and unbalance and neutral-current analysis."
+a = "Grid studies that need many power flows: hosting capacity for photovoltaics (with Q(U) and P(U) inverter control), heat pumps and electric vehicles, time-series simulation of a year of smart-meter or synthetic profiles, voltage-band and loading checks in low-voltage planning, and unbalance and neutral-current analysis."
 
 [[extra.faq]]
 q = "How does it relate to Power Grid Model?"
@@ -78,11 +78,15 @@ a = "gridflow reads the Power Grid Model input and batch update format and is te
 
 [[extra.faq]]
 q = "How fast is it?"
-a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.8 s on one core and 0.12 s on fourteen, against 2.4 s and 0.26 s for Power Grid Model on the same machine. A single solve takes about 0.5 ms, slightly faster than Power Grid Model. The verification page has the setup and the script to reproduce it."
+a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.8 s on one core and 0.13 s on fourteen, against 2.5 s and 0.26 s for Power Grid Model on the same machine. A single solve takes about 0.5 ms, slightly faster than Power Grid Model. The verification page has the setup and the script to reproduce it."
 
 [[extra.faq]]
 q = "How do I know the results are right?"
-a = "Every change is tested against Power Grid Model (twelve grids, symmetric and asymmetric) and OpenDSS (four-wire feeders), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
+a = "Every change is tested against Power Grid Model (twelve grids, symmetric and asymmetric) and OpenDSS (four-wire feeders, inverter control), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
+
+[[extra.faq]]
+q = "Does it model inverter control such as Q(U) and P(U)?"
+a = "Yes. A generator can follow fixed cos φ, cos φ(P), Q(U) or P(U) after EN 50549-1 and VDE-AR-N 4105, with the VDE standard cos φ(P) curve as default. The controls are solved inside the power flow, not in an outer loop, and the results report curtailed power and controls at a limit. They are checked against OpenDSS."
 
 [[extra.faq]]
 q = "How do I install it?"

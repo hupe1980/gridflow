@@ -199,3 +199,52 @@ fn four_wire_agrees_with_opendss() {
         assert!(dv < 1e-5 && di < 1e-4, "{name}: dv {dv:e} pu, di {di:e}");
     }
 }
+
+/// `OpenDSS` controls oracle (`InvControl` VOLTVAR and VOLTWATT on `PVSystem`s): node
+/// voltages within 1e-4 pu of `U_n/√3`; each controlled generator's P and Q within 0.5 %
+/// of its rating, and every method lands on the same answer.
+#[test]
+fn controls_agree_with_opendss() {
+    let name = "controls_feeder";
+    let text = std::fs::read_to_string(dir().join(format!("{name}.gridflow.json"))).unwrap();
+    let grid = Grid::from_json(&text).unwrap();
+    let answer: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir().join(format!("{name}.dss.json"))).unwrap())
+            .unwrap();
+    let model: Value = serde_json::from_str(&text).unwrap();
+    let ratings: Vec<(i64, f64)> = model["generators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| (g["id"].as_i64().unwrap(), f(&g["sn_va"])))
+        .collect();
+    for method in [gridflow::Method::FixedPoint, gridflow::Method::Newton] {
+        let sol = grid.solve(&Options { method, ..Options::default() }).unwrap();
+        common::check(&grid, &sol);
+        let mut dv = 0.0f64;
+        for (bus, conductors) in answer["nodes"].as_object().unwrap() {
+            let Some(k) = bus.strip_prefix('b') else { continue };
+            let node = 100 + k.parse::<i64>().unwrap();
+            for (t, v) in conductors.as_object().unwrap() {
+                let terminal = match t.as_str() {
+                    "a" => Terminal::A,
+                    "b" => Terminal::B,
+                    "c" => Terminal::C,
+                    _ => Terminal::N,
+                };
+                let theirs = gridflow::Complex64::new(f(&v[0]), f(&v[1]));
+                let ours = sol.voltage(node, terminal).unwrap();
+                dv = dv.max((ours - theirs).norm() / (400.0 / 3f64.sqrt()));
+            }
+        }
+        let a = sol.appliances();
+        let mut dpq = 0.0f64;
+        for (i, (id, sn)) in ratings.iter().enumerate() {
+            let pv = &answer["pv"][format!("pv{i}")];
+            let row = (0..a.len()).find(|&k| a.id[k] == *id).unwrap();
+            dpq = dpq.max((a.p[row] - f(&pv["p_w"])).abs() / sn).max((a.q[row] - f(&pv["q_var"])).abs() / sn);
+        }
+        println!("{name:24} {method:?} dv {dv:.2e} dpq {dpq:.2e}");
+        assert!(dv < 1e-4 && dpq < 5e-3, "{name} {method:?}: dv {dv:e} pu, dpq {dpq:e} of rating");
+    }
+}

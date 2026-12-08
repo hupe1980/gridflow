@@ -12,6 +12,7 @@
 
 pub(crate) mod appliance;
 pub(crate) mod branch;
+pub(crate) mod control;
 
 use crate::dense::Dense;
 use crate::error::{Error, Problem};
@@ -259,6 +260,8 @@ pub(crate) struct Network {
     /// Per model line and transformer: its stamp, if it has one.
     pub line_stamps: Vec<Option<usize>>,
     pub transformer_stamps: Vec<Option<usize>>,
+    /// Grid-code controls of energized generators.
+    pub controls: Vec<control::Control>,
 }
 
 /// Symmetric or asymmetric assembly.
@@ -497,12 +500,22 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
             fixed: start..pins.fixed.len(),
         });
     }
+    let mut controls = Vec::new();
     for (kind, list) in [(ElementKind::Load, &model.loads), (ElementKind::Generator, &model.generators)] {
         for l in list {
             let live = pins.energized(l.node);
             let start = injections.len();
             if live {
                 appliance::injections(&pins, l, kind == ElementKind::Generator, &mut injections);
+                if let (ElementKind::Generator, Some(c)) = (kind, &l.control) {
+                    controls.push(control::Control::new(
+                        c,
+                        l.sn.map(|x| x.0),
+                        start..injections.len(),
+                        appliances.len(),
+                        mode == Mode::Symmetric,
+                    ));
+                }
             }
             appliances.push(Appliance {
                 kind,
@@ -612,6 +625,7 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
         branch_stamps,
         line_stamps,
         transformer_stamps,
+        controls,
     })
 }
 

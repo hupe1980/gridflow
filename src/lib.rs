@@ -13,7 +13,8 @@
 //! A [`Grid`] is built from a [`Model`] (gridflow's own JSON, or the Power Grid Model input
 //! format), validated once — every problem reported at once — and solved as often as needed:
 //! symmetric or asymmetric, one scenario or a [`Batch`]. Every node is a set of conductor
-//! terminals (a, b, c, n); neutral and earthing are modelled, never assumed. A result either
+//! terminals (a, b, c, n); neutral and earthing are modelled, never assumed. Generators can
+//! follow a grid-code [`Control`](model::Control) (cos φ, cos φ(P), Q(U), P(U)). A result either
 //! converged within the tolerance or is an [`Error`] that says why.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]

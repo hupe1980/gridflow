@@ -88,7 +88,7 @@ convert them.
 | nodes | one per node terminal (one per node in a symmetric solve) | node, terminal, voltage (complex V to earth), u (V), u_pu, angle (rad), base (V), energized |
 | branches | lines, links, transformers | id, kind, from, to, p/q at each side (W, var, into the branch), i_from, i_to (A), loading, energized |
 | conductors | one per branch conductor and side | id, side, terminal, current (complex A) |
-| appliances | sources, loads, generators, shunts | id, kind, node, p, q (W, var; consumed by loads and shunts, produced by generators and sources), energized |
+| appliances | sources, loads, generators, shunts | id, kind, node, p, q (W, var; consumed by loads and shunts, produced by generators and sources), energized, curtailed (W a P(U) control holds back), limited (a control at the end of its characteristic or reducing P) |
 | connections | one per phase connection of an appliance (a third per phase in a symmetric solve) | id, kind, node, terminal, to (a terminal or earth), p, q |
 
 `u_pu` is the voltage magnitude over the node's phase-to-earth base `U_n/√3`. Loading is

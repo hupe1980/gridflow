@@ -2,7 +2,7 @@
 
 use crate::error::SolveMethod;
 use crate::model::{ElementKind, Id, Model, Side, Terminal};
-use crate::network::{IdMap, Network, Pin, Port, S_BASE, Topology};
+use crate::network::{IdMap, Network, Pin, Port, S_BASE, Topology, control};
 use crate::solve::{Case, Symmetry, load_current, pin_voltage};
 use num_complex::Complex64;
 use std::collections::HashMap;
@@ -173,6 +173,10 @@ pub struct ApplianceTable {
     pub q: Vec<f64>,
     /// Whether it is switched on and its node is energized.
     pub energized: Vec<bool>,
+    /// Active power a P(U) control holds back (W): available minus delivered; 0 otherwise.
+    pub curtailed: Vec<f64>,
+    /// Whether a generator's control sits at an end of its characteristic or reduces P.
+    pub limited: Vec<bool>,
 }
 
 impl ApplianceTable {
@@ -359,6 +363,10 @@ pub struct BatchFlows {
     pub p: Vec<f64>,
     /// Appliance reactive power (var).
     pub q: Vec<f64>,
+    /// Curtailed active power (W), see [`ApplianceTable::curtailed`].
+    pub curtailed: Vec<f64>,
+    /// Control limited, see [`ApplianceTable::limited`]; false where a scenario failed.
+    pub limited: Vec<bool>,
     /// Total losses per scenario (W).
     pub losses: Vec<f64>,
 }
@@ -377,6 +385,8 @@ impl BatchFlows {
             }
             self.p.extend(nan(na));
             self.q.extend(nan(na));
+            self.curtailed.extend(nan(na));
+            self.limited.extend(std::iter::repeat_n(false, na));
             self.losses.push(f64::NAN);
             return;
         };
@@ -390,6 +400,8 @@ impl BatchFlows {
         self.loading.extend(b.loading.iter().map(|l| l.unwrap_or(f64::NAN)));
         self.p.extend(&t.appliances.p);
         self.q.extend(&t.appliances.q);
+        self.curtailed.extend(&t.appliances.curtailed);
+        self.limited.extend(&t.appliances.limited);
         self.losses.push(t.losses);
     }
 
@@ -405,10 +417,12 @@ impl BatchFlows {
             (&mut self.loading, &mut other.loading),
             (&mut self.p, &mut other.p),
             (&mut self.q, &mut other.q),
+            (&mut self.curtailed, &mut other.curtailed),
             (&mut self.losses, &mut other.losses),
         ] {
             a.append(b);
         }
+        self.limited.append(&mut other.limited);
     }
 
     /// Number of scenarios.
@@ -446,6 +460,10 @@ pub(crate) fn tables(
 ) -> Tables {
     let scale = if net.symmetric { 3.0 } else { 1.0 };
     let volt = |pin: Pin| pin_voltage(pin, v, &case.fixed);
+    // Injection powers with the voltage-dependent controls at the solved state.
+    let mut powers = Vec::new();
+    control::effective(net, &case.s, &case.status, v, &case.fixed, &mut powers);
+    let control_state = control::state(net, &case.s, &case.status, v, &case.fixed, scale);
     let mut nodes = NodeTable::default();
     for r in &net.rows {
         nodes.node.push(r.node);
@@ -499,7 +517,7 @@ pub(crate) fn tables(
         let mut s_total = Complex64::new(0.0, 0.0);
         let base = model_base(model, topology, a.node);
         for idx in a.injections.clone() {
-            let (Some(inj), Some(&s)) = (net.injections.get(idx), case.s.get(idx)) else { continue };
+            let (Some(inj), Some(&s)) = (net.injections.get(idx), powers.get(idx)) else { continue };
             let u = volt(inj.from) - volt(inj.to);
             let i = load_current(inj.k, inj.vn, s, u);
             let part = u * i.conj() * S_BASE * scale;
@@ -569,6 +587,9 @@ pub(crate) fn tables(
         appliances.p.push(rows[k].0);
         appliances.q.push(rows[k].1);
         appliances.energized.push(a.energized && case.status.get(k).copied().unwrap_or(false));
+        let (curtailed, limited) = control_state.get(k).copied().unwrap_or((0.0, false));
+        appliances.curtailed.push(curtailed);
+        appliances.limited.push(limited);
     }
     parts.sort_by_key(|part| part.0);
     let rows_out = if net.symmetric { 3 * parts.len() } else { parts.len() };

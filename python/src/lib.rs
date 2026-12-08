@@ -169,6 +169,8 @@ fn table<'py>(py: Python<'py>, s: &RsSolution, name: &str) -> PyResult<Columns<'
                 ("p", "f8", f64_bytes(py, t.p.iter().copied()).into_any()),
                 ("q", "f8", f64_bytes(py, t.q.iter().copied()).into_any()),
                 ("energized", "bool", bool_bytes(py, t.energized.iter().copied()).into_any()),
+                ("curtailed", "f8", f64_bytes(py, t.curtailed.iter().copied()).into_any()),
+                ("limited", "bool", bool_bytes(py, t.limited.iter().copied()).into_any()),
             ]
         }
         other => return Err(PyValueError::new_err(format!("no table {other:?}"))),
@@ -454,6 +456,8 @@ mod _native {
                 ("appliance_kind", "str", kinds(&f.appliance_kind)?.into_any()),
                 ("p", "f8", col(&f.p)),
                 ("q", "f8", col(&f.q)),
+                ("curtailed", "f8", col(&f.curtailed)),
+                ("limited", "bool", bool_bytes(py, f.limited.iter().copied()).into_any()),
                 ("losses", "f8", col(&f.losses)),
             ])
         }

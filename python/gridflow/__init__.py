@@ -167,7 +167,8 @@ class Solution:
 
     @property
     def appliances(self) -> Table:
-        """id, kind, node, p, q, energized."""
+        """id, kind, node, p, q, energized, curtailed (W a P(U) control holds back) and
+        limited (a control at the end of its characteristic or reducing P)."""
         return Table._from_native(self._native.table("appliances"))
 
     @property
@@ -255,16 +256,16 @@ class BatchSolution:
 
     @property
     def appliances(self) -> Table:
-        """Row keys (id, kind) and, shaped (scenarios, appliances): p, q; NaN where failed."""
+        """Row keys (id, kind) and, shaped (scenarios, appliances): p, q, curtailed, limited;
+        NaN (False for limited) where a scenario failed."""
         f = self._flows()
-        return Table(
-            {
-                "id": f["appliance_id"],
-                "kind": f["appliance_kind"],
-                "p": f["p"].reshape(len(self), -1),
-                "q": f["q"].reshape(len(self), -1),
-            }
-        )
+        columns: dict[str, npt.NDArray[Any]] = {
+            "id": f["appliance_id"],
+            "kind": f["appliance_kind"],
+        }
+        for name in ("p", "q", "curtailed", "limited"):
+            columns[name] = f[name].reshape(len(self), -1)
+        return Table(columns)
 
     @property
     def losses(self) -> npt.NDArray[np.float64]:

@@ -112,6 +112,19 @@ def main() -> None:
         for name, method in [("pgm_newton", CalculationMethod.newton_raphson), ("pgm_iterative_current", CalculationMethod.iterative_current)]:
             results[label][name] = median_time(lambda: model.calculate_power_flow(symmetric=True, error_tolerance=1e-8, calculation_method=method, update_data={C.sym_load: update}, threading=pgm_threading), 3)
 
+    # The same batch with a Q(U) inverter at every load node (gridflow only: PGM has no
+    # voltage control), all threads.
+    model_json = json.loads(grid.to_json())
+    model_json["generators"] = [
+        {"id": 10 * nodes + k, "node": int(node), "p_w": 4e3, "sn_va": 6e3,
+         "control": {"mode": "q_u", "points": [[0.93, 0.436], [0.97, 0.0], [1.03, 0.0], [1.07, -0.436]]}}
+        for k, node in enumerate(data[C.sym_load]["node"])
+    ]
+    controlled = gridflow.Grid.from_json(json.dumps(model_json))
+    results["batch_q_u"] = {
+        "gridflow": median_time(lambda: controlled.solve_batch({"loads": {"id": ids, "p_w": p, "q_var": q}}, symmetry="symmetric"), 3),
+    }
+
     machine = {"system": platform.system(), "machine": platform.machine(), "processor": platform.processor(), "cpus": os.cpu_count(), "python": platform.python_version()}
     out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": __import__("power_grid_model").__version__ if hasattr(__import__("power_grid_model"), "__version__") else "1.13.253", "machine": machine, "seconds": results}
     print(f"{nodes} nodes, {scenarios} scenarios, {machine['machine']} ({machine['cpus']} cpus)")

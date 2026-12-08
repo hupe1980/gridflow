@@ -334,6 +334,8 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
                         p: PowerSpec::Total(row.f64("p_specified")?),
                         q: PowerSpec::Total(row.f64("q_specified")?),
                         model: load_model(row)?,
+                        sn: None,
+                        control: None,
                     };
                     if component == "sym_load" { model.loads.push(load) } else { model.generators.push(load) }
                 }
@@ -352,6 +354,8 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
                         p: PowerSpec::PerPhase(triple("p_specified")?),
                         q: PowerSpec::PerPhase(triple("q_specified")?),
                         model: load_model(row)?,
+                        sn: None,
+                        control: None,
                     };
                     if component == "asym_load" { asym_loads.push(load) } else { asym_gens.push(load) }
                 }

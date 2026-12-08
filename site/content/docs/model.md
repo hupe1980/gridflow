@@ -160,6 +160,33 @@ over the phases, or one value per phase connection.
 A delta element over two phases is one connection between them; over three phases it is
 a–b, b–c, c–a.
 
+### Grid-code control
+
+A generator can follow one control of EN 50549-1:2019 (§4.7.2 reactive power, §4.7.3
+active power reduction at overvoltage). It needs the inverter's rating `sn_va`, except for
+a fixed cos φ. `p_w` is then the available active power, and `q_var` is left out.
+
+```json
+{"id": 50, "node": 7, "p_w": 8000, "sn_va": 10000, "control": {"mode": "q_u", "points": [[0.93, 0.436], [0.97, 0], [1.03, 0], [1.07, -0.436]]}}
+{"id": 51, "node": 7, "p_w": 8000, "sn_va": 10000, "control": {"mode": "p_u", "start_pu": 1.06, "end_pu": 1.10}}
+{"id": 52, "node": 7, "phases": ["b"], "p_w": 3000, "sn_va": 4600, "control": {"mode": "cos_phi_p"}}
+{"id": 53, "node": 7, "p_w": 8000, "control": {"mode": "cos_phi", "cos_phi": 0.95}}
+```
+
+| `mode` | Fields | Behaviour |
+|---|---|---|
+| `cos_phi` | `cos_phi`, `excitation` | fixed power factor |
+| `cos_phi_p` | `points` `[P/sn, cos φ]`, `excitation` | power factor from the active power; without points the VDE-AR-N 4105:2018-11 standard curve: 1 up to half the rating, then linear to 0.95 (sn ≤ 4.6 kVA) or 0.90 at the rating |
+| `q_u` | `points` `[U in pu, Q/sn]` | reactive power from the voltage; Q > 0 produced (over-excited) |
+| `p_u` | `start_pu`, `end_pu` | active power reduced linearly from the available power at `start_pu` to zero at `end_pu` |
+
+`excitation` is `under` (the default: the generator absorbs reactive power and lowers the
+voltage) or `over`. Characteristics are linear between their points and constant beyond the
+end points; they take 2 to 64 points with strictly increasing x. The control voltage is the
+mean of the voltages across the generator's connections (phase to neutral for a wye with a
+neutral) over their nominal values, in a symmetric solve the positive sequence. Controls
+apply in every solve and every batch scenario. A profile's `p_w` is the available power.
+
 ## Shunts
 
 An admittance to earth (a capacitor bank, a reactor).

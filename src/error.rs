@@ -202,6 +202,8 @@ pub struct Attempt {
     pub residual: f64,
     /// The node and terminal with the largest change, when known.
     pub worst: Option<(Id, Terminal)>,
+    /// Generators at that node whose Q(U) or P(U) control depends on its voltage.
+    pub controls: Vec<Id>,
 }
 
 /// No method reached the tolerance.
@@ -229,6 +231,23 @@ impl fmt::Display for NotConverged {
             if let Some((node, terminal)) = a.worst {
                 write!(f, ", largest at node {node} terminal {terminal}")?;
             }
+            if !a.controls.is_empty() {
+                let ids: Vec<String> = a.controls.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    ", where generator{} {} control{} the voltage",
+                    if ids.len() == 1 { "" } else { "s" },
+                    ids.join(", "),
+                    if ids.len() == 1 { "s" } else { "" }
+                )?;
+            }
+        }
+        if self.attempts.iter().any(|a| !a.controls.is_empty()) {
+            return write!(
+                f,
+                "\n  fix: flatten the Q(U) or P(U) characteristic of the named generators (a steeper \
+                 slope than the grid can follow does not settle), or use the Newton method"
+            );
         }
         let newton_tried = self.attempts.iter().any(|a| a.method == SolveMethod::Newton);
         let diverged = self.attempts.iter().any(|a| a.reason == StopReason::Divergence);

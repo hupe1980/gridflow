@@ -62,7 +62,7 @@ result = grid.solve_batch({"loads": {"id": [40], "p_w": p, "q_var": p * 0.2}})
 result.ok                    # array([ True,  True,  True])
 result.nodes["u_pu"]         # shape (3, 3): scenarios × node rows
 result.branches["loading"]   # shape (3, 2): scenarios × branches, NaN where a scenario failed
-result.appliances["p"]       # shape (3, 2): scenarios × appliances
+result.appliances["p"]       # shape (3, 2): scenarios × appliances; also q, curtailed, limited
 result.losses                # shape (3,): watts per scenario
 result.solution(1).nodes     # every table of one scenario
 ```
@@ -89,4 +89,4 @@ an id refer to the component at the same position in the input.
 Scenarios run in blocks of 32 that share each triangular solve, converged scenarios drop
 out, and blocks are spread over all cores (see [methods](@/docs/methods.md#batches)). On a
 1000-node feeder, a year of hourly scenarios (8760) solves in 0.8 s on one core
-and in 0.12 s on fourteen; [verification](@/docs/verification.md) has the numbers.
+and in 0.13 s on fourteen; [verification](@/docs/verification.md) has the numbers.

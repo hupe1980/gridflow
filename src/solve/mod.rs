@@ -206,6 +206,7 @@ impl Case {
             b: Vec::new(),
             status,
         };
+        crate::network::control::apply_p_controls(net, &mut case.s);
         case.update_b(net);
         case
     }
@@ -244,7 +245,17 @@ pub(crate) fn load_current(k: u8, vn: f64, s: C, u: C) -> C {
 }
 
 /// Currents injected into the free pins by all load connections at voltages `v`.
-pub(crate) fn inject(net: &Network, s: &[C], fixed: &[C], v: &[C], out: &mut [C]) {
+pub(crate) fn inject(net: &Network, case: &Case, v: &[C], out: &mut [C]) {
+    let fixed = &case.fixed;
+    let controlled;
+    let s: &[C] = if crate::network::control::has_dynamic(net) {
+        let mut e = Vec::with_capacity(case.s.len());
+        crate::network::control::effective(net, &case.s, &case.status, v, fixed, &mut e);
+        controlled = e;
+        &controlled
+    } else {
+        &case.s
+    };
     out.fill(C::new(0.0, 0.0));
     for (inj, &s) in net.injections.iter().zip(s) {
         if s == C::new(0.0, 0.0) {
@@ -286,7 +297,18 @@ pub(crate) fn attempt(
         Some(Owner::Node(id, t)) => Some((*id, *t)),
         _ => None,
     };
-    Attempt { method, reason, iterations, residual, worst }
+    let controls = worst
+        .map(|(node, _)| {
+            net.controls
+                .iter()
+                .filter(|c| c.dynamic())
+                .filter_map(|c| net.appliances.get(c.appliance))
+                .filter(|a| a.node == node)
+                .map(|a| a.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    Attempt { method, reason, iterations, residual, worst, controls }
 }
 
 /// The no-load solution `Y_LL⁻¹·b`.
@@ -305,6 +327,7 @@ fn singular(options: &Options, method: SolveMethod) -> Error {
             iterations: 0,
             residual: f64::INFINITY,
             worst: None,
+            controls: Vec::new(),
         }],
     }))
 }
@@ -359,6 +382,7 @@ pub(crate) fn run(prep: &Prepared, case: &Case, options: &Options) -> Result<Con
                     iterations: 0,
                     residual: f64::INFINITY,
                     worst: None,
+                    controls: Vec::new(),
                 }],
             )
         } else {
@@ -370,7 +394,7 @@ pub(crate) fn run(prep: &Prepared, case: &Case, options: &Options) -> Result<Con
     let limit = options.limit(SolveMethod::FixedPoint);
     let mut g = vec![C::new(0.0, 0.0); prep.size()];
     while column.state == State::Running {
-        inject(&prep.network, &case.s, &case.fixed, &column.x, &mut g);
+        inject(&prep.network, case, &column.x, &mut g);
         for (gi, bi) in g.iter_mut().zip(&case.b) {
             *gi += *bi;
         }

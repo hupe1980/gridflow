@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0 (2026-12-08)
+
+Grid-code inverter control.
+
+- Generator control after EN 50549-1:2019 and VDE-AR-N 4105:2018-11: fixed cos φ, cos φ(P)
+  (with the VDE standard curve as default), Q(U) and P(U), set per generator with `control`
+  and the rating `sn_va` (`Control`, `Excitation`, `Load::controlled`). Q(U) and P(U) are
+  solved inside both methods, with exact Newton derivatives, in single solves and batches.
+- Appliance tables gain `curtailed` (active power held back by P(U)) and `limited` (a control
+  at the end of its characteristic or reducing P), in Rust, Python and batch results.
+- Validation: rules for controls (`missing_rating`, `bad_points`, `too_many_points`,
+  `q_with_control`, `control_on_load`, `control_needs_constant_power`).
+- `Attempt::controls`: a solve that does not converge names the Q(U) and P(U) generators at
+  the node where the residual was largest.
+- Verification: an OpenDSS feeder with `InvControl` volt-var and volt-watt.
+
 ## 0.1.0 (2026-12-08)
 
 The power-flow core.

@@ -4,7 +4,8 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/hupe1980/gridflow#license)
 
 **Power flow for distribution grids: symmetric and three-phase unbalanced, radial and
-meshed, three- and four-wire, from medium to low voltage.** The Python package of the Rust
+meshed, three- and four-wire, from medium to low voltage, with Q(U) and P(U) inverter
+control.** The Python package of the Rust
 crate [`gridflow`](https://crates.io/crates/gridflow).
 
 ```sh

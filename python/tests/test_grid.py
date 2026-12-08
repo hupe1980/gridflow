@@ -170,3 +170,19 @@ def test_batch_status_must_be_zero_one_or_nan() -> None:
     grid = gridflow.load(FEEDER)
     with pytest.raises(ValueError, match="status"):
         grid.solve_batch({"loads": {"id": [40], "status": [[0.5]]}})
+
+
+def test_controlled_generators_report_their_state() -> None:
+    model = json.loads((ORACLE / "controls_feeder.gridflow.json").read_text())
+    grid = gridflow.Grid.from_json(json.dumps(model))
+    a = grid.solve().appliances
+    row = {int(i): k for k, i in enumerate(a["id"])}
+    # pv1: Q(U) at its limit; pv2: P(U) curtails part of 10 kW.
+    assert a["limited"][row[6001]] and a["q"][row[6001]] == pytest.approx(-0.436 * 45e3, rel=1e-6)
+    assert a["limited"][row[6002]] and a["curtailed"][row[6002]] > 0
+    assert a["p"][row[6002]] + a["curtailed"][row[6002]] == pytest.approx(10e3)
+    assert not a["limited"][row[6000]] and a["curtailed"][row[6000]] == 0
+    batch = grid.solve_batch({"generators": {"id": [6002], "p_w": np.array([[2e3], [10e3]])}})
+    b = batch.appliances
+    assert b["limited"].shape == (2, b.rows) and b["limited"].dtype == np.bool_
+    assert np.array_equal(b["curtailed"][1], a["curtailed"]) and np.array_equal(b["q"][1], a["q"])

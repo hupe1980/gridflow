@@ -40,6 +40,7 @@ wasm:
 oracle:
     uv run --project oracle python oracle/generate.py
     uv run --project oracle python oracle/four_wire.py
+    uv run --project oracle python oracle/controls.py
 
 # Benchmark against Power Grid Model; writes site/data/bench.json (needs uv).
 bench *args:

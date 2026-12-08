@@ -6,7 +6,9 @@
 //! IEEE TPWRS 23(2)). The Jacobian is the real form of `Y_LL` plus the load derivatives, which
 //! for `I = conj(S_n)·(|u|/u_n)^k / ū` are `∂I/∂u = conj(S_n)/u_n^k·(k/2)·|u|^{k−2}` and
 //! `∂I/∂ū = conj(S_n)/u_n^k·|u|^k/ū²·(k/2 − 1)` (Wirtinger calculus: Kreutz-Delgado 2009,
-//! arXiv:0906.4835, §4). Steps are damped by backtracking on ‖F‖₂ (Armijo, factor ½, at most
+//! arXiv:0906.4835, §4). Q(U) and P(U) generators add their derivatives the same way: the
+//! power depends on the mean voltage magnitude of all the generator's connections, which
+//! couples them (see `network::control`). Steps are damped by backtracking on ‖F‖₂ (Armijo, factor ½, at most
 //! 10 halvings; Dennis & Schnabel 1996, *Numerical Methods for Unconstrained Optimization and
 //! Nonlinear Equations*, §6.3).
 
@@ -14,7 +16,7 @@ use super::fixed_point::State;
 use super::{Case, Prepared, inject, pin_voltage};
 use crate::error::StopReason;
 use crate::linalg::Pattern;
-use crate::network::{Injection, Pin};
+use crate::network::{Injection, Pin, control};
 use faer::MatMut;
 use num_complex::Complex64 as C;
 
@@ -29,6 +31,11 @@ pub(crate) fn pattern(prep: &Prepared) -> Option<Pattern> {
         for (a, b) in blocks(inj) {
             entries.extend([(2 * a, 2 * b), (2 * a, 2 * b + 1), (2 * a + 1, 2 * b), (2 * a + 1, 2 * b + 1)]);
         }
+    }
+    let mut coupled = Vec::new();
+    control::pattern(net, &mut coupled);
+    for (a, b) in coupled {
+        entries.extend([(2 * a, 2 * b), (2 * a, 2 * b + 1), (2 * a + 1, 2 * b), (2 * a + 1, 2 * b + 1)]);
     }
     Pattern::new(2 * net.free_base.len(), &entries).ok()
 }
@@ -64,7 +71,7 @@ fn derivative(inj: &Injection, s: C, u: C) -> [[f64; 2]; 2] {
 
 fn mismatch(prep: &Prepared, case: &Case, v: &[C], inj: &mut [C], f: &mut [C]) -> f64 {
     let net = &prep.network;
-    inject(net, &case.s, &case.fixed, v, inj);
+    inject(net, case, v, inj);
     for (i, x) in f.iter_mut().enumerate() {
         *x = -case.b[i] - inj[i];
     }
@@ -101,16 +108,27 @@ pub(crate) fn solve(prep: &Prepared, case: &Case, x0: Vec<C>, tolerance: f64, li
     }
     let mut values = base_values.clone();
     let mut rhs = vec![0.0f64; 2 * n];
+    let dynamic = control::has_dynamic(net);
+    let mut effective = Vec::new();
     let mut norm = mismatch(prep, case, &out.x, &mut inj, &mut f);
     while out.iterations < limit {
         values.truncate(base_values.len());
         values.copy_from_slice(&base_values);
-        for (inj, &s) in net.injections.iter().zip(&case.s) {
+        let powers: &[C] = if dynamic {
+            control::effective(net, &case.s, &case.status, &out.x, &case.fixed, &mut effective);
+            &effective
+        } else {
+            &case.s
+        };
+        for (inj, &s) in net.injections.iter().zip(powers) {
             let u = pin_voltage(inj.from, &out.x, &case.fixed) - pin_voltage(inj.to, &out.x, &case.fixed);
             let d = derivative(inj, s, u);
             for sign in signed_blocks(inj) {
                 values.extend([sign * d[0][0], sign * d[0][1], sign * d[1][0], sign * d[1][1]]);
             }
+        }
+        if dynamic {
+            control::values(net, &case.s, &case.status, &out.x, &case.fixed, &mut values);
         }
         let Ok(factor) = pattern.factor(&values) else {
             out.state = State::Failed(StopReason::Singular);

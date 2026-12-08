@@ -7,6 +7,9 @@
     <tr><td>Single solve</td><td>{{ (s.single.gridflow * 1000) | round(precision=2) }} ms</td><td>{{ (s.single.pgm_newton * 1000) | round(precision=2) }} ms</td><td>{{ (s.single.pgm_iterative_current * 1000) | round(precision=2) }} ms</td></tr>
     <tr><td>{{ b.scenarios }} scenarios, 1 thread</td><td>{{ s.batch_1_thread.gridflow | round(precision=2) }} s</td><td>{{ s.batch_1_thread.pgm_newton | round(precision=2) }} s</td><td>{{ s.batch_1_thread.pgm_iterative_current | round(precision=2) }} s</td></tr>
     <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads</td><td>{{ s.batch_all_threads.gridflow | round(precision=2) }} s</td><td>{{ s.batch_all_threads.pgm_newton | round(precision=2) }} s</td><td>{{ s.batch_all_threads.pgm_iterative_current | round(precision=2) }} s</td></tr>
+    {%- if s.batch_q_u %}
+    <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads, Q(U) on every node</td><td>{{ s.batch_q_u.gridflow | round(precision=2) }} s</td><td>–</td><td>–</td></tr>
+    {%- endif %}
   </tbody>
 </table>
 <p class="note">{{ b.nodes }} nodes; gridflow {{ b.gridflow }}, Power Grid Model {{ b.power_grid_model }}; {{ b.machine.system }} {{ b.machine.machine }}, {{ b.machine.cpus }} cores, Python {{ b.machine.python }}.</p>
