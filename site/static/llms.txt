@@ -1,0 +1,8 @@
+# gridflow
+
+> Power flow for distribution grids in pure Rust: symmetric and three-phase unbalanced, radial and meshed, from medium to low voltage. MIT OR Apache-2.0. Version 0.0.1 reserves the name; it has no API yet.
+
+- Crate: https://crates.io/crates/gridflow
+- API reference: https://docs.rs/gridflow
+- Source: https://github.com/hupe1980/gridflow
+- Status: https://hupe1980.github.io/gridflow/docs/status/
