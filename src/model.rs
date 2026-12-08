@@ -5,7 +5,7 @@
 //! each field. A [`Model`] is plain data; [`crate::Grid::new`] validates it.
 #![deny(clippy::indexing_slicing)]
 
-use crate::units::{Amperes, Farads, Ohms, VoltAmperes, Volts};
+use crate::units::{Amperes, Farads, Ohms, Vars, VoltAmperes, Volts, Watts};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -132,6 +132,9 @@ pub struct Model {
     /// Shunt admittances.
     #[serde(default)]
     pub shunts: Vec<Shunt>,
+    /// Measurements for state estimation (ignored by the power flow).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measurements: Vec<Measurement>,
 }
 
 impl Default for Model {
@@ -146,6 +149,7 @@ impl Default for Model {
             loads: Vec::new(),
             generators: Vec::new(),
             shunts: Vec::new(),
+            measurements: Vec::new(),
         }
     }
 }
@@ -162,6 +166,159 @@ impl Model {
             + self.loads.len()
             + self.generators.len()
             + self.shunts.len()
+            + self.measurements.len()
+    }
+}
+
+/// A measured quantity for state estimation, with the standard deviation of its error.
+///
+/// A voltage at a node with a neutral is phase to neutral, otherwise phase to earth. Without
+/// a terminal a voltage or current is balanced (the same value on every phase) and a power is
+/// the total over the phases. Powers have the sign of the result tables: consumed by loads
+/// and shunts, produced by generators and sources, into a branch at its side.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Measurement {
+    /// Voltage magnitude, optionally with its angle (a phasor measurement).
+    Voltage {
+        /// Unique id.
+        id: Id,
+        /// The node.
+        node: Id,
+        /// A phase, or none for every phase.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal: Option<Terminal>,
+        /// Measured magnitude.
+        #[serde(rename = "u_v")]
+        u: Volts,
+        /// Standard deviation.
+        #[serde(rename = "sigma_v")]
+        sigma: Volts,
+        /// Measured angle in radians (a phasor measurement unit).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_rad: Option<f64>,
+    },
+    /// Active and, optionally, reactive power.
+    Power {
+        /// Unique id.
+        id: Id,
+        /// A load, generator, source, shunt, line or transformer.
+        element: Id,
+        /// The side of a branch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<Side>,
+        /// A phase, or none for the total.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal: Option<Terminal>,
+        /// Measured active power.
+        #[serde(rename = "p_w")]
+        p: Watts,
+        /// Measured reactive power, if measured.
+        #[serde(rename = "q_var", default, skip_serializing_if = "Option::is_none")]
+        q: Option<Vars>,
+        /// Standard deviation of P.
+        #[serde(rename = "sigma_w")]
+        sigma_p: Watts,
+        /// Standard deviation of Q (default: that of P).
+        #[serde(rename = "sigma_var", default, skip_serializing_if = "Option::is_none")]
+        sigma_q: Option<Vars>,
+    },
+    /// Current magnitude.
+    Current {
+        /// Unique id.
+        id: Id,
+        /// A load, generator, line or transformer.
+        element: Id,
+        /// The side of a branch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<Side>,
+        /// A phase or the neutral, or none for every phase.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal: Option<Terminal>,
+        /// Measured magnitude.
+        #[serde(rename = "i_a")]
+        i: Amperes,
+        /// Standard deviation.
+        #[serde(rename = "sigma_a")]
+        sigma: Amperes,
+    },
+}
+
+impl Measurement {
+    /// A balanced voltage magnitude at a node.
+    #[must_use]
+    pub fn voltage(id: Id, node: Id, u: Volts, sigma: Volts) -> Measurement {
+        Measurement::Voltage { id, node, terminal: None, u, sigma, angle_rad: None }
+    }
+
+    /// The total active power of an element (add `.q(..)`, `.side(..)`, `.terminal(..)`).
+    #[must_use]
+    pub fn power(id: Id, element: Id, p: Watts, sigma: Watts) -> Measurement {
+        Measurement::Power {
+            id,
+            element,
+            side: None,
+            terminal: None,
+            p,
+            q: None,
+            sigma_p: sigma,
+            sigma_q: None,
+        }
+    }
+
+    /// A balanced current magnitude of an element.
+    #[must_use]
+    pub fn current(id: Id, element: Id, i: Amperes, sigma: Amperes) -> Measurement {
+        Measurement::Current { id, element, side: None, terminal: None, i, sigma }
+    }
+
+    /// The phase it measures; `None` for a balanced or total value.
+    #[must_use]
+    pub fn terminal_of(&self) -> Option<Terminal> {
+        match *self {
+            Measurement::Voltage { terminal, .. }
+            | Measurement::Power { terminal, .. }
+            | Measurement::Current { terminal, .. } => terminal,
+        }
+    }
+
+    /// The same measurement on one terminal.
+    #[must_use]
+    pub fn terminal(mut self, t: Terminal) -> Measurement {
+        match &mut self {
+            Measurement::Voltage { terminal, .. }
+            | Measurement::Power { terminal, .. }
+            | Measurement::Current { terminal, .. } => *terminal = Some(t),
+        }
+        self
+    }
+
+    /// The same measurement at a branch side (no effect on a voltage).
+    #[must_use]
+    pub fn side(mut self, s: Side) -> Measurement {
+        if let Measurement::Power { side, .. } | Measurement::Current { side, .. } = &mut self {
+            *side = Some(s);
+        }
+        self
+    }
+
+    /// A power measurement with its reactive power (no effect on other kinds).
+    #[must_use]
+    pub fn q(mut self, value: Vars) -> Measurement {
+        if let Measurement::Power { q, .. } = &mut self {
+            *q = Some(value);
+        }
+        self
+    }
+
+    /// Its id.
+    #[must_use]
+    pub fn id(&self) -> Id {
+        match self {
+            Measurement::Voltage { id, .. }
+            | Measurement::Power { id, .. }
+            | Measurement::Current { id, .. } => *id,
+        }
     }
 }
 
@@ -717,6 +874,8 @@ pub enum ElementKind {
     Shunt,
     /// A batch scenario.
     Scenario,
+    /// A measurement.
+    Measurement,
 }
 
 impl ElementKind {
@@ -734,6 +893,7 @@ impl ElementKind {
             ElementKind::Generator => "generator",
             ElementKind::Shunt => "shunt",
             ElementKind::Scenario => "scenario",
+            ElementKind::Measurement => "measurement",
         }
     }
 }

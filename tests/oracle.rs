@@ -248,3 +248,58 @@ fn controls_agree_with_opendss() {
         assert!(dv < 1e-4 && dpq < 5e-3, "{name} {method:?}: dv {dv:e} pu, dpq {dpq:e} of rating");
     }
 }
+
+/// Largest magnitude (pu) and angle (rad, relative to the first node) deviation of an
+/// estimate from node voltages stored as `{"id", "u_pu", "u_angle"}` (asym: per phase).
+fn deviation(
+    sol: &gridflow::Solution,
+    ids: &Value,
+    u_pu: &Value,
+    u_angle: &Value,
+    symmetric: bool,
+) -> (f64, f64) {
+    let at = |v: &Value, k: usize, p: usize| f(if symmetric { &v[k] } else { &v[k][p] });
+    let phases: &[Terminal] = if symmetric { &[Terminal::A] } else { &Terminal::PHASES };
+    let first = ids[0].as_i64().unwrap();
+    let reference = sol.voltage(first, Terminal::A).unwrap().arg() - at(u_angle, 0, 0);
+    let (mut du, mut da) = (0.0f64, 0.0f64);
+    for (k, id) in ids.as_array().unwrap().iter().enumerate() {
+        let id = id.as_i64().unwrap();
+        let base = sol.nodes().base[sol.nodes().node.iter().position(|&n| n == id).unwrap()];
+        for (p, &t) in phases.iter().enumerate() {
+            let ours = sol.voltage(id, t).unwrap();
+            du = du.max((ours.norm() / base - at(u_pu, k, p)).abs());
+            let d = ours.arg() - at(u_angle, k, p) - reference;
+            da = da.max((d - std::f64::consts::TAU * (d / std::f64::consts::TAU).round()).abs());
+        }
+    }
+    (du, da)
+}
+
+/// State estimates from Power Grid Model sensors. Symmetric: the same weighted least-squares
+/// optimum as Power Grid Model's Newton-Raphson estimate. Asymmetric with exact sensors:
+/// Power Grid Model's power flow, reproduced (its own asymmetric estimate is 2e-5 pu off it).
+/// Asymmetric with noisy sensors: within the voltage sensors' accuracy (σ 0.2 %) of Power Grid
+/// Model's estimate. Angles relative to the source node: gridflow references the source EMF.
+#[test]
+fn estimates_agree_with_power_grid_model() {
+    for (name, symmetry, bound) in [
+        ("sym", Symmetry::Symmetric, 1e-8),
+        ("asym_exact", Symmetry::Asymmetric, 1e-7),
+        ("asym", Symmetry::Asymmetric, 2e-3),
+    ] {
+        let input = std::fs::read_to_string(dir().join(format!("se_{name}.input.json"))).unwrap();
+        let answer: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir().join(format!("se_{name}.estimate.json"))).unwrap(),
+        )
+        .unwrap();
+        let grid = Grid::from_pgm_json(&input).unwrap();
+        let est = grid.estimate(&Options { symmetry, tolerance: 1e-10, ..Options::default() }).unwrap();
+        let symmetric = symmetry == Symmetry::Symmetric;
+        let ids = &answer["node"]["id"];
+        let reference = if name == "asym_exact" { &answer["truth"] } else { &answer["node"] };
+        let (du, da) = deviation(est.solution(), ids, &reference["u_pu"], &reference["u_angle"], symmetric);
+        assert!(du < bound && da < 5.0 * bound, "{name}: |Δu| {du:.2e} pu, |Δθ| {da:.2e} rad");
+        common::check(&grid, est.solution());
+    }
+}

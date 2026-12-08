@@ -145,6 +145,45 @@ fn unsupported_power_grid_model_features_are_named() {
       "data": {"node": [{"id": 1, "u_rated": 400}], "three_winding_transformer": [{"id": 2}]}}"#;
     let e = Grid::from_pgm_json(pgm).unwrap_err();
     assert!(e.to_string().contains("three_winding_transformer"), "{e}");
+    let sensor = |row: &str| {
+        let text = format!(
+            r#"{{"version": "1.0", "type": "input", "is_batch": false, "attributes": {{}},
+              "data": {{"node": [{{"id": 1, "u_rated": 400}}], {row}}}}}"#
+        );
+        Grid::from_pgm_json(&text).unwrap_err().to_string()
+    };
+    let e = sensor(
+        r#""sym_power_sensor": [{"id": 5, "measured_object": 1, "measured_terminal_type": 9, "power_sigma": 1, "p_measured": 1, "q_measured": 1}]"#,
+    );
+    assert!(e.contains("node injections"), "{e}");
+    let e = sensor(
+        r#""sym_current_sensor": [{"id": 5, "measured_object": 1, "measured_terminal_type": 0, "angle_measurement_type": 0, "i_sigma": 1, "i_measured": 1, "i_angle_sigma": 0.01, "i_angle_measured": 0}]"#,
+    );
+    assert!(e.contains("current angle"), "{e}");
+}
+
+#[test]
+fn power_grid_model_sensors_become_measurements() {
+    let pgm = r#"{"version": "1.0", "type": "input", "is_batch": false, "attributes": {},
+      "data": {"node": [{"id": 1, "u_rated": 400}], "source": [{"id": 2, "node": 1, "u_ref": 1}],
+        "sym_load": [{"id": 3, "node": 1, "status": 1, "type": 0, "p_specified": 1000, "q_specified": 0}],
+        "sym_voltage_sensor": [{"id": 4, "measured_object": 1, "u_sigma": 3, "u_measured": 400}],
+        "asym_power_sensor": [{"id": 5, "measured_object": 3, "measured_terminal_type": 4, "power_sigma": 10,
+          "p_measured": [300, 300, 400], "q_measured": [0, 0, 0]}]}}"#;
+    let grid = Grid::from_pgm_json(pgm).unwrap();
+    let m = &grid.model().measurements;
+    assert_eq!(m.len(), 4);
+    let gridflow::model::Measurement::Voltage { u, sigma, terminal: None, .. } = m[3] else {
+        panic!("{m:?}")
+    };
+    assert!((u.0 - 400.0 / 3f64.sqrt()).abs() < 1e-9 && (sigma.0 - 3.0 / 3f64.sqrt()).abs() < 1e-12);
+    let gridflow::model::Measurement::Power {
+        id: 5, terminal: Some(gridflow::Terminal::C), p, sigma_p, ..
+    } = m[2]
+    else {
+        panic!("{m:?}")
+    };
+    assert!((p.0 - 400.0).abs() < 1e-12 && (sigma_p.0 - 10.0 / 2f64.sqrt()).abs() < 1e-12);
 }
 
 /// A NaN resistance and a load at a missing node are refused together, before any
@@ -242,4 +281,78 @@ fn a_non_finite_control_point_is_refused_without_panicking() {
     model.generators.push(generator);
     let Err(Error::Invalid(problems)) = Grid::new(model) else { panic!("expected invalid") };
     assert!(problems.iter().any(|p| p.rule == "not_finite" && p.id == Some(50)), "{problems:?}");
+}
+
+#[test]
+fn invalid_measurements_are_reported_together() {
+    let text = r#"{
+      "nodes": [{"id": 1, "u_rated_v": 400}, {"id": 2, "u_rated_v": 400, "terminals": ["a", "b", "c", "n"]}],
+      "sources": [{"id": 10, "node": 1}],
+      "lines": [{"id": 20, "from": 1, "to": 2, "sequence": {"r1_ohm": 0.1, "x1_ohm": 0.05}}],
+      "links": [{"id": 21, "from": 2, "to": 3}],
+      "loads": [{"id": 30, "node": 2, "p_w": 1000}],
+      "measurements": [
+        {"kind": "voltage", "id": 100, "node": 9, "u_v": 230, "sigma_v": 1},
+        {"kind": "voltage", "id": 101, "node": 2, "terminal": "n", "u_v": -1, "sigma_v": 0},
+        {"kind": "power", "id": 102, "element": 20, "p_w": 1, "sigma_w": 1},
+        {"kind": "power", "id": 103, "element": 30, "side": "from", "p_w": 1, "sigma_w": 1},
+        {"kind": "power", "id": 104, "element": 21, "side": "from", "p_w": 1, "sigma_w": 1},
+        {"kind": "current", "id": 105, "element": 10, "i_a": 1, "sigma_a": 1},
+        {"kind": "power", "id": 106, "element": 99, "p_w": 1, "sigma_w": 1},
+        {"kind": "current", "id": 107, "element": 20, "side": "from", "terminal": "n", "i_a": 1, "sigma_a": -1},
+        {"kind": "voltage", "id": 108, "node": 2, "terminal": "a", "u_v": 230, "sigma_v": 1},
+        {"kind": "voltage", "id": 108, "node": 2, "terminal": "b", "u_v": 230, "sigma_v": 1},
+        {"kind": "voltage", "id": 108, "node": 2, "terminal": "a", "u_v": 230, "sigma_v": 1},
+        {"kind": "voltage", "id": 30, "node": 2, "u_v": 230, "sigma_v": 1}
+      ]
+    }"#;
+    let found = rules(text);
+    for expected in [
+        ("measurement", Some(100), "unknown_node"),
+        ("measurement", Some(101), "unknown_terminal"),
+        ("measurement", Some(101), "negative"),
+        ("measurement", Some(101), "not_positive"),
+        ("measurement", Some(102), "missing_side"),
+        ("measurement", Some(103), "unused"),
+        ("measurement", Some(104), "not_measurable"),
+        ("measurement", Some(105), "not_measurable"),
+        ("measurement", Some(106), "unknown_element"),
+        ("measurement", Some(107), "unknown_terminal"),
+        ("measurement", Some(107), "not_positive"),
+        ("measurement", Some(108), "duplicate_id"),
+        ("measurement", Some(30), "duplicate_id"),
+    ] {
+        let expected = (expected.0.to_string(), expected.1, expected.2);
+        assert!(found.contains(&expected), "missing {expected:?} in {found:?}");
+    }
+    // A phase-resolved sensor shares its id over its phases.
+    assert_eq!(found.iter().filter(|p| p.1 == Some(108)).count(), 1, "{found:?}");
+}
+
+#[test]
+fn a_non_finite_measurement_is_refused() {
+    let mut model: gridflow::model::Model =
+        serde_json::from_str(include_str!("../examples/measured.json")).unwrap();
+    model.measurements.push(gridflow::model::Measurement::voltage(
+        60,
+        3,
+        gridflow::units::v(f64::NAN),
+        gridflow::units::v(1.0),
+    ));
+    match Grid::new(model) {
+        Err(Error::Invalid(problems)) => {
+            assert!(problems.iter().any(|p| p.id == Some(60) && p.rule == "not_finite"), "{problems:?}");
+        }
+        other => panic!("expected invalid, got {other:?}"),
+    }
+}
+
+#[test]
+fn measurements_count_toward_the_element_limit() {
+    let text = include_str!("../examples/measured.json");
+    // Seven elements and four measurements: eleven in all.
+    let ten = Limits { elements: 10, ..Limits::default() };
+    assert!(matches!(Grid::from_json_with(text, &ten), Err(Error::Limit { what: "elements", .. })));
+    let eleven = Limits { elements: 11, ..Limits::default() };
+    assert!(Grid::from_json_with(text, &eleven).is_ok());
 }

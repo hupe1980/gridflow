@@ -12,15 +12,19 @@ use core::cell::RefCell;
 use core::mem::MaybeUninit;
 
 use faer::dyn_stack::{MemStack, StackReq};
+use faer::linalg::cholesky::ldlt::factor::LdltRegularization;
 use faer::linalg::temp_mat_scratch;
 use faer::perm::PermRef;
 use faer::sparse::linalg::amd;
+use faer::sparse::linalg::cholesky::{
+    CholeskySymbolicParams, LdltRef, SymbolicCholesky, SymmetricOrdering, factorize_symbolic_cholesky,
+};
 use faer::sparse::linalg::lu::simplicial::{
     SimplicialLu, factorize_simplicial_numeric_lu, factorize_simplicial_numeric_lu_scratch,
 };
 use faer::sparse::{Argsort, Pair, SparseColMat, SymbolicSparseColMat};
 use faer::traits::ComplexField;
-use faer::{Conj, MatMut, Par};
+use faer::{Conj, MatMut, Par, Spec};
 
 std::thread_local! {
     /// Scratch memory of factorisations and solves, grown to the largest request of the thread
@@ -162,6 +166,189 @@ impl<T: ComplexField + Copy> Factor<T> {
             let n = self.n;
             self.solve(faer::MatMut::from_column_major_slice_mut(x, n, 1));
         }
+    }
+}
+
+/// A symmetric quasi-definite pattern `[[A, Bᵀ], [B, 0]]` (rows from `split` on are
+/// constraints) factorised as `LDLᵀ` after a small diagonal shift, `+ε` on the first block and
+/// `−ε` on the second, relative to each row's largest entry. The shifted matrix is
+/// quasi-definite, so every symmetric ordering factorises without pivoting (Vanderbei 1995,
+/// SIAM J. Optim. 5(1)); iterative refinement against the unshifted matrix removes the shift
+/// from the solution (Wilkinson 1963, *Rounding Errors in Algebraic Processes*, ch. 3).
+pub(crate) struct Symmetric {
+    split: usize,
+    /// Per entry: its slot in the compressed columns (duplicates share one).
+    slot: Vec<usize>,
+    /// Per row: the slot of its diagonal.
+    diagonal: Vec<usize>,
+    symbolic: SymbolicSparseColMat<usize>,
+    cholesky: SymbolicCholesky<usize>,
+}
+
+impl Symmetric {
+    /// The pattern of `n × n` entries, each row with a diagonal entry; rows from `split` on are
+    /// constraints. `None` when the pattern cannot be ordered.
+    pub fn new(n: usize, entries: &[(usize, usize)], split: usize) -> Option<Symmetric> {
+        // Entries bucketed by column (a counting sort), then by row within each column.
+        let mut start = vec![0usize; n + 1];
+        for &(r, c) in entries {
+            if r >= n || c >= n {
+                return None;
+            }
+            start[c + 1] += 1;
+        }
+        for c in 0..n {
+            start[c + 1] += start[c];
+        }
+        let mut order = vec![0usize; entries.len()];
+        let mut fill = start.clone();
+        for (k, &(_, c)) in entries.iter().enumerate() {
+            order[fill[c]] = k;
+            fill[c] += 1;
+        }
+        let mut slot = vec![0; entries.len()];
+        let mut col_ptr = vec![0usize; n + 1];
+        let mut row_idx = Vec::new();
+        for c in 0..n {
+            let column = &mut order[start[c]..start[c + 1]];
+            column.sort_unstable_by_key(|&k| entries[k].0);
+            let mut last = None;
+            for &k in column.iter() {
+                let r = entries[k].0;
+                if last != Some(r) {
+                    row_idx.push(r);
+                    last = Some(r);
+                }
+                slot[k] = row_idx.len() - 1;
+            }
+            col_ptr[c + 1] = row_idx.len();
+        }
+        let mut diagonal = vec![usize::MAX; n];
+        for (c, d) in diagonal.iter_mut().enumerate() {
+            let start = col_ptr[c];
+            if let Some(p) = row_idx[start..col_ptr[c + 1]].iter().position(|&r| r == c) {
+                *d = start + p;
+            }
+        }
+        if diagonal.contains(&usize::MAX) {
+            return None;
+        }
+        let symbolic = SymbolicSparseColMat::new_checked(n, n, col_ptr, None, row_idx);
+        let cholesky = factorize_symbolic_cholesky(
+            symbolic.as_ref(),
+            faer::Side::Lower,
+            SymmetricOrdering::Amd,
+            CholeskySymbolicParams::default(),
+        )
+        .ok()?;
+        Some(Symmetric { split, slot, diagonal, symbolic, cholesky })
+    }
+
+    /// The shifted `LDLᵀ` of the pattern filled with `values` (entry order, symmetric).
+    pub fn factor(&self, values: &[f64]) -> Result<Ldlt<'_>, Singular> {
+        const SHIFT: f64 = 1e-13;
+        if values.len() != self.slot.len() {
+            return Err(Singular);
+        }
+        let mut exact = vec![0.0; self.symbolic.row_idx().len()];
+        for (&p, v) in self.slot.iter().zip(values) {
+            exact[p] += v;
+        }
+        // The matrix is symmetric: a column's largest entry is its row's.
+        let mut shifted = exact.clone();
+        let mut norm = 0.0f64;
+        for (c, &d) in self.diagonal.iter().enumerate() {
+            let range = self.symbolic.col_range(c);
+            let m = exact[range].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            norm = norm.max(m);
+            let m = if m > 0.0 { m } else { 1.0 };
+            shifted[d] += if c < self.split { SHIFT * m } else { -SHIFT * m };
+        }
+        let matrix = faer::sparse::SparseColMatRef::new(self.symbolic.as_ref(), &shifted);
+        let mut l = vec![0.0; self.cholesky.len_val()];
+        let regularization = LdltRegularization {
+            dynamic_regularization_signs: None,
+            dynamic_regularization_delta: 0.0,
+            dynamic_regularization_epsilon: 0.0,
+        };
+        with_scratch(
+            self.cholesky.factorize_numeric_ldlt_scratch::<f64>(Par::Seq, Spec::default()),
+            |stack| {
+                self.cholesky
+                    .factorize_numeric_ldlt(
+                        &mut l,
+                        matrix,
+                        faer::Side::Lower,
+                        regularization,
+                        Par::Seq,
+                        stack,
+                        Spec::default(),
+                    )
+                    .map(|_| ())
+            },
+        )
+        .map_err(|_| Singular)?;
+        if !l.iter().all(|v| v.is_finite()) {
+            return Err(Singular);
+        }
+        Ok(Ldlt { pattern: self, exact, l, norm })
+    }
+}
+
+/// A shifted `LDLᵀ` factorisation with the unshifted matrix it refines against.
+pub(crate) struct Ldlt<'a> {
+    pattern: &'a Symmetric,
+    /// Unshifted values in compressed-column order.
+    exact: Vec<f64>,
+    l: Vec<f64>,
+    /// The largest entry of the unshifted matrix.
+    norm: f64,
+}
+
+impl Ldlt<'_> {
+    fn solve_shifted(&self, x: &mut [f64]) {
+        let n = x.len();
+        let ldlt = LdltRef::new(&self.pattern.cholesky, &self.l);
+        with_scratch(self.pattern.cholesky.solve_in_place_scratch::<f64>(1, Par::Seq), |stack| {
+            ldlt.solve_in_place_with_conj(
+                Conj::No,
+                MatMut::from_column_major_slice_mut(x, n, 1),
+                Par::Seq,
+                stack,
+            );
+        });
+    }
+
+    /// Solve in place; `false` when refinement does not reach the unshifted solution, a
+    /// backward error `‖b − A·x‖ ≤ 1e-12·(‖A‖·‖x‖ + ‖b‖)` (Rigal & Gaches 1967, J. ACM 14(3)).
+    pub fn solve_vec(&self, b: &mut [f64]) -> bool {
+        let symbolic = &self.pattern.symbolic;
+        let rhs = b.to_vec();
+        let scale = rhs.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        self.solve_shifted(b);
+        let mut r = vec![0.0; b.len()];
+        for _ in 0..8 {
+            r.copy_from_slice(&rhs);
+            for (c, &xc) in b.iter().enumerate() {
+                let range = symbolic.col_range(c);
+                for (&i, v) in symbolic.row_idx()[range.clone()].iter().zip(&self.exact[range]) {
+                    r[i] -= v * xc;
+                }
+            }
+            let residual = r.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let x = b.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            if !(residual.is_finite() && x.is_finite()) {
+                return false;
+            }
+            if residual <= 1e-12 * (self.norm * x + scale) {
+                return true;
+            }
+            self.solve_shifted(&mut r);
+            for (x, d) in b.iter_mut().zip(&r) {
+                *x += d;
+            }
+        }
+        false
     }
 }
 

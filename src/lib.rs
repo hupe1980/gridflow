@@ -1,5 +1,5 @@
-//! Power flow for distribution grids in pure Rust: symmetric and unbalanced, radial and
-//! meshed, three- and four-wire, from medium to low voltage.
+//! Power flow and state estimation for distribution grids in pure Rust: symmetric and
+//! unbalanced, radial and meshed, three- and four-wire, from medium to low voltage.
 //!
 //! ```
 //! use gridflow::{Grid, Options, Terminal};
@@ -14,13 +14,15 @@
 //! format), validated once — every problem reported at once — and solved as often as needed:
 //! symmetric or asymmetric, one scenario or a [`Batch`]. Every node is a set of conductor
 //! terminals (a, b, c, n); neutral and earthing are modelled, never assumed. Generators can
-//! follow a grid-code [`Control`](model::Control) (cos φ, cos φ(P), Q(U), P(U)). A result either
+//! follow a grid-code [`Control`](model::Control) (cos φ, cos φ(P), Q(U), P(U)).
+//! [`Grid::estimate`] finds the state that best fits the grid's measurements. A result either
 //! converged within the tolerance or is an [`Error`] that says why.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod dense;
 mod error;
+mod estimate;
 mod limits;
 mod linalg;
 pub mod model;
@@ -32,13 +34,14 @@ pub mod units;
 mod validate;
 
 pub use error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
+pub use estimate::{Estimate, MeasurementTable, Quantity};
 pub use limits::Limits;
 pub use model::{ElementKind, Id, Model, Side, Terminal};
 pub use num_complex::Complex64;
 pub use results::{
     ApplianceTable, BatchFlows, BatchNodes, BranchTable, ConductorTable, ConnectionTable, NodeTable, Solution,
 };
-pub use solve::batch::{Batch, Profile, SourceProfile};
+pub use solve::batch::{Batch, MeasurementProfile, Profile, SourceProfile};
 pub use solve::{Method, Options, Symmetry};
 
 use network::{Mode, Topology};
@@ -59,6 +62,7 @@ struct Inner {
     topology: Topology,
     symmetric: OnceLock<Result<Arc<Prepared>, Error>>,
     asymmetric: OnceLock<Result<Arc<Prepared>, Error>>,
+    estimators: [OnceLock<Result<Arc<estimate::Estimator>, Error>>; 2],
 }
 
 impl core::fmt::Debug for Grid {
@@ -94,6 +98,7 @@ impl Grid {
                 topology,
                 symmetric: OnceLock::new(),
                 asymmetric: OnceLock::new(),
+                estimators: [OnceLock::new(), OnceLock::new()],
             }),
         })
     }
@@ -173,6 +178,58 @@ impl Grid {
         .clone()
     }
 
+    /// The symmetry of an estimate: `Auto` is asymmetric when the grid needs it or a
+    /// measurement names a phase.
+    fn estimation_symmetry(&self, symmetry: Symmetry) -> Symmetry {
+        let model = &self.inner.model;
+        let phased = model.measurements.iter().any(|m| match m {
+            model::Measurement::Voltage { terminal, .. }
+            | model::Measurement::Power { terminal, .. }
+            | model::Measurement::Current { terminal, .. } => terminal.is_some(),
+        });
+        if symmetry == Symmetry::Auto && phased { Symmetry::Asymmetric } else { symmetry.resolve(model) }
+    }
+
+    fn estimator(&self, symmetry: Symmetry) -> Result<Arc<estimate::Estimator>, Error> {
+        let (cell, mode) = match symmetry {
+            Symmetry::Asymmetric => (&self.inner.estimators[1], Mode::Asymmetric),
+            _ => (&self.inner.estimators[0], Mode::Symmetric),
+        };
+        cell.get_or_init(|| {
+            estimate::Estimator::new(&self.inner.model, &self.inner.topology, mode).map(Arc::new)
+        })
+        .clone()
+    }
+
+    /// Estimate the state from the grid's measurements by weighted least squares, with the
+    /// scheduled powers of unmeasured loads and generators as pseudo-measurements
+    /// ([`Options::pseudo_sigma`]). Generator controls do not apply: an estimate takes powers
+    /// as measured or scheduled. A source's voltage magnitude is estimated; its angle is the
+    /// reference.
+    ///
+    /// # Errors
+    /// [`Error::NotObservable`] when the measurements do not determine the state (no voltage
+    /// measurement); [`Error::NotConverged`] with method `wls`; the network errors of
+    /// [`Grid::solve`].
+    pub fn estimate(&self, options: &Options) -> Result<Estimate, Error> {
+        options.check()?;
+        let symmetry = self.estimation_symmetry(options.symmetry);
+        let est = self.estimator(symmetry)?;
+        let model = &self.inner.model;
+        let case = Case::base(&est.prep.network, model);
+        let values = est.values(model, &case, options.pseudo_sigma, &|_| (f64::NAN, f64::NAN));
+        let out = est.run(model, &case, &values, options)?;
+        let solution = self.solution(&est.prep, &out.case, symmetry, options.tolerance, out.converged);
+        Ok(Estimate {
+            solution,
+            table: out.table,
+            gain: Some(Arc::new(estimate::Gain { estimator: est.clone(), x: out.x, values })),
+            measurements: OnceLock::new(),
+            objective: out.objective,
+            degrees_of_freedom: out.degrees_of_freedom,
+        })
+    }
+
     /// Solve the power flow.
     ///
     /// # Errors
@@ -241,6 +298,76 @@ impl Grid {
             tolerance: options.tolerance,
             threads: options.threads,
             results,
+            estimated: Vec::new(),
+            flows: OnceLock::new(),
+        })
+    }
+
+    /// Estimate the state of every scenario of a batch: measurement profiles change the
+    /// measured values, load and generator profiles the pseudo-measurements. The estimator is
+    /// built once; a scenario that fails does not fail the batch. Normalized residuals are
+    /// left to [`Grid::estimate`]; [`BatchSolution::objective`] flags scenarios with bad data.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for profiles that refer to unknown elements or measurements or have
+    /// invalid values; [`Error::Unsupported`] for source profiles (the source voltage is
+    /// estimated); the errors of [`Grid::estimate`] that concern the network itself.
+    pub fn estimate_batch(
+        &self,
+        batch: impl Into<Arc<Batch>>,
+        options: &Options,
+    ) -> Result<BatchSolution, Error> {
+        let batch = batch.into();
+        options.check()?;
+        Limits::check("scenarios", Limits::default().scenarios, batch.len())?;
+        if !batch.sources().is_empty() {
+            return Err(Error::Unsupported {
+                what: "source profiles in an estimate: the source voltage is estimated from the measurements"
+                    .into(),
+            });
+        }
+        let symmetry = self.estimation_symmetry(options.symmetry);
+        let est = self.estimator(symmetry)?;
+        let model = &self.inner.model;
+        let plan = solve::batch::Plan::new(&est.prep, model, batch)?;
+        let parts = solve::batch::par_blocks(plan.len(), options.threads, |range| {
+            let cases = plan.cases(&est.prep, range.clone());
+            range
+                .zip(&cases)
+                .map(|(k, case)| {
+                    let values = est.values(model, case, options.pseudo_sigma, &|i| plan.measured(k, i));
+                    est.run(model, case, &values, options)
+                })
+                .collect()
+        });
+        let mut results = Vec::with_capacity(plan.len());
+        let mut estimated = Vec::with_capacity(plan.len());
+        for part in parts {
+            match part {
+                Ok(out) => {
+                    results.push(Ok(out.converged));
+                    estimated.push(Some((out.case, out.objective)));
+                }
+                Err(e) => {
+                    results.push(Err(e));
+                    estimated.push(None);
+                }
+            }
+        }
+        while results.len() < plan.len() {
+            results.push(Err(Error::Unsupported { what: "a worker thread stopped".into() }));
+            estimated.push(None);
+        }
+        let prep = Arc::clone(&est.prep);
+        Ok(BatchSolution {
+            grid: self.clone(),
+            prep,
+            plan,
+            symmetry,
+            tolerance: options.tolerance,
+            threads: options.threads,
+            results,
+            estimated,
             flows: OnceLock::new(),
         })
     }
@@ -255,6 +382,8 @@ pub struct BatchSolution {
     tolerance: f64,
     threads: Option<usize>,
     results: Vec<Result<solve::Converged, Error>>,
+    /// Per scenario of an estimate: the estimated case and the objective.
+    estimated: Vec<Option<(Case, f64)>>,
     flows: OnceLock<BatchFlows>,
 }
 
@@ -319,8 +448,20 @@ impl BatchSolution {
             return Err(Error::Unsupported { what: format!("scenario {k} of {}", self.results.len()) });
         };
         let converged = result.clone()?;
-        let case = self.plan.case(&self.prep, k);
+        let case = self.case(k).unwrap_or_else(|| self.plan.case(&self.prep, k));
         Ok(self.grid.solution(&self.prep, &case, self.symmetry, self.tolerance, converged))
+    }
+
+    /// The estimated case of scenario `k` of an estimate.
+    fn case(&self, k: usize) -> Option<Case> {
+        self.estimated.get(k).and_then(|e| e.as_ref()).map(|e| e.0.clone())
+    }
+
+    /// The objective `J` of scenario `k` of [`Grid::estimate_batch`] (see
+    /// [`Estimate::objective`]); `None` for a power flow or a failed scenario.
+    #[must_use]
+    pub fn objective(&self, k: usize) -> Option<f64> {
+        self.estimated.get(k).and_then(|e| e.as_ref()).map(|e| e.1)
     }
 
     /// Branch flows, appliance powers and losses of every scenario, computed on first use on
@@ -346,7 +487,12 @@ impl BatchSolution {
                     appliance_id: keys.appliance_id.clone(),
                     ..BatchFlows::default()
                 };
-                let cases = self.plan.cases(&self.prep, range.clone());
+                let mut cases = self.plan.cases(&self.prep, range.clone());
+                for (k, case) in range.clone().zip(cases.iter_mut()) {
+                    if let Some(own) = self.case(k) {
+                        *case = own;
+                    }
+                }
                 for (k, case) in range.zip(&cases) {
                     let tables = self.results[k]
                         .as_ref()
@@ -385,7 +531,10 @@ impl BatchSolution {
                 out.voltage.extend(std::iter::repeat_n(Complex64::new(f64::NAN, f64::NAN), net.rows.len()));
                 continue;
             };
-            let own = self.plan.changes_sources().then(|| self.plan.fixed(k));
+            let own = match self.estimated.get(k).and_then(|e| e.as_ref()) {
+                Some((case, _)) => Some(case.fixed.clone()),
+                None => self.plan.changes_sources().then(|| self.plan.fixed(k)),
+            };
             let fixed = own.as_ref().unwrap_or(&base);
             out.voltage.extend(
                 net.rows.iter().map(|row| solve::pin_voltage(row.pin, &c.v, fixed) * row.base * row.rotation),

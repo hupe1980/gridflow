@@ -1,4 +1,4 @@
-"""Power flow for distribution grids, backed by the Rust crate ``gridflow``.
+"""Power flow and state estimation for distribution grids, backed by the Rust crate ``gridflow``.
 
     >>> import gridflow
     >>> grid = gridflow.load("examples/feeder.json")  # doctest: +SKIP
@@ -7,8 +7,9 @@
     0.955...
 
 Grids load from gridflow JSON or Power Grid Model input JSON; every problem of a grid is
-reported at once as a :class:`gridflow.Error`. Results are :class:`Table` objects whose
-columns are NumPy arrays.
+reported at once as a :class:`gridflow.Error`. ``Grid.estimate`` turns the grid's
+measurements into an :class:`Estimate`. Results are :class:`Table` objects whose columns are
+NumPy arrays.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
     import pandas
     import polars
 
-__all__ = ["BatchSolution", "Error", "Grid", "Solution", "Table", "__version__", "load"]
+__all__ = ["BatchSolution", "Error", "Estimate", "Grid", "Solution", "Table", "__version__", "load"]
 
 Symmetry = Literal["auto", "symmetric", "asymmetric"]
 Method = Literal["auto", "fixed_point", "newton"]
@@ -192,6 +193,41 @@ class Solution:
         )
 
 
+class Estimate:
+    """An estimated state: the power-flow tables of the estimate and its measurements."""
+
+    def __init__(self, native: _native.Estimate) -> None:
+        self._native = native
+
+    @property
+    def solution(self) -> Solution:
+        """The estimated state as power-flow tables (method ``wls``)."""
+        return Solution(self._native.solution())
+
+    @property
+    def measurements(self) -> Table:
+        """id, quantity (u, angle, p, q, i), terminal ("" for balanced or total), measured,
+        estimated, sigma, residual and normalized (NaN for a critical measurement); SI units.
+        A normalized residual above about 3 points to a bad measurement."""
+        return Table._from_native(self._native.measurements())
+
+    @property
+    def objective(self) -> float:
+        """Weighted sum of squared residuals J, pseudo-measurements included."""
+        return self._native.objective
+
+    @property
+    def degrees_of_freedom(self) -> int:
+        """Measured quantities minus free unknowns: the redundancy of the measurement set."""
+        return self._native.degrees_of_freedom
+
+    def __repr__(self) -> str:
+        return (
+            f"Estimate(J {self.objective:.3g}, {self.degrees_of_freedom} degrees of freedom, "
+            f"{self.measurements.rows} measured quantities)"
+        )
+
+
 class BatchSolution:
     """Results of a batch: per scenario a solution or the error that says why."""
 
@@ -216,6 +252,11 @@ class BatchSolution:
     def iterations(self) -> npt.NDArray[np.int64]:
         """Per scenario: iterations (-1 when it failed)."""
         return np.frombuffer(self._native.iterations(), dtype="<i8")
+
+    @property
+    def objective(self) -> npt.NDArray[np.float64]:
+        """Per scenario of an estimate: the objective J; NaN for a power flow or a failure."""
+        return np.frombuffer(self._native.objective(), dtype="<f8")
 
     def error(self, scenario: int) -> Error | None:
         """The error of a scenario that failed."""
@@ -279,6 +320,37 @@ class BatchSolution:
 _UpdateSpec = Mapping[str, Any]
 
 
+def _arrays(
+    updates: Mapping[str, _UpdateSpec],
+) -> tuple[int, list[tuple[str, bytes, list[tuple[str, bytes, int]]]]]:
+    """Batch updates as id-major bytes for the native layer."""
+    count: int | None = None
+    native: list[tuple[str, bytes, list[tuple[str, bytes, int]]]] = []
+    for component, spec in updates.items():
+        ids = np.ascontiguousarray(spec["id"], dtype="<i8")
+        columns = []
+        for field, values in spec.items():
+            if field == "id":
+                continue
+            array = np.ascontiguousarray(values, dtype="<f8")
+            if array.ndim not in (2, 3) or array.shape[1] != len(ids):
+                raise ValueError(
+                    f"{component}.{field} must be shaped (scenarios, {len(ids)}[, phases]), "
+                    f"not {array.shape}"
+                )
+            if count is None:
+                count = array.shape[0]
+            elif array.shape[0] != count:
+                raise ValueError(
+                    f"{component}.{field} has {array.shape[0]} scenarios, others {count}"
+                )
+            width = 1 if array.ndim == 2 else array.shape[2]
+            # Id-major, so each element's profile is one contiguous run.
+            columns.append((field, np.swapaxes(array, 0, 1).tobytes(), width))
+        native.append((component, ids.tobytes(), columns))
+    return count or 0, native
+
+
 class Grid:
     """A validated grid, ready to solve."""
 
@@ -333,31 +405,47 @@ class Grid:
         args = (symmetry, method, tolerance, max_iterations, acceleration, threads)
         if isinstance(updates, str):
             return BatchSolution(self._native.solve_batch_pgm(updates, *args))
-        count: int | None = None
-        native: list[tuple[str, bytes, list[tuple[str, bytes, int]]]] = []
-        for component, spec in updates.items():
-            ids = np.ascontiguousarray(spec["id"], dtype="<i8")
-            columns = []
-            for field, values in spec.items():
-                if field == "id":
-                    continue
-                array = np.ascontiguousarray(values, dtype="<f8")
-                if array.ndim not in (2, 3) or array.shape[1] != len(ids):
-                    raise ValueError(
-                        f"{component}.{field} must be shaped (scenarios, {len(ids)}[, 3]), "
-                        f"not {array.shape}"
-                    )
-                if count is None:
-                    count = array.shape[0]
-                elif array.shape[0] != count:
-                    raise ValueError(
-                        f"{component}.{field} has {array.shape[0]} scenarios, others {count}"
-                    )
-                width = 1 if array.ndim == 2 else array.shape[2]
-                # Id-major, so each element's profile is one contiguous run.
-                columns.append((field, np.swapaxes(array, 0, 1).tobytes(), width))
-            native.append((component, ids.tobytes(), columns))
-        return BatchSolution(self._native.solve_batch_arrays(count or 0, native, *args))
+        count, native = _arrays(updates)
+        return BatchSolution(self._native.solve_batch_arrays(count, native, *args))
+
+    def estimate(
+        self,
+        symmetry: Symmetry = "auto",
+        tolerance: float = 1e-8,
+        max_iterations: int | None = None,
+        pseudo_sigma: float = 0.5,
+    ) -> Estimate:
+        """Estimate the state from the grid's measurements (weighted least squares).
+
+        Loads and generators without a power measurement enter with their scheduled power,
+        uncertain by ``pseudo_sigma`` (relative; at least 100 VA per connection). ``auto`` is
+        asymmetric when the grid needs it or a measurement names a phase. Raises
+        :class:`Error` (kind ``not_observable``) when the measurements do not determine the
+        state.
+        """
+        return Estimate(self._native.estimate(symmetry, tolerance, max_iterations, pseudo_sigma))
+
+    def estimate_batch(
+        self,
+        updates: Mapping[str, _UpdateSpec],
+        symmetry: Symmetry = "auto",
+        tolerance: float = 1e-8,
+        max_iterations: int | None = None,
+        pseudo_sigma: float = 0.5,
+        threads: int | None = None,
+    ) -> BatchSolution:
+        """Estimate many time steps; ``updates`` as for :meth:`solve_batch`, plus
+        ``measurements`` with ``value`` (u_v, p_w or i_a by kind) and ``q_var``, shaped
+        (scenarios, ids) or (scenarios, ids, phases) for phase-resolved sensors. Loads and
+        generators change the pseudo-measurements; sources are refused (their voltage is
+        estimated). ``BatchSolution.objective`` flags steps with bad data.
+        """
+        count, native = _arrays(updates)
+        return BatchSolution(
+            self._native.estimate_batch_arrays(
+                count, native, symmetry, tolerance, max_iterations, pseudo_sigma, threads
+            )
+        )
 
     def __repr__(self) -> str:
         return f"Grid({self._native.element_count()} elements)"

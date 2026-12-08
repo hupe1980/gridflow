@@ -93,6 +93,9 @@ pub struct Options {
     pub acceleration: bool,
     /// Worker threads for batches (default: all cores). Results do not depend on it.
     pub threads: Option<usize>,
+    /// State estimation: relative standard deviation of the scheduled power of loads and
+    /// generators without a power measurement (default 0.5; at least 100 VA per connection).
+    pub pseudo_sigma: f64,
 }
 
 impl Default for Options {
@@ -104,6 +107,7 @@ impl Default for Options {
             max_iterations: None,
             acceleration: true,
             threads: None,
+            pseudo_sigma: 0.5,
         }
     }
 }
@@ -132,6 +136,16 @@ impl Options {
                 "give a tolerance in per unit, e.g. 1e-8",
             )));
         }
+        if !(self.pseudo_sigma.is_finite() && self.pseudo_sigma > 0.0) {
+            return Err(Error::invalid(crate::error::Problem::new(
+                crate::model::ElementKind::Grid,
+                None,
+                Some("pseudo_sigma"),
+                "not_positive",
+                format!("pseudo_sigma {} is not a positive number", self.pseudo_sigma),
+                "give the relative uncertainty of scheduled powers, e.g. 0.5",
+            )));
+        }
         if self.max_iterations == Some(0) {
             return Err(Error::invalid(crate::error::Problem::new(
                 crate::model::ElementKind::Grid,
@@ -149,6 +163,7 @@ impl Options {
         self.max_iterations.unwrap_or(match method {
             SolveMethod::FixedPoint => 100,
             SolveMethod::Newton => 20,
+            SolveMethod::Wls => 30,
         })
     }
 }

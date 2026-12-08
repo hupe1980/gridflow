@@ -11,7 +11,8 @@ that does not converge does not fail the batch: it carries its own error.
 
 A batch is a count of scenarios and one **profile** per element that changes: a value per
 scenario for each field it changes. Fields not given keep the grid's value, and so does a
-NaN in a single scenario.
+NaN in a single scenario. To estimate many time steps from measurements, see
+[state estimation](@/docs/estimation.md#time-series).
 
 ## Rust
 

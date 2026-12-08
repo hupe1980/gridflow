@@ -10,12 +10,12 @@ use crate::Limits;
 use crate::dense::Dense;
 use crate::error::{Error, escape};
 use crate::model::{
-    Connection, Impedance, Line, Link, Load, LoadModel, MatrixParameters, Model, Node, PowerSpec,
-    SequenceParameters, Shunt, Side, Source, Tap, Terminal, Transformer, Winding,
+    Connection, Impedance, Line, Link, Load, LoadModel, MatrixParameters, Measurement, Model, Node,
+    PowerSpec, SequenceParameters, Shunt, Side, Source, Tap, Terminal, Transformer, Winding,
 };
 use crate::network::IdMap;
 use crate::solve::batch::{Batch, Profile, SourceProfile};
-use crate::units::{Amperes, Farads, Ohms, Siemens, VoltAmperes, Volts, Watts};
+use crate::units::{Amperes, Farads, Ohms, Siemens, Vars, VoltAmperes, Volts, Watts};
 use num_complex::Complex64 as C;
 use serde_json::{Map, Value};
 
@@ -25,17 +25,8 @@ fn parse_error(message: impl Into<String>) -> Error {
     Error::Parse { format: FORMAT, message: message.into() }
 }
 
-/// Components that do not take part in a power flow: read and ignored.
-const IGNORED: &[&str] = &[
-    "sym_voltage_sensor",
-    "asym_voltage_sensor",
-    "sym_power_sensor",
-    "asym_power_sensor",
-    "sym_current_sensor",
-    "asym_current_sensor",
-    "fault",
-    "transformer_tap_regulator",
-];
+/// Components that take part in neither a power flow nor an estimate: read and ignored.
+const IGNORED: &[&str] = &["fault", "transformer_tap_regulator"];
 
 /// One row: an object, or a list in the order of the component's attributes.
 struct Row<'a> {
@@ -371,6 +362,7 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
                         b0: row.opt_f64("b0")?.map(Siemens),
                     });
                 }
+                c if c.ends_with("_sensor") => sensor(row, &mut model.measurements)?,
                 c if IGNORED.contains(&c) => {}
                 other => return Err(Error::Unsupported { what: format!("component {other}") }),
             }
@@ -379,6 +371,146 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
     model.loads.extend(asym_loads);
     model.generators.extend(asym_gens);
     Ok(model)
+}
+
+/// A voltage, power or current sensor as measurements: a `sym_` sensor as one balanced or
+/// total measurement, an `asym_` sensor as one measurement per phase sharing its id. Power
+/// Grid Model gives a symmetric voltage line to line; gridflow measures phase to earth
+/// (its nodes have no neutral), so `u/√3` and `σ/√3`.
+fn sensor(row: &Row<'_>, out: &mut Vec<Measurement>) -> Result<(), Error> {
+    let component = row.component;
+    let asym = component.starts_with("asym_");
+    let id = row.int("id")?;
+    let object = row.int("measured_object")?;
+    // Per phase values of an asym sensor, the single value of a sym one.
+    let values = |name: &str| -> Result<Vec<Option<f64>>, Error> {
+        if asym {
+            Ok(row
+                .opt_triple(name)?
+                .map_or(vec![None; 3], |v| v.into_iter().map(|x| (!x.is_nan()).then_some(x)).collect()))
+        } else {
+            Ok(vec![row.opt_f64(name)?.filter(|x| !x.is_nan())])
+        }
+    };
+    let phases: Vec<Option<Terminal>> =
+        if asym { Terminal::PHASES.iter().map(|&t| Some(t)).collect() } else { vec![None] };
+    let required =
+        |v: Option<f64>, name: &str| v.ok_or_else(|| parse_error(format!("{} is missing", row.where_(name))));
+    let side = |row: &Row<'_>, allowed: &[i64]| -> Result<Option<Side>, Error> {
+        let t = row.int("measured_terminal_type")?;
+        if !allowed.contains(&t) {
+            let what = match t {
+                6..=8 => "three-winding transformer sides",
+                9 => "node injections",
+                _ => {
+                    return Err(parse_error(format!(
+                        "{} = {t} is not a terminal type gridflow measures here",
+                        row.where_("measured_terminal_type")
+                    )));
+                }
+            };
+            return Err(Error::Unsupported {
+                what: format!("{}: sensors on {what}", row.where_("measured_terminal_type")),
+            });
+        }
+        Ok(match t {
+            0 => Some(Side::From),
+            1 => Some(Side::To),
+            _ => None,
+        })
+    };
+    match component {
+        "sym_voltage_sensor" | "asym_voltage_sensor" => {
+            row.check_known(&["id", "measured_object", "u_sigma", "u_measured", "u_angle_measured"])?;
+            let scale = if asym { 1.0 } else { 1.0 / 3f64.sqrt() };
+            let sigma = row.f64("u_sigma")? * scale;
+            for ((t, u), angle) in
+                phases.into_iter().zip(values("u_measured")?).zip(values("u_angle_measured")?)
+            {
+                out.push(Measurement::Voltage {
+                    id,
+                    node: object,
+                    terminal: t,
+                    u: Volts(required(u, "u_measured")? * scale),
+                    sigma: Volts(sigma),
+                    angle_rad: angle,
+                });
+            }
+        }
+        "sym_power_sensor" | "asym_power_sensor" => {
+            row.check_known(&[
+                "id",
+                "measured_object",
+                "measured_terminal_type",
+                "power_sigma",
+                "p_measured",
+                "q_measured",
+                "p_sigma",
+                "q_sigma",
+            ])?;
+            let side = side(row, &[0, 1, 2, 3, 4, 5])?;
+            let power_sigma = row.opt_f64("power_sigma")?.filter(|x| !x.is_nan());
+            let (ps, qs) = (values("p_sigma")?, values("q_sigma")?);
+            for (k, ((t, p), q)) in
+                phases.into_iter().zip(values("p_measured")?).zip(values("q_measured")?).enumerate()
+            {
+                // p_sigma and q_sigma together replace power_sigma, the standard deviation of
+                // the apparent power: σ_S² = σ_P² + σ_Q², split evenly.
+                let (sp, sq) = if let (Some(a), Some(b)) =
+                    (ps.get(k).copied().flatten(), qs.get(k).copied().flatten())
+                {
+                    (a, b)
+                } else {
+                    let s = required(power_sigma, "power_sigma")? / 2f64.sqrt();
+                    (s, s)
+                };
+                out.push(Measurement::Power {
+                    id,
+                    element: object,
+                    side,
+                    terminal: t,
+                    p: Watts(required(p, "p_measured")?),
+                    q: q.map(Vars),
+                    sigma_p: Watts(sp),
+                    sigma_q: Some(Vars(sq)),
+                });
+            }
+        }
+        "sym_current_sensor" | "asym_current_sensor" => {
+            row.check_known(&[
+                "id",
+                "measured_object",
+                "measured_terminal_type",
+                "angle_measurement_type",
+                "i_sigma",
+                "i_measured",
+                "i_angle_sigma",
+                "i_angle_measured",
+            ])?;
+            if row.opt_f64("i_angle_sigma")?.is_some_and(f64::is_finite) {
+                return Err(Error::Unsupported {
+                    what: format!(
+                        "{}: current angle measurements; set it to inf to use the magnitude",
+                        row.where_("i_angle_sigma")
+                    ),
+                });
+            }
+            let side = side(row, &[0, 1])?;
+            let sigma = row.f64("i_sigma")?;
+            for (t, i) in phases.into_iter().zip(values("i_measured")?) {
+                out.push(Measurement::Current {
+                    id,
+                    element: object,
+                    side,
+                    terminal: t,
+                    i: Amperes(required(i, "i_measured")?),
+                    sigma: Amperes(sigma),
+                });
+            }
+        }
+        other => return Err(Error::Unsupported { what: format!("component {other}") }),
+    }
+    Ok(())
 }
 
 fn transformer(row: &Row<'_>) -> Result<Transformer, Error> {

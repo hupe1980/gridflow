@@ -3,7 +3,8 @@
 
 use crate::error::Problem;
 use crate::model::{
-    Connection, Control, ElementKind as K, Id, Impedance, Line, Load, Model, Node, PowerSpec, Terminal,
+    Connection, Control, ElementKind as K, Id, Impedance, Line, Load, Measurement, Model, Node, PowerSpec,
+    Side, Terminal,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -152,7 +153,8 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
         .chain(model.sources.iter().map(|e| (K::Source, e.id)))
         .chain(model.loads.iter().map(|e| (K::Load, e.id)))
         .chain(model.generators.iter().map(|e| (K::Generator, e.id)))
-        .chain(model.shunts.iter().map(|e| (K::Shunt, e.id)));
+        .chain(model.shunts.iter().map(|e| (K::Shunt, e.id)))
+        .chain(sensors(model));
     for (kind, id) in all {
         if let Some(first) = seen.insert(id, kind) {
             c.push(
@@ -450,7 +452,183 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
             }
         }
     }
+
+    if !model.measurements.is_empty() {
+        let mut ends: HashMap<Id, (K, Id, Id)> = HashMap::new();
+        for l in &model.lines {
+            ends.entry(l.id).or_insert((K::Line, l.from, l.to));
+        }
+        for l in &model.links {
+            ends.entry(l.id).or_insert((K::Link, l.from, l.to));
+        }
+        for t in &model.transformers {
+            ends.entry(t.id).or_insert((K::Transformer, t.from, t.to));
+        }
+        for s in &model.sources {
+            ends.entry(s.id).or_insert((K::Source, s.node, s.node));
+        }
+        for (kind, list) in [(K::Load, &model.loads), (K::Generator, &model.generators)] {
+            for l in list {
+                ends.entry(l.id).or_insert((kind, l.node, l.node));
+            }
+        }
+        for s in &model.shunts {
+            ends.entry(s.id).or_insert((K::Shunt, s.node, s.node));
+        }
+        for m in &model.measurements {
+            measurement(&mut c, &nodes, &ends, m);
+        }
+    }
     c.problems
+}
+
+/// A measurement: what it refers to exists and can be measured that way, and its values are
+/// finite with a positive standard deviation.
+fn measurement(c: &mut Check, nodes: &HashMap<Id, &Node>, ends: &HashMap<Id, (K, Id, Id)>, m: &Measurement) {
+    let k = K::Measurement;
+    let id = m.id();
+    let terminal_on = |c: &mut Check, node: Option<&Node>, t: Option<Terminal>, neutral: bool| {
+        let (Some(node), Some(t)) = (node, t) else { return };
+        if !node.terminals.contains(&t) || (t == Terminal::N && !neutral) {
+            c.push(
+                k,
+                Some(id),
+                Some("terminal"),
+                "unknown_terminal",
+                format!("node {} has no {} terminal to measure", node.id, t),
+                if neutral { "give a terminal of the node" } else { "give a phase of the node: a, b or c" },
+            );
+        }
+    };
+    match *m {
+        Measurement::Voltage { node, terminal, u, sigma, angle_rad, .. } => {
+            let found = c.node(nodes, k, id, "node", node);
+            terminal_on(c, found, terminal, false);
+            c.non_negative(k, id, "u_v", u.0);
+            c.positive(k, id, "sigma_v", sigma.0);
+            if let Some(a) = angle_rad {
+                c.finite(k, id, "angle_rad", a);
+            }
+        }
+        Measurement::Power { element, side, terminal, p, q, sigma_p, sigma_q, .. } => {
+            let allowed = [K::Load, K::Generator, K::Source, K::Shunt, K::Line, K::Transformer];
+            if let Some(node) = target(c, id, ends, element, side, &allowed) {
+                terminal_on(c, nodes.get(&node).copied(), terminal, false);
+            }
+            c.finite(k, id, "p_w", p.0);
+            if let Some(q) = q {
+                c.finite(k, id, "q_var", q.0);
+            }
+            c.positive(k, id, "sigma_w", sigma_p.0);
+            if let Some(s) = sigma_q {
+                c.positive(k, id, "sigma_var", s.0);
+            }
+        }
+        Measurement::Current { element, side, terminal, i, sigma, .. } => {
+            let allowed = [K::Load, K::Generator, K::Line, K::Transformer];
+            if let Some(node) = target(c, id, ends, element, side, &allowed) {
+                terminal_on(c, nodes.get(&node).copied(), terminal, true);
+            }
+            c.non_negative(k, id, "i_a", i.0);
+            c.positive(k, id, "sigma_a", sigma.0);
+        }
+    }
+}
+
+/// The node a measurement on `element` (at `side` of a branch) sits at, after checking that
+/// the element exists, is of an allowed kind, and has a side exactly when it is a branch.
+fn target(
+    c: &mut Check,
+    id: Id,
+    ends: &HashMap<Id, (K, Id, Id)>,
+    element: Id,
+    side: Option<Side>,
+    allowed: &[K],
+) -> Option<Id> {
+    let k = K::Measurement;
+    let Some(&(kind, from, to)) = ends.get(&element) else {
+        c.push(
+            k,
+            Some(id),
+            Some("element"),
+            "unknown_element",
+            format!("element {element} does not exist"),
+            "refer to the id of an element in the grid",
+        );
+        return None;
+    };
+    if !allowed.contains(&kind) {
+        let names: Vec<&str> = allowed.iter().map(|x| x.as_str()).collect();
+        c.push(
+            k,
+            Some(id),
+            Some("element"),
+            "not_measurable",
+            format!("element {element} is a {kind}, which this measurement cannot refer to"),
+            format!("measure a {}", names.join(", ")),
+        );
+        return None;
+    }
+    let branch = matches!(kind, K::Line | K::Transformer);
+    match (branch, side) {
+        (true, None) => {
+            c.push(
+                k,
+                Some(id),
+                Some("side"),
+                "missing_side",
+                format!("{kind} {element} is a branch, so the side must be given"),
+                "give side: from or to",
+            );
+            None
+        }
+        (false, Some(_)) => {
+            c.push(
+                k,
+                Some(id),
+                Some("side"),
+                "unused",
+                format!("{kind} {element} is not a branch and has no sides"),
+                "remove side",
+            );
+            None
+        }
+        (_, Some(Side::To)) => Some(to),
+        _ => Some(from),
+    }
+}
+
+/// Measurement ids for the uniqueness check: a phase-resolved sensor repeats its id once
+/// per phase (same kind and target, distinct terminals) and counts once; any other repeat is
+/// listed again and so reported.
+/// What a measurement measures: kind, node or element, side.
+type Target = (u8, Id, Option<Side>);
+
+fn sensors(model: &Model) -> Vec<(K, Id)> {
+    let target = |m: &Measurement| match *m {
+        Measurement::Voltage { node, .. } => (0, node, None),
+        Measurement::Power { element, side, .. } => (1, element, side),
+        Measurement::Current { element, side, .. } => (2, element, side),
+    };
+    let mut first: HashMap<Id, (Target, Vec<Option<Terminal>>)> = HashMap::new();
+    let mut out = Vec::with_capacity(model.measurements.len());
+    for m in &model.measurements {
+        let t = m.terminal_of();
+        match first.get_mut(&m.id()) {
+            None => {
+                first.insert(m.id(), (target(m), vec![t]));
+                out.push((K::Measurement, m.id()));
+            }
+            Some((tg, seen)) => {
+                if *tg == target(m) && t.is_some() && seen.iter().all(|s| s.is_some() && *s != t) {
+                    seen.push(t);
+                } else {
+                    out.push((K::Measurement, m.id()));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn same_voltage(a: &Node, b: &Node) -> bool {

@@ -1,8 +1,8 @@
 # gridflow
 
-**Power flow for distribution grids in pure Rust: symmetric and three-phase unbalanced,
-radial and meshed, three- and four-wire, from medium to low voltage, with Q(U) and P(U)
-inverter control.**
+**Power flow and state estimation for distribution grids in pure Rust: symmetric and
+three-phase unbalanced, radial and meshed, three- and four-wire, from medium to low voltage,
+with Q(U) and P(U) inverter control.**
 
 [![crates.io](https://img.shields.io/crates/v/gridflow)](https://crates.io/crates/gridflow)
 [![PyPI](https://img.shields.io/pypi/v/gridflow)](https://pypi.org/project/gridflow/)
@@ -33,8 +33,8 @@ solution.nodes.to_pandas()
 ```
 
 Use it for low-voltage planning, hosting capacity for solar, heat pumps and electric
-vehicles, time series over a year of load profiles, and neutral-current and unbalance
-studies.
+vehicles, time series over a year of load profiles, neutral-current and unbalance studies,
+and estimating the state of low-voltage grids from smart meters.
 
 ## What it does
 
@@ -44,11 +44,12 @@ studies.
 | Conductors | every node a set of terminals a, b, c, n: explicit neutral, earthing per terminal, neutral voltage rise as a result |
 | Elements | sequence and matrix lines, links, transformers of every vector group with taps, sources, loads and generators (wye, delta, single-phase, ZIP), shunts |
 | Inverter control | fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, solved exactly in every solve and batch |
+| State estimation | weighted least squares from voltage, power and current measurements, pseudo-measurements for unmetered loads, normalized residuals for bad data; symmetric or asymmetric, one snapshot or a time series |
 | Batches | load, generation and source-voltage profiles; 8760 scenarios of a 1000-node feeder in 0.8 s on one core and 0.13 s on 14, 2–3× faster than Power Grid Model |
-| Input | its own JSON with units in every field name; the Power Grid Model format, so existing grids load unchanged |
+| Input | its own JSON with units in every field name; the Power Grid Model format, sensors included, so existing grids load unchanged |
 | Results | tables of voltages, branch flows and loading, conductor currents, appliance powers in total and per phase, curtailed power, and losses |
 | Errors | every validation problem of a grid at once, each naming the element, the field and the fix; a solve converges or says why not |
-| Checked against | Power Grid Model (twelve grids) and OpenDSS (four-wire feeders, inverter control), in the test suite |
+| Checked against | Power Grid Model (twelve grids, state estimation) and OpenDSS (four-wire feeders, inverter control), in the test suite |
 
 Pure Rust, `unsafe` forbidden, no C or C++ toolchain, builds for WebAssembly, MIT OR
 Apache-2.0 throughout, including the linear algebra.

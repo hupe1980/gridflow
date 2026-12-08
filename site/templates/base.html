@@ -7,7 +7,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title>{% block head_title %}{{ config.title }}: power flow for distribution grids in Rust and Python{% endblock %}</title>
+<title>{% block head_title %}{{ config.title }}: power flow and state estimation for distribution grids in Rust and Python{% endblock %}</title>
 <meta name="description" content="{% block head_description %}{{ config.description }}{% endblock %}">
 <link rel="canonical" href="{% block head_canonical %}{{ config.base_url }}/{% endblock %}">
 <meta name="color-scheme" content="light dark">
@@ -68,7 +68,7 @@
       "downloadUrl": [{{ config.extra.crates_io | json_encode | safe }}, {{ config.extra.pypi | json_encode | safe }}],
       "softwareHelp": {{ get_url(path='@/docs/_index.md') | json_encode | safe }},
       "sameAs": [{{ config.extra.repository | json_encode | safe }}, {{ config.extra.docs_rs | json_encode | safe }}],
-      "keywords": "power flow, load flow, distribution grid, low voltage, medium voltage, three-phase unbalanced, four-wire, neutral, time series, hosting capacity, inverter control, Q(U), P(U), EN 50549, VDE-AR-N 4105, Rust, Python"
+      "keywords": "power flow, load flow, distribution grid, low voltage, medium voltage, three-phase unbalanced, four-wire, neutral, time series, hosting capacity, inverter control, Q(U), P(U), EN 50549, VDE-AR-N 4105, state estimation, smart meter, bad data detection, Rust, Python"
     },
     {
       "@type": "SoftwareSourceCode",

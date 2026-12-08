@@ -116,3 +116,38 @@ triangular solve, and converged scenarios drop out (scenario-batched fixed point
 Duque, Giraldo, Vergara & Nguyen 2024, IJEPES 162, 110275). Scenarios that stop are retried
 with Newton. Blocks are spread over threads. A block's arithmetic never depends on the
 thread count, so results are bitwise identical for any number of threads.
+
+## State estimation
+
+The unknowns are the free terminal voltages, the current of every load and generator
+connection, and the source voltage magnitude (in an asymmetric estimate also its negative
+and zero sequence, held near zero by a 2 % prior after the unbalance limit of EN
+50160:2010). Kirchhoff's current law at every terminal is linear in them and enters as an
+exact constraint; measurements and pseudo-measurements enter the weighted least-squares
+objective `J(x) = Σ (z_i − h_i(x))²/σ_i²` (Schweppe & Wildes 1970, IEEE TPAS 89(1);
+connection currents as unknowns: Baran & Kelley 1995, IEEE TPWRS 10(1), and Lu, Teng & Liu
+1995, IEEE TPWRS 10(1)). Each Gauss–Newton step solves the Lagrangian system
+
+```text
+[ HᵀWH  Cᵀ ] [ Δx ]   [ HᵀW·r ]
+[ C     0  ] [ λ  ] = [ −C·x  ]
+```
+
+with the constraint rows scaled to the gain matrix (Aschmoneit, Peterson & Adrian 1977,
+PICA; Abur & Gómez Expósito 2004, *Power System State Estimation*, ch. 3), damped by
+backtracking on `J`. The start is the power flow of the measured or else scheduled
+powers. The system is factorised as `LDLᵀ` after a diagonal shift of 1e-13 relative to each
+row (`+` on the states, `−` on the constraints), which makes it quasi-definite so that any
+symmetric ordering factorises without pivoting (Vanderbei 1995, SIAM J. Optim. 5(1)).
+Iterative refinement against the unshifted matrix then removes the shift from every step
+(Wilkinson 1963, *Rounding Errors in Algebraic Processes*, ch. 3). The factorised system is
+kept while the steps shrink fast (the chord method; Kelley 1995, *Iterative Methods for
+Linear and Nonlinear Equations*, ch. 5), so most estimates factorise once. Convergence is
+the same test as for a power flow.
+
+The normalized residual of measurement `i` is `r_i/√Ω_ii`, with `Ω = R − H·E·Hᵀ` and `E`
+the state block of the inverse Lagrangian matrix (Handschin, Schweppe, Kohlas & Fiechter
+1975, IEEE TPAS 94(2); Abur & Gómez Expósito 2004, ch. 5). It is computed when first asked
+for, one solve per measurement. Source voltages are the only unknowns without a
+pseudo-measurement, so the estimate is refused as `not_observable` when the variance of one
+of them, its diagonal entry of `E`, exceeds (0.1 pu)², and when the factorisation fails.

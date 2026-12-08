@@ -3,9 +3,9 @@
 [![PyPI](https://img.shields.io/pypi/v/gridflow)](https://pypi.org/project/gridflow/)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/hupe1980/gridflow#license)
 
-**Power flow for distribution grids: symmetric and three-phase unbalanced, radial and
-meshed, three- and four-wire, from medium to low voltage, with Q(U) and P(U) inverter
-control.** The Python package of the Rust
+**Power flow and state estimation for distribution grids: symmetric and three-phase
+unbalanced, radial and meshed, three- and four-wire, from medium to low voltage, with Q(U)
+and P(U) inverter control.** The Python package of the Rust
 crate [`gridflow`](https://crates.io/crates/gridflow).
 
 ```sh
@@ -27,6 +27,9 @@ batch = grid.solve_batch({"loads": {"id": [40], "p_w": p}})
 batch.nodes["u_pu"]  # (scenarios, node rows)
 batch.branches["loading"].max()  # highest loading over the year
 batch.losses.sum() / 1e3  # energy lost in kWh (hourly scenarios)
+
+estimate = gridflow.load("measured.json").estimate()  # from the grid's measurements
+estimate.measurements.to_pandas()  # residuals; a normalized one above 3 is bad data
 ```
 
 Wheels are abi3 for CPython 3.11 and later; NumPy is the only dependency, pandas and

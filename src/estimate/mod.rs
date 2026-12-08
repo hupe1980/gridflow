@@ -1,0 +1,1144 @@
+//! State estimation: weighted least squares with the network equations as constraints.
+//!
+//! The unknowns are the free pin voltages, the current of every load and generator phase
+//! connection, and the voltage magnitude of every source (its angle is the reference). The
+//! network equations, Kirchhoff's current law at every free pin, are linear in these unknowns
+//! and enter as exact equality constraints; measurements and the pseudo-measurements of
+//! unmetered connections enter the objective `J(x) = Σ (z_i − h_i(x))²/σ_i²` (Schweppe &
+//! Wildes 1970, IEEE TPAS 89(1); the branch-current and connection-current formulation of
+//! distribution estimation: Baran & Kelley 1995, IEEE TPWRS 10(1), and Lu, Teng & Liu 1995,
+//! IEEE TPWRS 10(1)).
+//!
+//! Each Gauss–Newton step solves the Lagrangian (KKT) system
+//! `[[HᵀWH, Cᵀ], [C, 0]]·[Δx; λ] = [HᵀW·r; −C·x]`, with the constraint rows scaled to the
+//! size of the gain matrix (Aschmoneit, Peterson & Adrian 1977, PICA; Abur & Gómez Expósito
+//! 2004, *Power System State Estimation*, ch. 3), and steps are damped by backtracking on `J`
+//! (Armijo, factor ½; Dennis & Schnabel 1996, §6.3). The start is the power flow of the
+//! measured or else scheduled powers. The system is factorised as a shifted, refined `LDLᵀ`
+//! (`linalg::Symmetric`); the factorisation is kept while the steps contract fast (the chord
+//! method; Kelley 1995, *Iterative Methods for Linear and Nonlinear Equations*, ch. 5). The normalized residual of measurement
+//! `i` is `r_i/√Ω_ii` with `Ω = R − H·E·Hᵀ`, `E` the state block of the inverse KKT matrix
+//! (Handschin, Schweppe, Kohlas & Fiechter 1975, IEEE TPAS 94(2); Abur & Gómez Expósito 2004,
+//! ch. 5); `Ω_ii = 0` marks a critical measurement, whose error cannot be detected.
+
+mod forms;
+
+use crate::error::{Attempt, Error, NotConverged, SolveMethod, StopReason};
+use crate::linalg::{Factor, Ldlt, Pattern, Symmetric};
+use crate::model::{ElementKind, Id, Measurement, Model, Side, Terminal};
+use crate::network::{self, IdMap, Mode, Network, Pin, Port, S_BASE, Topology};
+use crate::results::Solution;
+use crate::solve::{Case, Options, Prepared, load_current, pin_voltage};
+use core::f64::consts::PI;
+use forms::{Form, Lin};
+use num_complex::Complex64 as C;
+use std::sync::{Arc, OnceLock};
+
+/// What a row of the measurement table measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Quantity {
+    /// Voltage magnitude (V).
+    U,
+    /// Voltage angle (rad).
+    Angle,
+    /// Active power (W).
+    P,
+    /// Reactive power (var).
+    Q,
+    /// Current magnitude (A).
+    I,
+}
+
+impl Quantity {
+    /// `u`, `angle`, `p`, `q` or `i`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Quantity::U => "u",
+            Quantity::Angle => "angle",
+            Quantity::P => "p",
+            Quantity::Q => "q",
+            Quantity::I => "i",
+        }
+    }
+}
+
+impl core::fmt::Display for Quantity {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Measurements against the estimate: one row per measured quantity and phase. A balanced
+/// measurement in an asymmetric estimate has one row per phase.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeasurementTable {
+    /// Measurement id.
+    pub id: Vec<Id>,
+    /// What is measured.
+    pub quantity: Vec<Quantity>,
+    /// The phase, or `None` for a balanced or total value.
+    pub terminal: Vec<Option<Terminal>>,
+    /// Measured value (V, rad, W, var or A).
+    pub measured: Vec<f64>,
+    /// The value at the estimate.
+    pub estimated: Vec<f64>,
+    /// Standard deviation of the measurement.
+    pub sigma: Vec<f64>,
+    /// `measured − estimated`.
+    pub residual: Vec<f64>,
+    /// Residual over its own standard deviation; NaN for a critical measurement (one whose
+    /// error no other measurement can reveal). The largest above about 3 points to a bad
+    /// measurement.
+    pub normalized: Vec<f64>,
+}
+
+impl MeasurementTable {
+    /// Number of rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.id.len()
+    }
+    /// Whether the table has no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty()
+    }
+    /// The row with the largest normalized residual, if any is finite.
+    #[must_use]
+    pub fn worst(&self) -> Option<usize> {
+        (0..self.len())
+            .filter(|&k| self.normalized[k].is_finite())
+            .max_by(|&a, &b| self.normalized[a].abs().total_cmp(&self.normalized[b].abs()))
+    }
+}
+
+/// An estimated state.
+#[derive(Clone, Debug)]
+pub struct Estimate {
+    pub(crate) solution: Solution,
+    /// The table without normalized residuals, and the gain factor that yields them.
+    pub(crate) table: MeasurementTable,
+    pub(crate) gain: Option<Arc<Gain>>,
+    pub(crate) measurements: OnceLock<MeasurementTable>,
+    pub(crate) objective: f64,
+    pub(crate) degrees_of_freedom: usize,
+}
+
+impl Estimate {
+    /// The estimated state as power-flow tables: voltages, flows, appliance powers.
+    #[must_use]
+    pub fn solution(&self) -> &Solution {
+        &self.solution
+    }
+    /// Measurements against the estimate, with their residuals. The normalized residuals
+    /// take one solve per measurement and are computed on the first call.
+    #[must_use]
+    pub fn measurements(&self) -> &MeasurementTable {
+        self.measurements.get_or_init(|| {
+            let mut table = self.table.clone();
+            if let Some(gain) = &self.gain {
+                table.normalized = gain.normalized(&table.residual);
+            }
+            table
+        })
+    }
+    /// The weighted sum of squared residuals `J`, pseudo-measurements included. Without bad
+    /// data it follows a χ² distribution with [`Estimate::degrees_of_freedom`] degrees.
+    #[must_use]
+    pub fn objective(&self) -> f64 {
+        self.objective
+    }
+    /// Measured quantities (pseudo-measurements included) minus the unknowns the network
+    /// equations leave free: the redundancy of the measurement set.
+    #[must_use]
+    pub fn degrees_of_freedom(&self) -> usize {
+        self.degrees_of_freedom
+    }
+}
+
+/// Where a row's measured value comes from.
+#[derive(Clone, Copy, Debug)]
+enum Origin {
+    /// A measurement of the model: its index, the quantity, and the measured value's shift
+    /// (the phase displacement of a balanced angle).
+    Measured { index: usize, quantity: Quantity, terminal: Option<Terminal>, unit: f64, shift: f64 },
+    /// The scheduled power of a connection without a power measurement.
+    Pseudo { injection: usize, imag: bool },
+    /// The negative-sequence EMF of a source, expected near zero.
+    Unbalance,
+}
+
+#[derive(Clone, Debug)]
+struct Row {
+    /// Unknowns the row reads, sorted.
+    vars: Vec<usize>,
+    form: Form,
+    /// Multiplier of the form (sign, three phases of a symmetric total).
+    factor: f64,
+    origin: Origin,
+}
+
+/// Measured values of a case: one value and one standard deviation per row (per unit).
+pub(crate) struct Values {
+    z: Vec<f64>,
+    sigma: Vec<f64>,
+}
+
+/// The estimator of a grid in one mode: unknowns, measurement rows, constraints and the KKT
+/// pattern, built once.
+pub(crate) struct Estimator {
+    /// The network without controls (an estimate takes generator powers as measured or
+    /// scheduled), with its admittance factorisation for the starting power flow.
+    pub prep: std::sync::Arc<Prepared>,
+    n: usize,
+    free: usize,
+    rows: Vec<Row>,
+    /// Constraint terms: (complex row = free pin, unknown, coefficient).
+    kcl: Vec<(usize, usize, C)>,
+    /// Unknown of each source's magnitude, with its fixed pins.
+    sources: Vec<Emf>,
+    /// Entries of the Lagrangian matrix, and its LU pattern, ordered on first use (normalized
+    /// residuals, or a step the `LDLᵀ` cannot refine).
+    entries: Vec<(usize, usize)>,
+    pattern: OnceLock<Result<Pattern, Error>>,
+    /// The same pattern for the shifted `LDLᵀ` of the Gauss–Newton steps.
+    symmetric: Option<Symmetric>,
+    /// Whether some energized node has a voltage magnitude measurement.
+    voltage_measured: bool,
+    /// Connections measured alone: (injection, P row, Q row, row factor). The starting power
+    /// flow takes their measured powers.
+    metered: Vec<(usize, usize, Option<usize>, f64)>,
+}
+
+/// The unknowns' layout while building.
+struct Layout<'a> {
+    net: &'a Network,
+    free: usize,
+    /// Unknown of the source magnitude per fixed pin.
+    /// Per fixed pin: the unknowns of its source and their coefficients.
+    fixed_terms: Vec<Lin>,
+}
+
+impl Layout<'_> {
+    fn pin(&self, p: Pin) -> Lin {
+        match p {
+            Pin::Free(i) => vec![(2 * i, C::new(1.0, 0.0)), (2 * i + 1, C::new(0.0, 1.0))],
+            Pin::Fixed(f) => self.fixed_terms.get(f).cloned().unwrap_or_default(),
+            Pin::Earth | Pin::Open => Vec::new(),
+        }
+    }
+    fn current(&self, j: usize) -> Lin {
+        let v = 2 * self.free + 2 * j;
+        vec![(v, C::new(1.0, 0.0)), (v + 1, C::new(0.0, 1.0))]
+    }
+    fn across(&self, j: usize) -> Lin {
+        let inj = &self.net.injections[j];
+        let mut a = self.pin(inj.from);
+        a.extend(self.pin(inj.to).into_iter().map(|(v, c)| (v, -c)));
+        a
+    }
+    /// Current into stamp `k` at its pin `row`.
+    fn stamp_current(&self, k: usize, row: usize) -> Lin {
+        let s = &self.net.stamps[k];
+        let mut out = Lin::new();
+        for (l, &p) in s.pins.iter().enumerate() {
+            let y = s.y.get(row, l);
+            if y != C::new(0.0, 0.0) {
+                out.extend(self.pin(p).into_iter().map(|(v, c)| (v, c * y)));
+            }
+        }
+        out
+    }
+}
+
+fn terminal_matches(symmetric: bool, port: Terminal, wanted: Option<Terminal>) -> bool {
+    match wanted {
+        None => true,
+        Some(t) if symmetric => t != Terminal::N && port == Terminal::A,
+        Some(t) => port == t,
+    }
+}
+
+fn phase_shift(t: Terminal) -> f64 {
+    -2.0 * PI / 3.0 * t.phase_index().unwrap_or(0) as f64
+}
+
+impl Estimator {
+    pub fn new(model: &Model, topology: &Topology, mode: Mode) -> Result<Estimator, Error> {
+        let mut net = network::build(model, topology, mode)?;
+        net.controls.clear();
+        let symmetric = net.symmetric;
+        let free = net.free_base.len();
+        let ninj = net.injections.len();
+        // Per source: its magnitude, and in an asymmetric estimate negative- and zero-sequence
+        // EMFs.
+        let mut fixed_terms = vec![Lin::new(); net.fixed.len()];
+        let mut sources = Vec::new();
+        let mut next = 2 * free + 2 * ninj;
+        for a in net.appliances.iter().filter(|a| a.kind == ElementKind::Source && a.stamp.is_some()) {
+            let emf = Emf {
+                id: a.id,
+                fixed: a.fixed.clone(),
+                magnitude: next,
+                negative: (!symmetric).then_some(next + 1),
+            };
+            next += if symmetric { 1 } else { 5 };
+            for (k, f) in a.fixed.clone().enumerate() {
+                let e = net.fixed[f];
+                fixed_terms[f].push((emf.magnitude, e));
+                if let Some(v) = emf.negative {
+                    for (s, phasor) in
+                        [(0, emf.sequence(&net.fixed, k, 2)), (2, emf.sequence(&net.fixed, k, 0))]
+                    {
+                        fixed_terms[f].extend([(v + s, phasor), (v + s + 1, phasor * C::new(0.0, 1.0))]);
+                    }
+                }
+            }
+            sources.push(emf);
+        }
+        let n = next;
+        let layout = Layout { net: &net, free, fixed_terms };
+
+        let appliance: IdMap<Id, usize> = net.appliances.iter().enumerate().map(|(k, a)| (a.id, k)).collect();
+        let line: IdMap<Id, usize> = model.lines.iter().enumerate().map(|(k, l)| (l.id, k)).collect();
+        let transformer: IdMap<Id, usize> =
+            model.transformers.iter().enumerate().map(|(k, t)| (t.id, k)).collect();
+        let base_of = |node: Id| {
+            topology
+                .index
+                .get(&node)
+                .and_then(|&i| model.nodes.get(i))
+                .map_or(1.0, |n| n.u_rated.0 / 3f64.sqrt())
+        };
+        let branch_stamp = |element: Id| -> Option<usize> {
+            line.get(&element).and_then(|&k| net.line_stamps.get(k).copied().flatten()).or_else(|| {
+                transformer.get(&element).and_then(|&k| net.transformer_stamps.get(k).copied().flatten())
+            })
+        };
+
+        let mut rows: Vec<(Form, f64, Origin)> = Vec::new();
+        // Per injection: covered alone by a P (and a Q) measurement.
+        let mut covered = vec![(false, false); ninj];
+        let mut metered = Vec::new();
+        let mut voltage_measured = false;
+        for (index, m) in model.measurements.iter().enumerate() {
+            match *m {
+                Measurement::Voltage { node, terminal, angle_rad, .. } => {
+                    let node_rows: Vec<_> = net.rows.iter().filter(|r| r.node == node).collect();
+                    let neutral = if symmetric {
+                        Lin::new()
+                    } else {
+                        node_rows
+                            .iter()
+                            .find(|r| r.terminal == Terminal::N)
+                            .map(|r| layout.pin(r.pin))
+                            .unwrap_or_default()
+                    };
+                    let base = node_rows.first().map_or(1.0, |r| r.base);
+                    voltage_measured |= node_rows.iter().any(|r| r.energized);
+                    let phases: Vec<Terminal> = match terminal {
+                        Some(t) => vec![t],
+                        None if symmetric => vec![Terminal::A],
+                        None => node_rows
+                            .iter()
+                            .map(|r| r.terminal)
+                            .filter(|t| t.phase_index().is_some())
+                            .collect(),
+                    };
+                    for t in phases {
+                        let pin = if symmetric {
+                            node_rows.first().map_or(Pin::Open, |r| r.pin)
+                        } else {
+                            node_rows.iter().find(|r| r.terminal == t).map_or(Pin::Open, |r| r.pin)
+                        };
+                        let mut a = layout.pin(pin);
+                        a.extend(neutral.iter().map(|&(v, c)| (v, -c)));
+                        let shown = terminal.map(|_| t).or((!symmetric).then_some(t));
+                        rows.push((
+                            Form::Magnitude(a.clone()),
+                            1.0,
+                            Origin::Measured {
+                                index,
+                                quantity: Quantity::U,
+                                terminal: shown,
+                                unit: base,
+                                shift: 0.0,
+                            },
+                        ));
+                        if angle_rad.is_some() {
+                            // Symmetric: the pin is phase a, so a stated phase is a's angle shifted.
+                            let (offset, shift) = if symmetric {
+                                (phase_shift(t), 0.0)
+                            } else if terminal.is_some() {
+                                (0.0, 0.0)
+                            } else {
+                                (0.0, phase_shift(t))
+                            };
+                            rows.push((
+                                Form::Angle(a, offset),
+                                1.0,
+                                Origin::Measured {
+                                    index,
+                                    quantity: Quantity::Angle,
+                                    terminal: shown,
+                                    unit: 1.0,
+                                    shift,
+                                },
+                            ));
+                        }
+                    }
+                }
+                Measurement::Power { element, side, terminal, q, .. } => {
+                    let total = if symmetric && terminal.is_none() { 3.0 } else { 1.0 };
+                    let mut pairs: Vec<(Lin, Lin)> = Vec::new();
+                    let mut sign = 1.0;
+                    if let Some(&k) = appliance.get(&element) {
+                        let a = &net.appliances[k];
+                        match a.kind {
+                            ElementKind::Load | ElementKind::Generator => {
+                                if a.kind == ElementKind::Generator {
+                                    sign = -1.0;
+                                }
+                                let own: Vec<usize> = a
+                                    .injections
+                                    .clone()
+                                    .filter(|&j| {
+                                        terminal_matches(symmetric, net.injections[j].at.0, terminal)
+                                    })
+                                    .collect();
+                                if let [j] = own[..] {
+                                    covered[j].0 = true;
+                                    covered[j].1 |= q.is_some();
+                                    let row = rows.len();
+                                    metered.push((j, row, q.map(|_| row + 1), sign * total));
+                                }
+                                pairs = own.iter().map(|&j| (layout.across(j), layout.current(j))).collect();
+                            }
+                            _ => {
+                                if a.kind == ElementKind::Source {
+                                    sign = -1.0;
+                                }
+                                if let Some(si) = a.stamp {
+                                    pairs = stamp_pairs(&layout, si, None, terminal, symmetric);
+                                }
+                            }
+                        }
+                    } else if let Some(si) = branch_stamp(element) {
+                        pairs = stamp_pairs(&layout, si, side, terminal, symmetric);
+                    }
+                    let factor = sign * total;
+                    let unit = S_BASE;
+                    rows.push((
+                        Form::Power { pairs: pairs.clone(), imag: false },
+                        factor,
+                        Origin::Measured { index, quantity: Quantity::P, terminal, unit, shift: 0.0 },
+                    ));
+                    if q.is_some() {
+                        rows.push((
+                            Form::Power { pairs, imag: true },
+                            factor,
+                            Origin::Measured { index, quantity: Quantity::Q, terminal, unit, shift: 0.0 },
+                        ));
+                    }
+                }
+                Measurement::Current { element, side, terminal, .. } => {
+                    // (terminal shown, current form, base voltage)
+                    let mut conductors: Vec<(Option<Terminal>, Lin, f64)> = Vec::new();
+                    if let Some(&k) = appliance.get(&element) {
+                        let a = &net.appliances[k];
+                        let base = base_of(a.node);
+                        let own = a.injections.clone();
+                        let wanted: Vec<Terminal> = match terminal {
+                            Some(t) => vec![t],
+                            None if symmetric => vec![Terminal::A],
+                            None => {
+                                let mut ts: Vec<Terminal> = own
+                                    .clone()
+                                    .flat_map(|j| {
+                                        let at = net.injections[j].at;
+                                        [Some(at.0), at.1]
+                                    })
+                                    .flatten()
+                                    .filter(|t| t.phase_index().is_some())
+                                    .collect();
+                                ts.sort_by_key(|t| t.phase_index());
+                                ts.dedup();
+                                ts
+                            }
+                        };
+                        for t in wanted {
+                            let mut form = Lin::new();
+                            for j in own.clone() {
+                                let at = net.injections[j].at;
+                                let into = if symmetric { t != Terminal::N } else { at.0 == t };
+                                if into {
+                                    form.extend(layout.current(j));
+                                } else if !symmetric && at.1 == Some(t) {
+                                    form.extend(layout.current(j).into_iter().map(|(v, c)| (v, -c)));
+                                }
+                            }
+                            let shown = terminal.or((!symmetric).then_some(t));
+                            conductors.push((shown, form, base));
+                        }
+                    } else if let Some(si) = branch_stamp(element) {
+                        let s = &net.stamps[si];
+                        for (j, port) in s.ports.iter().enumerate() {
+                            let Port::Conductor { side: ps, terminal: pt, .. } = *port else { continue };
+                            if Some(ps) != side {
+                                continue;
+                            }
+                            let take = match terminal {
+                                Some(_) => terminal_matches(symmetric, pt, terminal),
+                                None => pt != Terminal::N,
+                            };
+                            if take {
+                                let shown = terminal.or((!symmetric).then_some(pt));
+                                conductors.push((shown, layout.stamp_current(si, j), s.bases[j]));
+                            }
+                        }
+                    }
+                    for (shown, form, base) in conductors {
+                        rows.push((
+                            Form::Magnitude(form),
+                            1.0,
+                            Origin::Measured {
+                                index,
+                                quantity: Quantity::I,
+                                terminal: shown,
+                                unit: S_BASE / base,
+                                shift: 0.0,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        for emf in &sources {
+            if let Some(v) = emf.negative {
+                for var in v..v + 4 {
+                    rows.push((Form::Real(vec![(var, C::new(1.0, 0.0))]), 1.0, Origin::Unbalance));
+                }
+            }
+        }
+        // Pseudo-measurements: the scheduled P and Q of every connection not measured alone.
+        // A switched-off appliance keeps them (at zero, they hold its current at zero).
+        let mut on = vec![false; ninj];
+        for a in &net.appliances {
+            for j in a.injections.clone() {
+                on[j] = a.status;
+            }
+        }
+        for (j, &(p, q)) in covered.iter().enumerate() {
+            for (imag, measured) in [(false, p), (true, q)] {
+                if on[j] && measured {
+                    continue;
+                }
+                rows.push((
+                    Form::Power { pairs: vec![(layout.across(j), layout.current(j))], imag },
+                    1.0,
+                    Origin::Pseudo { injection: j, imag },
+                ));
+            }
+        }
+
+        // Kirchhoff's current law at every free pin.
+        let mut kcl = Vec::new();
+        for (&(r, c), &y) in net.y_entries.iter().zip(&net.y_values) {
+            if y != C::new(0.0, 0.0) {
+                kcl.push((r, 2 * c, y));
+                kcl.push((r, 2 * c + 1, y * C::new(0.0, 1.0)));
+            }
+        }
+        for &(r, f, y) in &net.ys {
+            for (v, c) in layout.pin(Pin::Fixed(f)) {
+                kcl.push((r, v, y * c));
+            }
+        }
+        for (j, inj) in net.injections.iter().enumerate() {
+            for (pin, sign) in [(inj.from, 1.0), (inj.to, -1.0)] {
+                if let Pin::Free(p) = pin {
+                    for (v, c) in layout.current(j) {
+                        kcl.push((p, v, c * sign));
+                    }
+                }
+            }
+        }
+
+        let rows: Vec<Row> = rows
+            .into_iter()
+            .map(|(mut form, factor, origin)| {
+                let vars = form.locals();
+                form.localize(&vars);
+                Row { vars, form, factor, origin }
+            })
+            .collect();
+
+        let size = n + 2 * free;
+        let mut entries = Vec::with_capacity(
+            rows.iter().map(|r| r.vars.len().pow(2)).sum::<usize>() + size + 4 * kcl.len(),
+        );
+        for r in &rows {
+            for &a in &r.vars {
+                for &b in &r.vars {
+                    entries.push((a, b));
+                }
+            }
+        }
+        entries.extend((0..size).map(|i| (i, i)));
+        for &(p, v, _) in &kcl {
+            entries.extend([(n + 2 * p, v), (n + 2 * p + 1, v), (v, n + 2 * p), (v, n + 2 * p + 1)]);
+        }
+
+        let symmetric = Symmetric::new(size, &entries, n);
+        Ok(Estimator {
+            prep: std::sync::Arc::new(Prepared::new(net)),
+            n,
+            free,
+            rows,
+            kcl,
+            sources,
+            entries,
+            pattern: OnceLock::new(),
+            symmetric,
+            voltage_measured,
+            metered,
+        })
+    }
+
+    /// Measured values and standard deviations of a case (per unit). `overrides` replaces the
+    /// model's value and reactive power of measurement `k` where not NaN.
+    pub fn values(
+        &self,
+        model: &Model,
+        case: &Case,
+        pseudo_sigma: f64,
+        overrides: &dyn Fn(usize) -> (f64, f64),
+    ) -> Values {
+        let net = &self.prep.network;
+        let mut z = Vec::with_capacity(self.rows.len());
+        let mut sigma = Vec::with_capacity(self.rows.len());
+        let floor = 100.0 / S_BASE;
+        let on: Vec<bool> = {
+            let mut on = vec![false; net.injections.len()];
+            for (k, a) in net.appliances.iter().enumerate() {
+                for j in a.injections.clone() {
+                    on[j] = case.status.get(k).copied().unwrap_or(false);
+                }
+            }
+            on
+        };
+        for r in &self.rows {
+            let (value, s) = match r.origin {
+                Origin::Measured { index, quantity, unit, shift, .. } => {
+                    let Some(m) = model.measurements.get(index) else {
+                        z.push(0.0);
+                        sigma.push(1.0);
+                        continue;
+                    };
+                    let (over, over_q) = overrides(index);
+                    let pick = |own: f64, o: f64| if o.is_nan() { own } else { o };
+                    let (v, s) = match (*m, quantity) {
+                        (Measurement::Voltage { u, sigma, .. }, Quantity::U) => (pick(u.0, over), sigma.0),
+                        (Measurement::Voltage { u, sigma, angle_rad, .. }, _) => {
+                            let u = pick(u.0, over);
+                            (angle_rad.unwrap_or_default() + shift, sigma.0 / u.max(sigma.0))
+                        }
+                        (Measurement::Power { p, sigma_p, .. }, Quantity::P) => (pick(p.0, over), sigma_p.0),
+                        (Measurement::Power { q, sigma_p, sigma_q, .. }, _) => {
+                            (pick(q.map_or(0.0, |q| q.0), over_q), sigma_q.map_or(sigma_p.0, |s| s.0))
+                        }
+                        (Measurement::Current { i, sigma, .. }, _) => (pick(i.0, over), sigma.0),
+                    };
+                    (v / unit, s / unit)
+                }
+                Origin::Unbalance => (0.0, UNBALANCE),
+                Origin::Pseudo { injection, imag } => {
+                    if on.get(injection).copied().unwrap_or(false) {
+                        let s = case.s.get(injection).copied().unwrap_or_default();
+                        (if imag { s.im } else { s.re }, (pseudo_sigma * s.norm()).max(floor))
+                    } else {
+                        // Switched off: no current, held to within 1 VA.
+                        (0.0, 1.0 / S_BASE)
+                    }
+                }
+            };
+            z.push(value);
+            sigma.push(s);
+        }
+        Values { z, sigma }
+    }
+
+    /// The right-hand side `[HᵀW·r; −α·C·x]` at `x` and, when `kkt` is given, the KKT values
+    /// in pattern order, with the constraint scale `α` matched to the gain matrix (else
+    /// `alpha` is used). Returns `α`.
+    fn system(
+        &self,
+        x: &[f64],
+        values: &Values,
+        alpha: Option<f64>,
+        rhs: &mut [f64],
+        mut kkt: Option<&mut Vec<f64>>,
+        scratch: &mut Scratch,
+    ) -> f64 {
+        let Scratch { local, grad, diag, cx } = scratch;
+        rhs.fill(0.0);
+        diag.clear();
+        diag.resize(self.n, 0.0);
+        if let Some(kkt) = kkt.as_deref_mut() {
+            kkt.clear();
+        }
+        for (r, (&z, &s)) in self.rows.iter().zip(values.z.iter().zip(&values.sigma)) {
+            local.clear();
+            local.extend(r.vars.iter().map(|&v| x[v]));
+            grad.resize(local.len(), 0.0);
+            let h = r.factor * r.form.value(local, Some(grad));
+            for g in grad.iter_mut() {
+                *g *= r.factor;
+            }
+            let w = 1.0 / (s * s);
+            let e = residual(&r.form, z, h);
+            for (a, &va) in r.vars.iter().enumerate() {
+                rhs[va] += w * grad[a] * e;
+                if let Some(kkt) = kkt.as_deref_mut() {
+                    kkt.extend(grad.iter().map(|&gb| w * grad[a] * gb));
+                    diag[va] += w * grad[a] * grad[a];
+                }
+            }
+        }
+        let c_max = self.kcl.iter().map(|t| t.2.re.abs().max(t.2.im.abs())).fold(0.0, f64::max).max(1e-300);
+        let alpha = alpha.unwrap_or_else(|| diag.iter().copied().fold(0.0, f64::max).max(1.0) / c_max);
+        if let Some(kkt) = kkt.as_deref_mut() {
+            kkt.extend(core::iter::repeat_n(0.0, self.n + 2 * self.free));
+        }
+        cx.clear();
+        cx.resize(self.free, C::new(0.0, 0.0));
+        for &(p, v, c) in &self.kcl {
+            if let Some(kkt) = kkt.as_deref_mut() {
+                kkt.extend([alpha * c.re, alpha * c.im, alpha * c.re, alpha * c.im]);
+            }
+            cx[p] += c * x[v];
+        }
+        for (p, r) in cx.iter().enumerate() {
+            rhs[self.n + 2 * p] = -alpha * r.re;
+            rhs[self.n + 2 * p + 1] = -alpha * r.im;
+        }
+        alpha
+    }
+
+    /// Refuse an estimate in which a source's voltage magnitude is not determined: its
+    /// variance, the diagonal entry of the inverse gain matrix (Schweppe & Wildes 1970), above
+    /// (0.1 pu)². Source magnitudes are the only unknowns without a pseudo-measurement, so
+    /// this is where a measurement set falls short (two sources and one voltage measurement).
+    fn sources_determined(&self, solver: &mut Solver<'_>, kkt: &[f64]) -> Result<(), Error> {
+        let mut e = vec![0.0; self.n + 2 * self.free];
+        let mut open = Vec::new();
+        for emf in &self.sources {
+            e.fill(0.0);
+            e[emf.magnitude] = 1.0;
+            solver.solve(&mut e, self, kkt)?;
+            let variance = e[emf.magnitude];
+            // A singular gain can leave any sign here, so the magnitude counts.
+            if !(variance.is_finite() && variance.abs() <= 0.01) {
+                open.push(emf.id.to_string());
+            }
+        }
+        if open.is_empty() {
+            return Ok(());
+        }
+        Err(Error::NotObservable {
+            message: format!(
+                "the voltage of {} {} not determined by the measurements; measure a voltage near each source or its power",
+                if open.len() == 1 { "source" } else { "sources" },
+                open.join(", ") + if open.len() == 1 { " is" } else { " are" }
+            ),
+        })
+    }
+
+    /// The LU of the Lagrangian matrix with `kkt` values.
+    fn lu(&self, kkt: &[f64]) -> Result<Factor<f64>, Error> {
+        let pattern = self
+            .pattern
+            .get_or_init(|| {
+                Pattern::new(self.n + 2 * self.free, &self.entries)
+                    .map_err(|_| Error::Unsupported { what: "a state estimation system this large".into() })
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        pattern.factor::<f64>(kkt).map_err(|_| not_observable())
+    }
+
+    fn objective(&self, x: &[f64], values: &Values, local: &mut Vec<f64>) -> f64 {
+        self.rows
+            .iter()
+            .zip(values.z.iter().zip(&values.sigma))
+            .map(|(r, (&z, &s))| {
+                local.clear();
+                local.extend(r.vars.iter().map(|&v| x[v]));
+                let h = r.factor * r.form.value(local, None);
+                let e = residual(&r.form, z, h);
+                (e / s) * (e / s)
+            })
+            .sum()
+    }
+
+    /// Estimate the state of `case` (scheduled powers, statuses) from `values`.
+    pub fn run(
+        &self,
+        model: &Model,
+        case: &Case,
+        values: &Values,
+        options: &Options,
+    ) -> Result<Outcome, Error> {
+        if !self.voltage_measured {
+            return Err(Error::NotObservable {
+                message: "no voltage is measured, so the voltage level is unknown; measure the voltage at the source (transformer secondary) or any node".into(),
+            });
+        }
+        let prep = &self.prep;
+        let net = &prep.network;
+        let (n, free) = (self.n, self.free);
+        // Start: the power flow of the measured or else scheduled powers, else the no-load
+        // state.
+        let mut start = case.clone();
+        for &(j, p, q, factor) in &self.metered {
+            if let Some(s) = start.s.get_mut(j) {
+                s.re = values.z[p] / factor;
+                if let Some(q) = q {
+                    s.im = values.z[q] / factor;
+                }
+            }
+        }
+        let case = &start;
+        let pf = Options { method: crate::solve::Method::Auto, ..*options };
+        let v0 = crate::solve::run(prep, case, &pf)
+            .map(|c| c.v)
+            .or_else(|_| crate::solve::no_load(prep, case).ok_or(()))
+            .unwrap_or_else(|()| vec![C::new(1.0, 0.0); free]);
+        let mut x = vec![0.0; n];
+        for (i, v) in v0.iter().enumerate() {
+            x[2 * i] = v.re;
+            x[2 * i + 1] = v.im;
+        }
+        for (j, inj) in net.injections.iter().enumerate() {
+            let u = pin_voltage(inj.from, &v0, &case.fixed) - pin_voltage(inj.to, &v0, &case.fixed);
+            let i = load_current(inj.k, inj.vn, case.s.get(j).copied().unwrap_or_default(), u);
+            x[2 * free + 2 * j] = i.re;
+            x[2 * free + 2 * j + 1] = i.im;
+        }
+        for emf in &self.sources {
+            x[emf.magnitude] = 1.0;
+        }
+
+        let size = n + 2 * free;
+        let limit = options.limit(SolveMethod::Wls);
+        let mut steps = Vec::new();
+        let mut scratch = Scratch::default();
+        let mut kkt = Vec::new();
+        let mut rhs = vec![0.0; size];
+        let mut step = vec![0.0; size];
+        let mut trial = vec![0.0; n];
+        let mut gain: Option<(Solver<'_>, f64)> = None;
+        let mut refresh = true;
+        let mut previous = f64::INFINITY;
+        let mut j_now = self.objective(&x, values, &mut scratch.local);
+        for iteration in 1..=limit {
+            let solver = if let Some((solver, alpha)) = gain.as_mut().filter(|_| !refresh) {
+                self.system(&x, values, Some(*alpha), &mut rhs, None, &mut scratch);
+                solver
+            } else {
+                let alpha = self.system(&x, values, None, &mut rhs, Some(&mut kkt), &mut scratch);
+                let solver = match self.symmetric.as_ref().and_then(|p| p.factor(&kkt).ok()) {
+                    Some(ldlt) => Solver::Ldlt(ldlt),
+                    None => Solver::Lu(self.lu(&kkt)?),
+                };
+                let first = gain.is_none();
+                let solver = &mut gain.insert((solver, alpha)).0;
+                // One source is determined by any voltage measurement (checked above).
+                if first && self.sources.len() > 1 {
+                    self.sources_determined(solver, &kkt)?;
+                }
+                solver
+            };
+            step.copy_from_slice(&rhs);
+            solver.solve(&mut step, self, &kkt)?;
+            let dx = &step[..n];
+            let largest = dx.iter().fold(0.0f64, |m, d| m.max(d.abs()));
+            if !largest.is_finite() || largest > 1e6 {
+                if refresh {
+                    return Err(not_observable());
+                }
+                refresh = true;
+                continue;
+            }
+            // Backtracking on J.
+            let mut t = 1.0;
+            let mut j_new;
+            let mut halvings = 0;
+            loop {
+                for (xi, (x0, d)) in trial.iter_mut().zip(x.iter().zip(dx)) {
+                    *xi = x0 + t * d;
+                }
+                j_new = self.objective(&trial, values, &mut scratch.local);
+                if j_new <= j_now * (1.0 + 1e-12) + 1e-18 || halvings == 10 {
+                    break;
+                }
+                t *= 0.5;
+                halvings += 1;
+            }
+            core::mem::swap(&mut x, &mut trial);
+            j_now = j_new;
+            steps.push(t * largest);
+            if largest <= options.tolerance {
+                return Ok(self.outcome(model, case, values, x, j_now, steps, iteration));
+            }
+            // Keep the gain while the steps contract fast (the chord method; Kelley 1995,
+            // *Iterative Methods for Linear and Nonlinear Equations*, ch. 5); refresh it when
+            // they stall or need damping.
+            refresh = t < 1.0 || largest > 0.25 * previous;
+            previous = largest;
+        }
+        let residual = steps.last().copied().unwrap_or(f64::INFINITY);
+        Err(Error::NotConverged(Box::new(NotConverged {
+            tolerance: options.tolerance,
+            attempts: vec![Attempt {
+                method: SolveMethod::Wls,
+                reason: StopReason::IterationLimit,
+                iterations: limit,
+                residual,
+                worst: None,
+                controls: Vec::new(),
+            }],
+        })))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn outcome(
+        &self,
+        model: &Model,
+        case: &Case,
+        values: &Values,
+        x: Vec<f64>,
+        objective: f64,
+        steps: Vec<f64>,
+        iterations: u32,
+    ) -> Outcome {
+        let net = &self.prep.network;
+        let free = self.free;
+        let v: Vec<C> = (0..free).map(|i| C::new(x[2 * i], x[2 * i + 1])).collect();
+        let mut fixed = net.fixed.clone();
+        for emf in &self.sources {
+            for (k, f) in emf.fixed.clone().enumerate() {
+                let mut e = net.fixed[f] * x[emf.magnitude];
+                if let Some(v) = emf.negative {
+                    e += emf.sequence(&net.fixed, k, 2) * C::new(x[v], x[v + 1])
+                        + emf.sequence(&net.fixed, k, 0) * C::new(x[v + 2], x[v + 3]);
+                }
+                fixed[f] = e;
+            }
+        }
+        // Connection powers that reproduce the estimated currents under each ZIP model.
+        let s: Vec<C> = net
+            .injections
+            .iter()
+            .enumerate()
+            .map(|(j, inj)| {
+                let u = pin_voltage(inj.from, &v, &fixed) - pin_voltage(inj.to, &v, &fixed);
+                let i = C::new(x[2 * free + 2 * j], x[2 * free + 2 * j + 1]);
+                let r = u.norm();
+                if r == 0.0 { C::new(0.0, 0.0) } else { u * i.conj() * (inj.vn / r).powi(i32::from(inj.k)) }
+            })
+            .collect();
+        let mut estimated = Case { s, fixed, b: Vec::new(), status: case.status.clone() };
+        estimated.update_b(net);
+
+        let mut table = MeasurementTable::default();
+        let mut local = Vec::new();
+        let mut grad = Vec::new();
+        for (k, r) in self.rows.iter().enumerate() {
+            let Origin::Measured { index, quantity, terminal, unit, .. } = r.origin else { continue };
+            local.clear();
+            local.extend(r.vars.iter().map(|&v| x[v]));
+            grad.resize(local.len(), 0.0);
+            let h = r.factor * r.form.value(&local, Some(&mut grad));
+            let (z, s) = (values.z[k], values.sigma[k]);
+            let e = residual(&r.form, z, h);
+            table.id.push(model.measurements.get(index).map_or(0, Measurement::id));
+            table.quantity.push(quantity);
+            table.terminal.push(terminal);
+            table.measured.push(z * unit);
+            table.estimated.push(h * unit);
+            table.sigma.push(s * unit);
+            table.residual.push(e * unit);
+            table.normalized.push(f64::NAN);
+        }
+        let measured_rows = self.rows.len();
+        let unknowns = self.n - 2 * free;
+        Outcome {
+            case: estimated,
+            converged: crate::solve::Converged { v, method: SolveMethod::Wls, iterations, residuals: steps },
+            table,
+            x,
+            objective,
+            degrees_of_freedom: measured_rows.saturating_sub(unknowns),
+        }
+    }
+}
+
+/// What the residual covariance `Ω = R − H·E·Hᵀ` at an estimate needs (Handschin et al.
+/// 1975): the estimator, the estimated unknowns and the measured values.
+pub(crate) struct Gain {
+    pub estimator: Arc<Estimator>,
+    pub x: Vec<f64>,
+    pub values: Values,
+}
+
+impl core::fmt::Debug for Gain {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Gain").field("unknowns", &self.x.len()).finish_non_exhaustive()
+    }
+}
+
+impl Gain {
+    /// `r / √Ω_ii` per measurement, in table order (`residual` in the table's units), from the
+    /// KKT matrix factorised at the estimate; NaN where `Ω_ii` vanishes (a critical
+    /// measurement). Blocks of right-hand sides are solved in parallel.
+    pub fn normalized(&self, residual: &[f64]) -> Vec<f64> {
+        let est = &*self.estimator;
+        let size = est.n + 2 * est.free;
+        let mut scratch = Scratch::default();
+        let mut kkt = Vec::new();
+        let mut rhs = vec![0.0; size];
+        est.system(&self.x, &self.values, None, &mut rhs, Some(&mut kkt), &mut scratch);
+        let Ok(factor) = est.lu(&kkt) else { return vec![f64::NAN; residual.len()] };
+        let mut columns = Vec::new();
+        for (k, r) in est.rows.iter().enumerate() {
+            let Origin::Measured { unit, .. } = r.origin else { continue };
+            let local: Vec<f64> = r.vars.iter().map(|&v| self.x[v]).collect();
+            let mut grad = vec![0.0; local.len()];
+            r.form.value(&local, Some(&mut grad));
+            let g: Vec<(usize, f64)> = r.vars.iter().zip(&grad).map(|(&v, &g)| (v, g * r.factor)).collect();
+            columns.push((g, self.values.sigma[k] * self.values.sigma[k], unit));
+        }
+        crate::solve::batch::par_blocks(columns.len(), None, |range| {
+            let mut rhs = vec![0.0; size * range.len()];
+            for (c, (g, ..)) in columns[range.clone()].iter().enumerate() {
+                for &(v, gv) in g {
+                    rhs[c * size + v] += gv;
+                }
+            }
+            factor.solve(faer::MatMut::from_column_major_slice_mut(&mut rhs, size, range.len()));
+            range
+                .enumerate()
+                .map(|(c, k)| {
+                    let (g, s2, unit) = &columns[k];
+                    let q: f64 = g.iter().map(|&(v, gv)| gv * rhs[c * size + v]).sum();
+                    let omega = s2 - q;
+                    if omega > 1e-6 * s2 { residual[k] / (omega.sqrt() * unit) } else { f64::NAN }
+                })
+                .collect()
+        })
+    }
+}
+
+/// The factorised Lagrangian system of a Gauss–Newton step: the shifted `LDLᵀ`, or the LU
+/// when refinement of the former does not converge.
+enum Solver<'a> {
+    Ldlt(Ldlt<'a>),
+    Lu(Factor<f64>),
+}
+
+impl Solver<'_> {
+    /// Solve in place; `kkt` are the values the solver was factorised from.
+    fn solve(&mut self, b: &mut [f64], estimator: &Estimator, kkt: &[f64]) -> Result<(), Error> {
+        if let Solver::Ldlt(ldlt) = self {
+            let rhs = b.to_vec();
+            if ldlt.solve_vec(b) {
+                return Ok(());
+            }
+            b.copy_from_slice(&rhs);
+            *self = Solver::Lu(estimator.lu(kkt)?);
+        }
+        if let Solver::Lu(lu) = self {
+            lu.solve_vec(b);
+        }
+        Ok(())
+    }
+}
+
+/// Reused buffers of one estimate.
+#[derive(Default)]
+struct Scratch {
+    local: Vec<f64>,
+    grad: Vec<f64>,
+    diag: Vec<f64>,
+    cx: Vec<C>,
+}
+
+fn residual(form: &Form, z: f64, h: f64) -> f64 {
+    let e = z - h;
+    if matches!(form, Form::Angle(..)) { e - 2.0 * PI * (e / (2.0 * PI)).round() } else { e }
+}
+
+fn not_observable() -> Error {
+    Error::NotObservable {
+        message: "the measurements do not determine the state; give every part of the grid fed by a source a voltage measurement, and a power measurement between sources that feed the same part".into(),
+    }
+}
+
+/// The power pairs (voltage, current into the element) of a stamp's conductor ports.
+fn stamp_pairs(
+    layout: &Layout<'_>,
+    si: usize,
+    side: Option<Side>,
+    terminal: Option<Terminal>,
+    symmetric: bool,
+) -> Vec<(Lin, Lin)> {
+    let s = &layout.net.stamps[si];
+    let mut out = Vec::new();
+    for (j, port) in s.ports.iter().enumerate() {
+        let Port::Conductor { side: ps, terminal: pt, .. } = *port else { continue };
+        if side.is_some_and(|x| x != ps) || !terminal_matches(symmetric, pt, terminal) {
+            continue;
+        }
+        out.push((layout.pin(s.pins[j]), layout.stamp_current(si, j)));
+    }
+    out
+}
+
+/// Standard deviation of a source's negative- and zero-sequence EMF (per unit of its
+/// voltage): the voltage unbalance a public supply keeps within (EN 50160:2010, supply
+/// voltage unbalance, 2 %).
+const UNBALANCE: f64 = 0.02;
+
+/// The estimated EMF of a source: `E_k = m·E⁰_k + e₂·N_k + e₀·Z_k` with `E⁰` its set-point
+/// voltages, `N` and `Z` the negative- and zero-sequence sets of the same magnitude
+/// (Fortescue 1918, AIEE Trans. 37), `m` real and `e₂`, `e₀` complex: the angle of `E⁰` is the
+/// reference. A symmetric estimate has `m` only.
+#[derive(Clone, Debug)]
+struct Emf {
+    id: Id,
+    fixed: core::ops::Range<usize>,
+    magnitude: usize,
+    /// The first of the unknowns Re e₂, Im e₂, Re e₀, Im e₀ (asymmetric only).
+    negative: Option<usize>,
+}
+
+impl Emf {
+    /// Phase `k` of the negative (`sequence` 2: `E⁰_a·e^{+j2πk/3}`) or zero (`E⁰_a`) sequence.
+    fn sequence(&self, fixed: &[C], k: usize, sequence: u8) -> C {
+        let a = fixed.get(self.fixed.start).copied().unwrap_or_default();
+        if sequence == 0 { a } else { a * C::from_polar(1.0, 2.0 * PI / 3.0 * k as f64) }
+    }
+}
+
+/// A finished estimate before it becomes tables.
+pub(crate) struct Outcome {
+    pub case: Case,
+    pub converged: crate::solve::Converged,
+    pub table: MeasurementTable,
+    /// The estimated unknowns.
+    pub x: Vec<f64>,
+    pub objective: f64,
+    pub degrees_of_freedom: usize,
+}

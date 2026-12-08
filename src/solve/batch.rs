@@ -101,7 +101,45 @@ impl SourceProfile {
     }
 }
 
-/// Scenarios for [`crate::Grid::solve_batch`]: a count and one profile per changed element.
+/// How a measurement changes over the scenarios of a [`Batch`] (for
+/// [`crate::Grid::estimate_batch`]); a NaN keeps the grid's value in that scenario.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeasurementProfile {
+    /// The measurement.
+    pub id: Id,
+    /// The phase of a phase-resolved sensor (one id over several terminals); `None` for every
+    /// measurement with this id.
+    pub terminal: Option<Terminal>,
+    /// The measured value per scenario: `u_v`, `p_w` or `i_a` by the measurement's kind.
+    pub value: Vec<f64>,
+    /// The measured reactive power (var) per scenario, for a power measurement with `q_var`.
+    pub q_var: Option<Vec<f64>>,
+}
+
+impl MeasurementProfile {
+    /// A profile of the measurement `id` with one value per scenario.
+    #[must_use]
+    pub fn new(id: Id, value: Vec<f64>) -> MeasurementProfile {
+        MeasurementProfile { id, terminal: None, value, q_var: None }
+    }
+
+    /// Only the measurement of this id on `terminal`.
+    #[must_use]
+    pub fn terminal(mut self, terminal: Terminal) -> MeasurementProfile {
+        self.terminal = Some(terminal);
+        self
+    }
+
+    /// Set the reactive power (var) per scenario.
+    #[must_use]
+    pub fn q_var(mut self, values: Vec<f64>) -> MeasurementProfile {
+        self.q_var = Some(values);
+        self
+    }
+}
+
+/// Scenarios for [`crate::Grid::solve_batch`] and [`crate::Grid::estimate_batch`]: a count and
+/// one profile per changed element or measurement.
 ///
 /// ```
 /// use gridflow::{Batch, Profile};
@@ -114,6 +152,7 @@ pub struct Batch {
     loads: Vec<Profile>,
     generators: Vec<Profile>,
     sources: Vec<SourceProfile>,
+    measurements: Vec<MeasurementProfile>,
 }
 
 impl Batch {
@@ -144,6 +183,13 @@ impl Batch {
         self
     }
 
+    /// Add a measurement profile.
+    #[must_use]
+    pub fn measurement(mut self, profile: MeasurementProfile) -> Batch {
+        self.measurements.push(profile);
+        self
+    }
+
     /// The number of scenarios.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -154,6 +200,12 @@ impl Batch {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.scenarios == 0
+    }
+
+    /// The measurement profiles.
+    #[must_use]
+    pub fn measurements(&self) -> &[MeasurementProfile] {
+        &self.measurements
     }
 
     /// The load profiles.
@@ -201,6 +253,8 @@ pub(crate) struct Plan {
     batch: Arc<Batch>,
     slots: Vec<Slot>,
     sources: Vec<SourceSlot>,
+    /// Measurement index → its profile.
+    measured: IdMap<usize, usize>,
     base: Case,
     symmetric: bool,
 }
@@ -381,6 +435,87 @@ impl Plan {
                 angle_rad: src.angle_rad,
             });
         }
+        let mut measured = IdMap::default();
+        let mut index: IdMap<Id, Vec<usize>> = IdMap::default();
+        for (i, m) in model.measurements.iter().enumerate() {
+            index.entry(m.id()).or_default().push(i);
+        }
+        for (j, profile) in batch.measurements.iter().enumerate() {
+            let id = profile.id;
+            let problem = |field: &'static str, rule: &'static str, message: String, fix: &str| {
+                Problem::new(ElementKind::Measurement, Some(id), Some(field), rule, message, fix)
+            };
+            let own: Vec<usize> = index
+                .get(&id)
+                .map(|all| {
+                    all.iter()
+                        .copied()
+                        .filter(|&i| {
+                            profile.terminal.is_none()
+                                || model.measurements[i].terminal_of() == profile.terminal
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some(&i) = own.first() else {
+                problems.push(problem(
+                    "id",
+                    "unknown_element",
+                    match profile.terminal {
+                        Some(t) => format!("there is no measurement {id} on terminal {t}"),
+                        None => format!("there is no measurement {id}"),
+                    },
+                    "profile only measurements of the grid",
+                ));
+                continue;
+            };
+            let mut twice = false;
+            for &x in &own {
+                twice |= measured.insert(x, j).is_some();
+            }
+            if twice {
+                problems.push(problem(
+                    "id",
+                    "duplicate_profile",
+                    format!("measurement {id} has two profiles"),
+                    "give one profile per measurement and terminal",
+                ));
+            }
+            let has_q = matches!(
+                model.measurements.get(i),
+                Some(crate::model::Measurement::Power { q: Some(_), .. })
+            );
+            if profile.q_var.is_some() && !has_q {
+                problems.push(problem(
+                    "q_var",
+                    "unused",
+                    format!("measurement {id} does not measure reactive power"),
+                    "give q_var in the grid's measurement, or drop it from the profile",
+                ));
+            }
+            for (field, values) in [("value", Some(&profile.value)), ("q_var", profile.q_var.as_ref())] {
+                let Some(values) = values else { continue };
+                if values.len() != n {
+                    problems.push(problem(
+                        field,
+                        "wrong_length",
+                        format!(
+                            "{} for {}",
+                            crate::validate::plural(values.len(), "value"),
+                            crate::validate::plural(n, "scenario")
+                        ),
+                        "give one value per scenario",
+                    ));
+                } else if values.iter().any(|v| v.is_infinite()) {
+                    problems.push(problem(
+                        field,
+                        "not_finite",
+                        "a value is infinite".into(),
+                        "give finite values; NaN keeps the grid's value",
+                    ));
+                }
+            }
+        }
         if problems.len() > 100 {
             problems.truncate(100);
             problems.push(Problem::new(
@@ -395,7 +530,7 @@ impl Plan {
         if !problems.is_empty() {
             return Err(Error::Invalid(problems));
         }
-        Ok(Plan { batch, slots, sources, base: Case::base(net, model), symmetric: net.symmetric })
+        Ok(Plan { batch, slots, sources, measured, base: Case::base(net, model), symmetric: net.symmetric })
     }
 
     /// The number of scenarios.
@@ -431,6 +566,16 @@ impl Plan {
             }
         }
         cases
+    }
+
+    /// The measured value and reactive power of measurement `index` in scenario `k`; NaN
+    /// keeps the grid's.
+    pub fn measured(&self, k: usize, index: usize) -> (f64, f64) {
+        let Some(p) = self.measured.get(&index).and_then(|&j| self.batch.measurements.get(j)) else {
+            return (f64::NAN, f64::NAN);
+        };
+        let q = p.q_var.as_ref().and_then(|q| q.get(k)).copied().unwrap_or(f64::NAN);
+        (p.value.get(k).copied().unwrap_or(f64::NAN), q)
     }
 
     /// Fixed pin voltages of scenario `k`.

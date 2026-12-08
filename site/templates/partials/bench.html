@@ -10,6 +10,10 @@
     {%- if s.batch_q_u %}
     <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads, Q(U) on every node</td><td>{{ s.batch_q_u.gridflow | round(precision=2) }} s</td><td>–</td><td>–</td></tr>
     {%- endif %}
+    {%- if s.estimate %}
+    <tr><td>State estimate</td><td>{{ (s.estimate.gridflow * 1000) | round(precision=2) }} ms</td><td>{{ (s.estimate.pgm_newton * 1000) | round(precision=2) }} ms</td><td>{{ (s.estimate.pgm_iterative_linear * 1000) | round(precision=2) }} ms</td></tr>
+    <tr><td>{{ b.scenarios }} state estimates, {{ b.machine.cpus }} threads</td><td>{{ s.estimate_batch.gridflow | round(precision=2) }} s</td><td>{{ s.estimate_batch.pgm_newton | round(precision=2) }} s</td><td>{{ s.estimate_batch.pgm_iterative_linear | round(precision=2) }} s</td></tr>
+    {%- endif %}
   </tbody>
 </table>
 <p class="note">{{ b.nodes }} nodes; gridflow {{ b.gridflow }}, Power Grid Model {{ b.power_grid_model }}; {{ b.machine.system }} {{ b.machine.machine }}, {{ b.machine.cpus }} cores, Python {{ b.machine.python }}.</p>

@@ -21,8 +21,10 @@ def test_readme_python_examples_run(
     readme: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "examples").mkdir()
-    for target in (tmp_path / "feeder.json", tmp_path / "examples" / "feeder.json"):
-        target.write_text(FEEDER.read_text())
+    for name in ("feeder.json", "measured.json"):
+        text = (ROOT / "examples" / name).read_text()
+        for target in (tmp_path / name, tmp_path / "examples" / name):
+            target.write_text(text)
     monkeypatch.chdir(tmp_path)
     blocks = re.findall(r"```python\n(.*?)```", readme.read_text(), re.S)
     assert blocks, f"no Python example in {readme}"
@@ -186,3 +188,61 @@ def test_controlled_generators_report_their_state() -> None:
     b = batch.appliances
     assert b["limited"].shape == (2, b.rows) and b["limited"].dtype == np.bool_
     assert np.array_equal(b["curtailed"][1], a["curtailed"]) and np.array_equal(b["q"][1], a["q"])
+
+
+def _measured_feeder(u_v: float, p_w: float, q_var: float) -> gridflow.Grid:
+    model = json.loads(FEEDER.read_text())
+    model["measurements"] = [
+        {"kind": "voltage", "id": 100, "node": 2, "u_v": u_v, "sigma_v": 0.5},
+        {"kind": "power", "id": 101, "element": 40, "p_w": p_w, "q_var": q_var, "sigma_w": 100},
+    ]
+    return gridflow.Grid.from_json(json.dumps(model))
+
+
+def test_estimate_reproduces_the_power_flow_and_reports_residuals() -> None:
+    sol = gridflow.load(FEEDER).solve()
+    v = sol.voltage(2)
+    assert v is not None
+    u = abs(v)
+    grid = _measured_feeder(u, 90e3, 20e3)
+    est = grid.estimate()
+    assert est.solution.method == "wls"
+    assert est.solution.u_pu(3) == pytest.approx(sol.u_pu(3), abs=1e-9)
+    m = est.measurements
+    assert list(m["quantity"]) == ["u", "p", "q"] and list(m["id"]) == [100, 101, 101]
+    assert np.all(np.abs(m["residual"] / m["sigma"]) < 1e-6)
+    assert est.objective < 1e-9 and "degrees of freedom" in repr(est)
+
+
+def test_estimate_without_a_voltage_is_not_observable() -> None:
+    model = json.loads(FEEDER.read_text())
+    model["measurements"] = [
+        {"kind": "power", "id": 101, "element": 40, "p_w": 9e4, "sigma_w": 100}
+    ]
+    with pytest.raises(gridflow.Error) as info:
+        gridflow.Grid.from_json(json.dumps(model)).estimate()
+    assert info.value.kind == "not_observable"
+
+
+def test_estimate_batch_matches_single_estimates() -> None:
+    sol = gridflow.load(FEEDER).solve()
+    v = sol.voltage(2)
+    assert v is not None
+    u = abs(v)
+    p = np.array([60e3, 90e3, 120e3])
+    grid = _measured_feeder(u, 90e3, 20e3)
+    batch = grid.estimate_batch(
+        {
+            "measurements": {
+                "id": [100, 101],
+                "value": np.column_stack([[u] * 3, p]),
+                "q_var": np.column_stack([[np.nan] * 3, p / 4.5]),
+            }
+        }
+    )
+    assert batch.ok.all() and batch.objective.shape == (3,)
+    for k in range(3):
+        single = _measured_feeder(u, p[k], p[k] / 4.5).estimate()
+        assert batch.solution(k).u_pu(3) == pytest.approx(single.solution.u_pu(3), abs=1e-12)
+        assert batch.objective[k] == pytest.approx(single.objective, abs=1e-9)
+    assert batch.nodes["u_pu"].shape[0] == 3

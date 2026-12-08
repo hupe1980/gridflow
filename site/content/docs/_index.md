@@ -19,7 +19,8 @@ rest. Its voltage rises along the feeder, which a single-phase (symmetric) model
 show. gridflow models every conductor, including the neutral and its earthing, and falls
 back to the fast symmetric model when a grid is balanced. Studies of hosting capacity or
 of a year of smart-meter profiles need thousands of power flows of one grid, which is what
-[batches](@/docs/batches.md) are for.
+[batches](@/docs/batches.md) are for. Where the loads are not known but measured in part,
+a [state estimate](@/docs/estimation.md) finds the state that best fits the measurements.
 
 Start with [getting started](@/docs/getting-started.md); the [grid model](@/docs/model.md)
 is the reference for the JSON format, [methods](@/docs/methods.md) explains how a result is

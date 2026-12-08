@@ -125,6 +125,40 @@ def main() -> None:
         "gridflow": median_time(lambda: controlled.solve_batch({"loads": {"id": ids, "p_w": p, "q_var": q}}, symmetry="symmetric"), 3),
     }
 
+    # State estimation: the source node's voltage and every load's power measured (Power Grid
+    # Model needs every injection measured), single and over the same scenarios.
+    loads = data[C.sym_load]
+    vs = initialize_array(DatasetType.input, C.sym_voltage_sensor, 1)
+    vs["id"], vs["measured_object"], vs["u_sigma"], vs["u_measured"] = 4 * nodes, 0, 20.0, 10.3e3
+    ps = initialize_array(DatasetType.input, C.sym_power_sensor, len(loads))
+    ps["id"] = 4 * nodes + 1 + np.arange(len(loads))
+    ps["measured_object"], ps["measured_terminal_type"], ps["power_sigma"] = loads["id"], 4, 200.0
+    ps["p_measured"], ps["q_measured"] = loads["p_specified"], loads["q_specified"]
+    se_data = {**data, C.sym_voltage_sensor: vs, C.sym_power_sensor: ps}
+    se_text = json_serialize(se_data, dataset_type=DatasetType.input)
+
+    def pgm_estimate(method, update=None, threading=-1, runs=1):
+        # One fresh model per run, as for the single power flow.
+        models = iter([PowerGridModel(se_data) for _ in range(runs)])
+        return lambda: next(models).calculate_state_estimation(symmetric=True, error_tolerance=1e-8, calculation_method=method, update_data=update, threading=threading)
+
+    se_grids = iter([gridflow.Grid.from_pgm_json(se_text) for _ in range(20)])
+    results["estimate"] = {
+        "gridflow": median_time(lambda: next(se_grids).estimate(symmetry="symmetric"), 20),
+        "pgm_newton": median_time(pgm_estimate(CalculationMethod.newton_raphson, runs=20), 20),
+        "pgm_iterative_linear": median_time(pgm_estimate(CalculationMethod.iterative_linear, runs=20), 20),
+    }
+    se_grid = gridflow.Grid.from_pgm_json(se_text)
+    se_update = initialize_array(DatasetType.update, C.sym_power_sensor, (scenarios, len(loads)))
+    se_update["id"] = ps["id"]
+    se_update["p_measured"], se_update["q_measured"] = p, q
+    measured = {"measurements": {"id": ps["id"], "value": p, "q_var": q}}
+    results["estimate_batch"] = {
+        "gridflow": median_time(lambda: se_grid.estimate_batch(measured, symmetry="symmetric"), 3),
+        "pgm_newton": median_time(pgm_estimate(CalculationMethod.newton_raphson, {C.sym_power_sensor: se_update}, 0, runs=3), 3),
+        "pgm_iterative_linear": median_time(pgm_estimate(CalculationMethod.iterative_linear, {C.sym_power_sensor: se_update}, 0, runs=3), 3),
+    }
+
     machine = {"system": platform.system(), "machine": platform.machine(), "processor": platform.processor(), "cpus": os.cpu_count(), "python": platform.python_version()}
     out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": __import__("power_grid_model").__version__ if hasattr(__import__("power_grid_model"), "__version__") else "1.13.253", "machine": machine, "seconds": results}
     print(f"{nodes} nodes, {scenarios} scenarios, {machine['machine']} ({machine['cpus']} cpus)")

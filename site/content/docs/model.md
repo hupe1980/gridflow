@@ -14,7 +14,7 @@ by name, so a typo never passes silently. In Rust the same structure is
 {
   "frequency_hz": 50,
   "nodes": [], "lines": [], "links": [], "transformers": [],
-  "sources": [], "loads": [], "generators": [], "shunts": []
+  "sources": [], "loads": [], "generators": [], "shunts": [], "measurements": []
 }
 ```
 
@@ -197,6 +197,25 @@ An admittance to earth (a capacitor bank, a reactor).
 | `g1_s`, `b1_s` | S | 0 | positive sequence |
 | `g0_s`, `b0_s` | S | positive sequence | zero sequence |
 | `status` | | `true` | |
+
+## Measurements
+
+Measured values for [state estimation](@/docs/estimation.md); a power flow ignores them.
+
+| Measurement field | Unit | Default | |
+|---|---|---|---|
+| `kind` | | required | `voltage`, `power` or `current` |
+| `node` | | required for `voltage` | |
+| `element` | | required for `power`, `current` | a load, generator, source, shunt (power only), line or transformer |
+| `side` | | required on a branch | `from` or `to` |
+| `terminal` | | none | a phase (or `n` for a current); none: every phase alike, or the total power |
+| `u_v`, `sigma_v` | V | required | voltage magnitude and its standard deviation |
+| `angle_rad` | rad | none | voltage angle (a phasor measurement unit) |
+| `p_w`, `sigma_w` | W | required | active power and its standard deviation |
+| `q_var`, `sigma_var` | var | none, `sigma_w` | reactive power and its standard deviation |
+| `i_a`, `sigma_a` | A | required | current magnitude and its standard deviation |
+
+Ids are unique across all elements, except that the phases of one sensor may share one.
 
 ## Validation
 

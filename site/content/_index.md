@@ -40,11 +40,6 @@ text = "Every conductor is modelled: phases, neutral and earthing, so neutral-po
 link = "@/docs/model.md"
 
 [[extra.features]]
-title = "Radial and meshed"
-text = "An accelerated fixed point for radial feeders, Newton for meshed and heavily loaded grids, chosen automatically. A result is converged or an error that says why."
-link = "@/docs/methods.md"
-
-[[extra.features]]
 title = "Time series and scenarios"
 text = "Load, generation and source profiles for thousands of scenarios, solved in parallel with a shared factorisation. A failed scenario carries its own error."
 link = "@/docs/batches.md"
@@ -56,7 +51,7 @@ link = "@/docs/power-grid-model.md"
 
 [[extra.features]]
 title = "Verified on every change"
-text = "Twelve grids against Power Grid Model, four-wire feeders and inverter control against OpenDSS, plus analytic cases with closed-form answers."
+text = "Radial and meshed grids against Power Grid Model, four-wire feeders and inverter control against OpenDSS, plus analytic cases. A result is converged or an error that says why."
 link = "@/docs/verification.md"
 
 [[extra.features]]
@@ -64,9 +59,14 @@ title = "Grid-code inverter control"
 text = "Fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, solved exactly inside both solvers, with curtailed power and limits in the results."
 link = "@/docs/model.md#grid-code-control"
 
+[[extra.features]]
+title = "State estimation"
+text = "The grid state from smart meters, feeder and transformer measurements, with schedules for unmetered loads and normalized residuals that point to bad data. One snapshot or a time series."
+link = "@/docs/estimation.md"
+
 [[extra.faq]]
 q = "What is gridflow?"
-a = "gridflow is an open-source power-flow library for distribution grids, written in Rust with a Python package. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
+a = "gridflow is an open-source power-flow and state-estimation library for distribution grids, written in Rust with a Python package. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
 
 [[extra.faq]]
 q = "What is it for?"
@@ -87,6 +87,10 @@ a = "Every change is tested against Power Grid Model (twelve grids, symmetric an
 [[extra.faq]]
 q = "Does it model inverter control such as Q(U) and P(U)?"
 a = "Yes. A generator can follow fixed cos φ, cos φ(P), Q(U) or P(U) after EN 50549-1 and VDE-AR-N 4105, with the VDE standard cos φ(P) curve as default. The controls are solved inside the power flow, not in an outer loop, and the results report curtailed power and controls at a limit. They are checked against OpenDSS."
+
+[[extra.faq]]
+q = "Can it estimate the state of a low-voltage grid from smart meters?"
+a = "Yes. Grid.estimate fits voltage, power and current-magnitude measurements by weighted least squares, with the schedules of unmetered loads as pseudo-measurements, per phase where the meters are. It reports each measurement's residual and flags bad data. With smart meters at 15 % of households it meets the VDE FNN accuracy for low-voltage state estimation (2 % voltage, 10 % current), and it agrees with Power Grid Model's estimator."
 
 [[extra.faq]]
 q = "How do I install it?"

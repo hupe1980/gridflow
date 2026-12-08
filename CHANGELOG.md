@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0 (2026-12-09)
+
+State estimation.
+
+- `Grid::estimate`: weighted least-squares state estimation from voltage (magnitude and
+  optionally angle), power and current-magnitude measurements, with the network equations
+  as exact constraints and the scheduled powers of unmetered loads and generators as
+  pseudo-measurements (`Options::pseudo_sigma`). Symmetric and asymmetric, per phase where
+  a measurement names one. `Estimate` gives the solution tables, the objective, the degrees
+  of freedom and a `MeasurementTable` with residuals and normalized residuals
+  (`MeasurementTable::worst` points to bad data).
+- `Error::NotObservable` (kind `not_observable`) when the measurements do not determine
+  the state; `SolveMethod::Wls` in convergence reports.
+- `Grid::estimate_batch`: time series of measurements (`MeasurementProfile`,
+  `Batch::measurement`) and schedules, over all cores; `BatchSolution::objective` per step.
+- Model: `measurements` (`Measurement::Voltage`, `Power`, `Current`) in gridflow JSON, with
+  validation rules for them. The Power Grid Model reader turns voltage, power and current
+  sensors into measurements instead of ignoring them.
+- Python: `Grid.estimate`, `Grid.estimate_batch`, `Estimate`, `BatchSolution.objective`.
+- Verification: estimates against Power Grid Model, and the VDE FNN accuracy for
+  low-voltage state estimation with smart meters at 15 % of households.
+
 ## 0.2.0 (2026-12-08)
 
 Grid-code inverter control.

@@ -5,8 +5,9 @@
 #![forbid(unsafe_code)]
 
 use gridflow::{
-    Batch, BatchSolution as RsBatch, ElementKind, Error as RsError, Grid as RsGrid, Method, Model, Options,
-    Profile, Side, Solution as RsSolution, SourceProfile, Symmetry, Terminal,
+    Batch, BatchSolution as RsBatch, ElementKind, Error as RsError, Estimate as RsEstimate, Grid as RsGrid,
+    MeasurementProfile, Method, Model, Options, Profile, Side, Solution as RsSolution, SourceProfile,
+    Symmetry, Terminal,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -66,7 +67,7 @@ fn options(
             )));
         }
     };
-    Ok(Options { symmetry, method, tolerance, max_iterations, acceleration, threads })
+    Ok(Options { symmetry, method, tolerance, max_iterations, acceleration, threads, ..Options::default() })
 }
 
 fn f64_bytes<'py>(py: Python<'py>, values: impl Iterator<Item = f64>) -> Bound<'py, PyBytes> {
@@ -198,9 +199,10 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
         let known: &[&str] = match component.as_str() {
             "loads" | "generators" => &["status", "p_w", "q_var"],
             "sources" => &["u_ref_pu", "angle_rad"],
+            "measurements" => &["value", "q_var"],
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "unknown component {other:?}: use loads, generators or sources"
+                    "unknown component {other:?}: use loads, generators, sources or measurements"
                 )));
             }
         };
@@ -255,6 +257,42 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
                     };
                     let profile = Profile { id, status, p_w: column("p_w"), q_var: column("q_var") };
                     batch = if component == "loads" { batch.load(profile) } else { batch.generator(profile) };
+                }
+                "measurements" => {
+                    // One value per scenario, or one per phase of a phase-resolved sensor
+                    // (its measurements in model order).
+                    let phases: Vec<Option<Terminal>> =
+                        model.measurements.iter().filter(|m| m.id() == id).map(|m| m.terminal_of()).collect();
+                    let width = fields.iter().map(|f| f.2).max().unwrap_or(1);
+                    let Some(value) = column("value") else {
+                        return Err(PyValueError::new_err(format!(
+                            "measurements.value is missing for id {id}"
+                        )));
+                    };
+                    // An all-NaN q_var (an id without reactive power in a shared array) is no profile.
+                    let q = column("q_var").filter(|q| !q.iter().all(|x| x.is_nan()));
+                    if width == 1 {
+                        let mut profile = MeasurementProfile::new(id, value);
+                        profile.q_var = q;
+                        batch = batch.measurement(profile);
+                    } else if width == phases.len() && phases.iter().all(Option::is_some) {
+                        let pick = |v: &[f64], p: usize| {
+                            (0..count)
+                                .map(|k| v.get(k * width + p).copied().unwrap_or(f64::NAN))
+                                .collect::<Vec<f64>>()
+                        };
+                        for (p, t) in phases.iter().enumerate() {
+                            let mut profile = MeasurementProfile::new(id, pick(&value, p));
+                            profile.terminal = *t;
+                            profile.q_var = q.as_ref().map(|q| pick(q, p));
+                            batch = batch.measurement(profile);
+                        }
+                    } else {
+                        return Err(PyValueError::new_err(format!(
+                            "measurements of id {id} take one value per scenario, or one per phase of a phase-resolved sensor ({} here)",
+                            phases.len()
+                        )));
+                    }
                 }
                 _ => {
                     batch = batch.source(SourceProfile {
@@ -318,6 +356,43 @@ mod _native {
             py.detach(move || grid.solve(&o)).map(Solution).map_err(|e| to_py(py, &e))
         }
 
+        #[pyo3(signature = (symmetry, tolerance, max_iterations, pseudo_sigma))]
+        fn estimate(
+            &self,
+            py: Python<'_>,
+            symmetry: &str,
+            tolerance: f64,
+            max_iterations: Option<u32>,
+            pseudo_sigma: f64,
+        ) -> PyResult<Estimate> {
+            let o =
+                Options { pseudo_sigma, ..options(symmetry, "auto", tolerance, max_iterations, true, None)? };
+            let grid = self.0.clone();
+            py.detach(move || grid.estimate(&o)).map(Estimate).map_err(|e| to_py(py, &e))
+        }
+
+        #[pyo3(signature = (count, updates, symmetry, tolerance, max_iterations, pseudo_sigma, threads))]
+        #[allow(clippy::too_many_arguments)]
+        fn estimate_batch_arrays<'py>(
+            &self,
+            py: Python<'py>,
+            count: usize,
+            updates: Vec<Update<'py>>,
+            symmetry: &str,
+            tolerance: f64,
+            max_iterations: Option<u32>,
+            pseudo_sigma: f64,
+            threads: Option<usize>,
+        ) -> PyResult<BatchSolution> {
+            let o = Options {
+                pseudo_sigma,
+                ..options(symmetry, "auto", tolerance, max_iterations, true, threads)?
+            };
+            let batch = batch(self.0.model(), count, &updates)?;
+            let grid = self.0.clone();
+            py.detach(move || grid.estimate_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
+        }
+
         #[pyo3(signature = (text, symmetry, method, tolerance, max_iterations, acceleration, threads))]
         #[allow(clippy::too_many_arguments)]
         fn solve_batch_pgm(
@@ -355,6 +430,43 @@ mod _native {
             let batch = batch(self.0.model(), count, &updates)?;
             let grid = self.0.clone();
             py.detach(move || grid.solve_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
+        }
+    }
+
+    /// An estimated state.
+    #[pyclass(module = "gridflow._native", frozen)]
+    struct Estimate(RsEstimate);
+
+    #[pymethods]
+    impl Estimate {
+        fn solution(&self) -> Solution {
+            Solution(self.0.solution().clone())
+        }
+        #[getter]
+        fn objective(&self) -> f64 {
+            self.0.objective()
+        }
+        #[getter]
+        fn degrees_of_freedom(&self) -> usize {
+            self.0.degrees_of_freedom()
+        }
+        fn measurements<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
+            let t = self.0.measurements();
+            let col = |v: &Vec<f64>| f64_bytes(py, v.iter().copied()).into_any();
+            Ok(vec![
+                ("id", "i8", i64_bytes(py, t.id.iter().copied()).into_any()),
+                ("quantity", "str", strs(py, t.quantity.iter().map(|q| q.as_str()))?.into_any()),
+                (
+                    "terminal",
+                    "str",
+                    strs(py, t.terminal.iter().map(|x| x.map_or("", Terminal::as_str)))?.into_any(),
+                ),
+                ("measured", "f8", col(&t.measured)),
+                ("estimated", "f8", col(&t.estimated)),
+                ("sigma", "f8", col(&t.sigma)),
+                ("residual", "f8", col(&t.residual)),
+                ("normalized", "f8", col(&t.normalized)),
+            ])
         }
     }
 
@@ -421,6 +533,9 @@ mod _native {
         }
         fn iterations<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
             i64_bytes(py, (0..self.0.len()).map(|k| self.0.iterations(k).map_or(-1, |(_, i)| i64::from(i))))
+        }
+        fn objective<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+            f64_bytes(py, (0..self.0.len()).map(|k| self.0.objective(k).unwrap_or(f64::NAN)))
         }
         fn error(&self, py: Python<'_>, k: usize) -> Option<PyErr> {
             self.0.error(k).map(|e| to_py(py, e))

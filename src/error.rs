@@ -36,6 +36,11 @@ pub enum Error {
     Invalid(Vec<Problem>),
     /// No method reached the tolerance.
     NotConverged(Box<NotConverged>),
+    /// The measurements do not determine the state of the grid.
+    NotObservable {
+        /// What is missing, and how to fix it.
+        message: String,
+    },
 }
 
 impl Error {
@@ -48,6 +53,7 @@ impl Error {
             Error::Unsupported { .. } => "unsupported",
             Error::Invalid(_) => "invalid",
             Error::NotConverged(_) => "not_converged",
+            Error::NotObservable { .. } => "not_observable",
         }
     }
 
@@ -84,6 +90,7 @@ impl fmt::Display for Error {
                 Ok(())
             }
             Error::NotConverged(nc) => nc.fmt(f),
+            Error::NotObservable { message } => write!(f, "the grid is not observable: {message}"),
         }
     }
 }
@@ -140,6 +147,8 @@ pub enum SolveMethod {
     FixedPoint,
     /// Current-injection Newton–Raphson.
     Newton,
+    /// Weighted least squares state estimation (Gauss–Newton).
+    Wls,
 }
 
 impl SolveMethod {
@@ -149,6 +158,7 @@ impl SolveMethod {
         match self {
             SolveMethod::FixedPoint => "fixed_point",
             SolveMethod::Newton => "newton",
+            SolveMethod::Wls => "wls",
         }
     }
 }
@@ -217,7 +227,13 @@ pub struct NotConverged {
 
 impl fmt::Display for NotConverged {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "power flow did not converge to {:e} pu", self.tolerance)?;
+        let what = if self.attempts.iter().all(|a| a.method == SolveMethod::Wls) && !self.attempts.is_empty()
+        {
+            "state estimate"
+        } else {
+            "power flow"
+        };
+        write!(f, "{what} did not converge to {:e} pu", self.tolerance)?;
         for a in &self.attempts {
             write!(
                 f,

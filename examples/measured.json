@@ -1,0 +1,24 @@
+{
+  "nodes": [
+    {"id": 1, "u_rated_v": 10000},
+    {"id": 2, "u_rated_v": 400},
+    {"id": 3, "u_rated_v": 400}
+  ],
+  "sources": [{"id": 10, "node": 1}],
+  "transformers": [
+    {"id": 20, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 400000,
+     "uk": 0.04, "pk_w": 4600, "winding_from": "d", "winding_to": "yn", "clock": 5}
+  ],
+  "lines": [
+    {"id": 30, "from": 2, "to": 3, "i_rated_a": 270,
+     "sequence": {"r1_ohm": 0.0627, "x1_ohm": 0.0242, "r0_ohm": 0.25, "x0_ohm": 0.097}}
+  ],
+  "loads": [{"id": 40, "node": 3, "p_w": 90000, "q_var": 20000}],
+  "measurements": [
+    {"kind": "voltage", "id": 50, "node": 2, "u_v": 230.5, "sigma_v": 1},
+    {"kind": "voltage", "id": 51, "node": 3, "u_v": 220.0, "sigma_v": 1},
+    {"kind": "power", "id": 52, "element": 30, "side": "from",
+     "p_w": 94000, "q_var": 21000, "sigma_w": 500},
+    {"kind": "current", "id": 53, "element": 30, "side": "from", "i_a": 139, "sigma_a": 2}
+  ]
+}

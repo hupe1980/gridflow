@@ -29,6 +29,24 @@ modelling difference, not an error: the two tools place the
 magnetising branch of a three-phase transformer differently in the zero sequence (gridflow
 splits it over both sides of each phase unit). The test tolerance is 1e-6 pu.
 
+### State estimation
+
+An MV/LV grid with voltage sensors at the substation and along the feeder and power sensors
+on every load, generator and the transformer, estimated by both tools. Angles are
+compared relative to the source node: Power Grid Model refers them to the slack node,
+gridflow to the source.
+
+| | Largest deviation |
+|---|---|
+| Symmetric, noisy measurements, against Power Grid Model | 1e-8 pu voltage |
+| Asymmetric, exact measurements, against the power flow | 1.3e-8 pu voltage, 2.2e-7 rad angle |
+| Asymmetric, noisy measurements, against Power Grid Model | 2e-3 pu voltage |
+
+With exact measurements gridflow reproduces the power flow. Power Grid Model's asymmetric
+estimate differs from its own power flow by 2.3e-5 pu, so the noisy asymmetric case agrees
+only to within the noise. The FNN accuracy check is described in
+[state estimation](@/docs/estimation.md#accuracy).
+
 ## Against OpenDSS
 
 Four-wire low-voltage feeders with an explicit neutral, earthed at the transformer and,
@@ -57,6 +75,11 @@ tools. Power Grid Model 1.13.253 with its Newton-Raphson and iterative-current m
 Model construction is excluded for both.
 
 {% include "partials/bench.html" %}
+
+A state estimate of the same feeder has a voltage sensor at the root and a power sensor on
+every load; its batch varies the measured powers. In those rows the last column is Power
+Grid Model's iterative-linear estimator. A single estimate of a fresh grid includes
+building the estimator.
 
 A single solve of a fresh grid includes assembling the network and ordering its matrix;
 later solves of the same grid reuse both and take about 0.2 ms in Rust. Batches gain most:

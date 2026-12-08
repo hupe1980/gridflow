@@ -1,6 +1,6 @@
 from typing import Any, final
 
-__all__ = ["BatchSolution", "Error", "Grid", "Solution", "__version__"]
+__all__ = ["BatchSolution", "Error", "Estimate", "Grid", "Solution", "__version__"]
 
 __version__: str
 
@@ -27,6 +27,23 @@ class Grid:
         max_iterations: int | None,
         acceleration: bool,
     ) -> Solution: ...
+    def estimate(
+        self,
+        symmetry: str,
+        tolerance: float,
+        max_iterations: int | None,
+        pseudo_sigma: float,
+    ) -> Estimate: ...
+    def estimate_batch_arrays(
+        self,
+        count: int,
+        updates: list[_Update],
+        symmetry: str,
+        tolerance: float,
+        max_iterations: int | None,
+        pseudo_sigma: float,
+        threads: int | None,
+    ) -> BatchSolution: ...
     def solve_batch_pgm(
         self,
         text: str,
@@ -48,6 +65,15 @@ class Grid:
         acceleration: bool,
         threads: int | None,
     ) -> BatchSolution: ...
+
+@final
+class Estimate:
+    def solution(self) -> Solution: ...
+    @property
+    def objective(self) -> float: ...
+    @property
+    def degrees_of_freedom(self) -> int: ...
+    def measurements(self) -> _Columns: ...
 
 @final
 class Solution:
@@ -76,6 +102,7 @@ class BatchSolution:
     def symmetry(self) -> str: ...
     def ok(self) -> bytes: ...
     def iterations(self) -> bytes: ...
+    def objective(self) -> bytes: ...
     def error(self, k: int) -> Error | None: ...
     def solution(self, k: int) -> Solution: ...
     def nodes(self) -> _Columns: ...
