@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use gridflow in research, please cite it as below."
+type: software
+title: "gridflow: power flow for distribution grids in pure Rust"
+abstract: >-
+  Power flow, state estimation, short circuit (IEC 60909), hosting capacity, N-1
+  contingency analysis and sensitivities for distribution grids: symmetric and
+  three-phase unbalanced, three- and four-wire, radial and meshed, with inverter
+  control and on-load tap changers. A Rust crate, a Python package and a command line.
+authors:
+  - alias: hupe1980
+version: 0.6.0
+date-released: 2026-12-09
+license:
+  - MIT
+  - Apache-2.0
+repository-code: "https://github.com/hupe1980/gridflow"
+url: "https://hupe1980.github.io/gridflow/"
+keywords:
+  - power flow
+  - load flow
+  - state estimation
+  - short circuit
+  - hosting capacity
+  - contingency analysis
+  - distribution grid

@@ -109,8 +109,11 @@ split of what each merged node passes on: the equal-admittance Laplacian
 
 ## Batches
 
-A batch changes loads, generators and source voltages per scenario. The network and its
-factorisation are therefore shared. Scenarios run in blocks of 32: every fixed-point
+A batch changes loads, generators, source voltages and branch statuses per scenario.
+Scenarios with the same branch statuses (a switching state) share the network and its
+factorisation; each state's network is built when it is solved and dropped after. States
+with many scenarios are solved one after another over all threads, the rest in parallel,
+one state per thread. Scenarios run in blocks of 32: every fixed-point
 iteration solves all unconverged scenarios of a block with one multi-right-hand-side
 triangular solve, and converged scenarios drop out (scenario-batched fixed point: Salazar
 Duque, Giraldo, Vergara & Nguyen 2024, IJEPES 162, 110275). Scenarios that stop are retried
@@ -278,6 +281,18 @@ The search stops when `P_hi − P_lo ≤ max(tol·P_hi, 1 W)` and reports `P_lo`
 that binds at `P_hi`. These phases end every node's search within a fixed number of
 rounds. Each round solves the nodes still searching as one batch; only node voltages and
 branch loadings are evaluated per scenario.
+
+## Contingencies
+
+The (n−1) criterion: the grid stays within its operating limits after the loss of any
+single element (Wood, Wollenberg & Sheblé 2014, *Power Generation, Operation, and Control*,
+3rd ed., ch. 7). Transmission studies screen outages with distribution factors or
+compensate the base factorisation for the removed branch (Alsac, Stott & Tinney 1983, IEEE
+Trans. PAS 102(5)). Both assume the topology stays connected. In distribution grids an
+outage often islands nodes, and the voltage profile matters as much as the flows. gridflow
+therefore solves every outage exactly: one switching state per outage, its topology and
+network rebuilt, the power flow solved as in a batch. The voltage and loading summary is
+read while the state's network is built, so each network is built once.
 
 ## Sensitivities
 

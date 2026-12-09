@@ -1,6 +1,6 @@
 base_url = "https://hupe1980.github.io/gridflow"
 title = "gridflow"
-description = "Open-source power flow, state estimation, IEC 60909 short circuit, hosting capacity and sensitivities for unbalanced distribution grids in Rust and Python."
+description = "Power flow, state estimation, IEC 60909 short circuit, hosting capacity, N-1 and sensitivities for unbalanced distribution grids in Rust and Python."
 default_language = "en"
 author = "hupe1980"
 
@@ -25,7 +25,7 @@ dark_theme = "ayu-dark"
 [extra]
 repository = "https://github.com/hupe1980/gridflow"
 crate_name = "gridflow"
-version = "0.5.0"
+version = "0.6.0"
 crates_io = "https://crates.io/crates/gridflow"
 docs_rs = "https://docs.rs/gridflow"
 pypi = "https://pypi.org/project/gridflow/"

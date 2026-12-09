@@ -40,9 +40,9 @@ text = "Every conductor is modelled: phases, neutral and earthing, so neutral-po
 link = "@/docs/model.md"
 
 [[extra.features]]
-title = "Time series and scenarios"
-text = "Load, generation and source profiles for thousands of scenarios, solved in parallel with a shared factorisation. A failed scenario carries its own error."
-link = "@/docs/batches.md"
+title = "Time series, switching and N-1"
+text = "Load, generation, source and switching profiles for thousands of scenarios, solved in parallel. N-1 contingency analysis takes every line and transformer out in turn, each an exact power flow on its own topology."
+link = "@/docs/contingencies.md"
 
 [[extra.features]]
 title = "Power Grid Model input"
@@ -51,7 +51,7 @@ link = "@/docs/power-grid-model.md"
 
 [[extra.features]]
 title = "Verified on every change"
-text = "Power flow, state estimation, tap regulation, short circuit, hosting capacity and sensitivities against Power Grid Model; four-wire feeders and inverter control against OpenDSS; analytic cases. A result is converged or an error that says why."
+text = "Power flow, switching, state estimation, tap regulation, short circuit, hosting capacity and sensitivities against Power Grid Model; four-wire feeders and inverter control against OpenDSS; analytic cases. A result is converged or an error that says why."
 link = "@/docs/verification.md"
 
 [[extra.features]]
@@ -81,11 +81,11 @@ link = "@/docs/sensitivities.md"
 
 [[extra.faq]]
 q = "What is gridflow?"
-a = "gridflow is an open-source library for power flow, state estimation, short-circuit currents, hosting capacity and sensitivities in distribution grids, written in Rust with a Python package and a command line. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
+a = "gridflow is an open-source library for power flow, state estimation, short-circuit currents, hosting capacity, N-1 contingency analysis and sensitivities in distribution grids, written in Rust with a Python package and a command line. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
 
 [[extra.faq]]
 q = "What is it for?"
-a = "Grid studies that need many power flows: hosting capacity for photovoltaics (with Q(U) and P(U) inverter control), heat pumps and electric vehicles, time-series simulation of a year of smart-meter or synthetic profiles, voltage-band and loading checks in low-voltage planning, and unbalance and neutral-current analysis."
+a = "Grid studies that need many power flows: hosting capacity for photovoltaics (with Q(U) and P(U) inverter control), heat pumps and electric vehicles, time-series simulation of a year of smart-meter or synthetic profiles, voltage-band and loading checks in low-voltage planning, N-1 security and switching studies, and unbalance and neutral-current analysis."
 
 [[extra.faq]]
 q = "How does it relate to Power Grid Model?"
@@ -93,11 +93,11 @@ a = "gridflow reads the Power Grid Model input and batch update format and is te
 
 [[extra.faq]]
 q = "How fast is it?"
-a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.76 s on one core and 0.12 s on fourteen, against 2.4 s and 0.26 s for Power Grid Model's faster method on the same machine. A single solve takes about 0.5 ms; a year of hourly state estimates takes 0.51 s, against 0.58 s for Power Grid Model's fastest estimator; every fault type at every node takes 7 ms, against 16 ms for Power Grid Model's three-phase faults alone; the hosting capacity of every node takes 0.11 s. The verification page has the setup and the script to reproduce it."
+a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.76 s on one core and 0.13 s on fourteen, against 2.4 s and 0.25 s for Power Grid Model's faster method on the same machine. A single solve takes about 0.5 ms; a year of hourly state estimates takes 0.51 s, against 0.54 s for Power Grid Model's fastest estimator; every fault type at every node takes 7 ms, against 15 ms for Power Grid Model's three-phase faults alone; the hosting capacity of every node takes 0.11 s; N-1 of all 999 lines takes 59 ms, level with Power Grid Model. The verification page has the setup and the script to reproduce it."
 
 [[extra.faq]]
 q = "How do I know the results are right?"
-a = "Every change is tested against Power Grid Model (twelve grids symmetric and asymmetric, state estimation, tap regulation, short circuit, hosting capacity, sensitivities) and OpenDSS (four-wire feeders, inverter control), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
+a = "Every change is tested against Power Grid Model (twelve grids symmetric and asymmetric, switching, state estimation, tap regulation, short circuit, hosting capacity, sensitivities) and OpenDSS (four-wire feeders, inverter control), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
 
 [[extra.faq]]
 q = "Does it model inverter control such as Q(U) and P(U)?"
@@ -118,6 +118,10 @@ a = "Yes, after IEC 60909: maximum and minimum initial currents, peak and therma
 [[extra.faq]]
 q = "Does it calculate hosting capacity?"
 a = "Yes. Grid.hosting_capacity gives per node, or uniformly over a feeder, the largest generation or load within the voltage band, the voltage rise and the loading limits, and which limit binds. Each capacity holds in a converged power flow, exact to a stated tolerance and checked against Power Grid Model; every node of a 1000-node feeder takes about 0.11 s."
+
+[[extra.faq]]
+q = "Does it do N-1 contingency analysis?"
+a = "Yes. Grid.contingencies takes every line and transformer (or chosen branches) out of service in turn and solves an exact power flow on the remaining topology, with tap regulators and inverter controls acting. Per outage it reports the lowest and highest voltage, the highest loading, the nodes and load that lose supply and whether a limit is broken; an outage that does not converge is flagged, not dropped. Every line of a 1000-node feeder takes 59 ms on fourteen cores."
 
 [[extra.faq]]
 q = "Does it give voltage sensitivities?"

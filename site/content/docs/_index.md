@@ -1,6 +1,6 @@
 +++
 title = "Documentation"
-description = "Power flow, state estimation, short circuit, hosting capacity and sensitivities in Rust, Python and on the command line, with the methods and their verification."
+description = "Power flow, state estimation, short circuit, hosting capacity, contingencies and sensitivities in Rust, Python and on the command line, with the methods and their verification."
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
@@ -17,7 +17,8 @@ to single phases, and the **neutral** carries the rest. gridflow models every co
 neutral and earthing included, and uses the faster symmetric model when a grid is balanced.
 The guides cover [batches](@/docs/batches.md) of many scenarios, [state
 estimation](@/docs/estimation.md), [short circuit](@/docs/short-circuit.md), [hosting
-capacity](@/docs/hosting-capacity.md), [sensitivities](@/docs/sensitivities.md) and the
+capacity](@/docs/hosting-capacity.md), [contingencies](@/docs/contingencies.md) (N-1),
+[sensitivities](@/docs/sensitivities.md) and the
 [command line](@/docs/cli.md).
 
 Start with [getting started](@/docs/getting-started.md); the [grid model](@/docs/model.md)

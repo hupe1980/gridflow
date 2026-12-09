@@ -1,12 +1,13 @@
 +++
 title = "Batches"
-description = "Many scenarios of one grid: load and generation profiles, source voltages, time series."
+description = "Many scenarios of one grid: load and generation profiles, source voltages, switching states, time series."
 weight = 40
 +++
 
 A batch solves one grid for many scenarios, such as a year of quarter-hours or a set of
-contingencies in load. Each scenario changes load and generator powers and statuses and
-source voltages; the network, its factorisation and the threads are shared. With
+switching states. Each scenario changes load and generator powers and statuses, source
+voltages and branch statuses; the network, its factorisation and the threads are shared
+by every scenario of the same switching state. With
 [tap regulators](@/docs/regulation.md) every scenario chooses its own tap positions. A scenario
 that does not converge does not fail the batch: it carries its own error.
 
@@ -18,12 +19,13 @@ NaN in a single scenario. To estimate many time steps from measurements, see
 ## Rust
 
 ```rust
-use gridflow::{Batch, Grid, Options, Profile, SourceProfile, Terminal};
+use gridflow::{Batch, BranchProfile, Grid, Options, Profile, SourceProfile, Terminal};
 
 let grid = Grid::from_json(include_str!("../examples/feeder.json"))?;
 let batch = Batch::new(3)
     .load(Profile::new(40).p_w(vec![60e3, 90e3, 120e3]).q_var(vec![10e3, 20e3, 30e3]))
-    .source(SourceProfile::new(10).u_ref_pu(vec![1.0, 1.02, f64::NAN]));
+    .source(SourceProfile::new(10).u_ref_pu(vec![1.0, 1.02, f64::NAN]))
+    .branch(BranchProfile::new(30).status(vec![true, true, false]));
 let result = grid.solve_batch(batch, &Options::default())?;
 for k in 0..result.len() {
     println!("{k}: {:?}", result.solution(k)?.u_pu(3, Terminal::A));
@@ -36,6 +38,17 @@ for k in 0..result.len() {
 | `p_w`, `q_var` | one per scenario, or one per phase connection per scenario (scenario-major) | W, var |
 | `SourceProfile::u_ref_pu` | one per scenario | pu |
 | `SourceProfile::angle_rad` | one per scenario | rad |
+| `BranchProfile::status`, `from_status`, `to_status` | one per scenario | closed or open; `status` sets both sides |
+
+## Switching
+
+A branch profile opens or closes lines, links and transformers per scenario: a busbar
+coupler, a normally open point, a feeder taken out for maintenance. Scenarios with the same
+statuses form a **switching state**, solved on its own topology: islands lose their supply,
+a closed ring becomes meshed. Each state's network is built when its scenarios are solved
+and dropped after, so thousands of states never sit in memory together. Every scenario
+equals a single solve of the switched grid. [Contingency analysis](@/docs/contingencies.md)
+builds on this. State estimation keeps the grid's topology and refuses branch profiles.
 
 `BatchSolution` gives per scenario `ok(k)`, `error(k)`, `iterations(k)` and the full
 `solution(k)`. For every scenario at once, scenario-major (entry `k * rows + r`):
@@ -51,8 +64,9 @@ A scenario that failed is NaN throughout. Results are bitwise identical for any
 
 ## Python
 
-Pass a mapping of `loads`, `generators` and `sources` to their ids and NumPy arrays shaped
-`(scenarios, ids)`, or `(scenarios, ids, phases)` for per-phase powers:
+Pass a mapping of `loads`, `generators`, `sources` and `branches` to their ids and NumPy
+arrays shaped `(scenarios, ids)`, or `(scenarios, ids, phases)` for per-phase powers.
+Branch statuses are 1 (closed), 0 (open) or NaN (the grid's):
 
 ```python
 import numpy as np
@@ -85,8 +99,9 @@ df.groupby("id")["loading"].max()         # the highest loading of each branch o
 A Power Grid Model update dataset (`"type": "update"`, `"is_batch": true`) reads directly:
 `Grid::batch_from_pgm_json` in Rust; in Python pass the JSON text to `solve_batch`. Updates
 of `sym_load`, `asym_load`, `sym_gen`, `asym_gen` (`status`, `p_specified`,
-`q_specified`) and `source` (`u_ref`, `u_ref_angle`) are read, dense or sparse; rows without
-an id refer to the component at the same position in the input.
+`q_specified`), `source` (`u_ref`, `u_ref_angle`) and `line`, `asym_line`, `link`,
+`transformer` (`from_status`, `to_status`) are read, dense or sparse; rows without an id
+refer to the component at the same position in the input.
 
 ## Performance
 

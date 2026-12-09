@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0 (2026-12-09)
+
+Switching and N-1 contingency analysis.
+
+- `BranchProfile` (`Batch::branch`): per-scenario statuses of lines, links and
+  transformers. Scenarios with the same statuses form a switching state, solved on its own
+  topology; each state's network is built when solved and dropped after. Python:
+  `branches` in batch mappings. Power Grid Model batch updates of `line`, `asym_line`,
+  `link` and `transformer` statuses are read.
+- `Grid::contingencies` (`ContingencyOptions`, `ContingencyTable`): every line and
+  transformer, or chosen branches, out of service in turn, each an exact power flow; per
+  outage the voltage extremes, the highest loading, the nodes and load lost and whether a
+  limit is broken. Python: `Grid.contingencies`; command line: `gridflow contingencies`.
+- `Grid::estimate_batch` refuses branch profiles.
+- `CITATION.cff`.
+- Verification against Power Grid Model for switched batches; a benchmark row for N-1.
+
 ## 0.5.0 (2026-12-09)
 
 Short circuit, hosting capacity, sensitivities and a command line.

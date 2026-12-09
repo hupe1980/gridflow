@@ -20,6 +20,9 @@
     {%- if s.short_circuit %}
     <tr><td>Short circuit at every node: gridflow every fault type, PGM three-phase</td><td>{{ (s.short_circuit.gridflow * 1000) | round(precision=1) }} ms</td><td colspan="2">{{ (s.short_circuit.pgm * 1000) | round(precision=1) }} ms</td></tr>
     {%- endif %}
+    {%- if s.contingencies %}
+    <tr><td>N-1: every line out of service in turn ({{ b.nodes - 1 }} outages), {{ b.machine.cpus }} threads</td><td>{{ (s.contingencies.gridflow * 1000) | round(precision=1) }} ms</td><td>{{ (s.contingencies.pgm_newton * 1000) | round(precision=1) }} ms</td><td>{{ (s.contingencies.pgm_iterative_current * 1000) | round(precision=1) }} ms</td></tr>
+    {%- endif %}
     {%- if s.sensitivities %}
     <tr><td>Voltage and loading sensitivities to power at every node</td><td>{{ (s.sensitivities.gridflow * 1000) | round(precision=1) }} ms</td><td colspan="2">–</td></tr>
     {%- endif %}

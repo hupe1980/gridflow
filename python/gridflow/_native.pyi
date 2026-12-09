@@ -65,6 +65,16 @@ class Grid:
         taps: str,
         threads: int | None,
     ) -> _Columns: ...
+    def contingencies(
+        self,
+        branches: list[int] | None,
+        u_min_pu: float,
+        u_max_pu: float,
+        max_loading: float,
+        symmetry: str,
+        taps: str,
+        threads: int | None,
+    ) -> _Columns: ...
     def fault(
         self,
         node: int,

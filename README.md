@@ -1,9 +1,9 @@
 # gridflow
 
-**Power flow, state estimation, short-circuit currents, hosting capacity and sensitivities
-for distribution grids in pure Rust: symmetric and three-phase unbalanced, radial and meshed,
-three- and four-wire, from medium to low voltage, with Q(U) and P(U) inverter control and
-on-load tap changers.**
+**Power flow, state estimation, short-circuit currents, hosting capacity, N-1
+contingencies and sensitivities for distribution grids in pure Rust: symmetric and
+three-phase unbalanced, radial and meshed, three- and four-wire, from medium to low
+voltage, with Q(U) and P(U) inverter control and on-load tap changers.**
 
 [![crates.io](https://img.shields.io/crates/v/gridflow)](https://crates.io/crates/gridflow)
 [![PyPI](https://img.shields.io/pypi/v/gridflow)](https://pypi.org/project/gridflow/)
@@ -40,8 +40,9 @@ gridflow solve examples/feeder.json --table branches   # the command line, from 
 Use it for low-voltage planning, hosting capacity for solar, heat pumps and electric
 vehicles, regulated distribution transformers, time series over a year of load profiles,
 neutral-current and unbalance studies, estimating the state of low-voltage grids from
-smart meters, short-circuit currents for protection settings and switchgear ratings, and
-voltage and loading sensitivities for connection checks and § 14a limits.
+smart meters, short-circuit currents for protection settings and switchgear ratings, N-1
+security and switching studies, and voltage and loading sensitivities for connection
+checks and § 14a limits.
 
 ## What it does
 
@@ -55,13 +56,14 @@ voltage and loading sensitivities for connection checks and § 14a limits.
 | State estimation | weighted least squares from voltage, power and current measurements, pseudo-measurements for unmetered loads, normalized residuals for bad data; symmetric or asymmetric, one snapshot or a time series |
 | Short circuit | IEC 60909 maximum and minimum `I_k''`, `i_p` and `I_th` at every node for every fault type, phase-to-neutral on four-wire feeders included; one fault in detail with the whole grid's currents |
 | Hosting capacity | per node the largest generation or load within the voltage band, the voltage rise of VDE-AR-N 4105 and 4110 and the loading, three- or single-phase, each node alone or a whole feeder at once, exact to a tolerance; every node of a 1000-node feeder in 0.11 s |
+| Contingencies | N-1: every line and transformer out of service in turn, each an exact power flow on its own topology; lowest and highest voltage, highest loading, nodes and load lost, violated limits per outage; every line of a 1000-node feeder in 59 ms on 14 cores, level with Power Grid Model |
 | Sensitivities | how every phase voltage and branch loading responds to a watt or var at each node, from one factorization of the power-flow Jacobian; every node of a 1000-node feeder in 16 ms |
-| Batches | load, generation and source-voltage profiles; 8760 scenarios of a 1000-node feeder in 0.76 s on one core and 0.12 s on 14, 2–3× faster than Power Grid Model |
+| Batches | load, generation, source-voltage and switching profiles, each switching state on its own topology; 8760 scenarios of a 1000-node feeder in 0.76 s on one core and 0.13 s on 14, 2–3× faster than Power Grid Model |
 | Input | its own JSON with units in every field name; the Power Grid Model format, sensors included, so existing grids load unchanged |
 | Results | tables of voltages, branch flows and loading, conductor currents, appliance powers in total and per phase, curtailed power, tap positions, and losses |
-| Command line | `gridflow solve`, `estimate`, `short-circuit`, `hosting-capacity`, `sensitivities` and `check` on a grid file, batches included; an aligned table, CSV or JSON |
+| Command line | `gridflow solve`, `estimate`, `short-circuit`, `hosting-capacity`, `contingencies`, `sensitivities` and `check` on a grid file, batches included; an aligned table, CSV or JSON |
 | Errors | every validation problem of a grid at once, each naming the element, the field and the fix; a solve converges or says why not |
-| Checked against | Power Grid Model (twelve grids, state estimation, tap regulation, short circuit, hosting capacity, sensitivities) and OpenDSS (four-wire feeders, inverter control), in the test suite |
+| Checked against | Power Grid Model (twelve grids, switching, state estimation, tap regulation, short circuit, hosting capacity, sensitivities) and OpenDSS (four-wire feeders, inverter control), in the test suite |
 
 Pure Rust, `unsafe` forbidden, no C or C++ toolchain, builds for WebAssembly, MIT OR
 Apache-2.0 throughout, including the linear algebra.

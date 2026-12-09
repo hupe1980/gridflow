@@ -5,7 +5,7 @@ weight = 120
 +++
 
 gridflow computes steady-state power flow, state estimation, short-circuit currents,
-hosting capacity and sensitivities of medium- and low-voltage grids.
+hosting capacity, contingencies and sensitivities of medium- and low-voltage grids.
 
 ## Covered
 
@@ -19,8 +19,9 @@ hosting capacity and sensitivities of medium- and low-voltage grids.
 | State estimation | weighted least squares from voltage, power and current-magnitude measurements with pseudo-measurements for unmetered loads; symmetric and asymmetric; normalized residuals for bad data; single snapshots and time series |
 | Short circuit | IEC 60909 equivalent voltage source: maximum and minimum `I_k''`, `i_p` (method C) and `I_th` at every node for three-phase, two-phase, two-phase-to-earth, phase-to-earth and phase-to-neutral faults, worst phase; one fault in detail with the whole grid's currents |
 | Hosting capacity | per node the largest added generation or load, three- or single-phase at any power factor, within a phase-to-neutral voltage band, a voltage change against the base case and branch loading; binding limit, element and phase; exact to a stated tolerance; each node alone or every node at once (uniform penetration of a feeder) |
+| Contingencies | N-1: every line and transformer (or chosen branches, links included) out of service in turn, each an exact power flow on its own topology; lowest and highest phase voltage, highest loading, nodes and load lost, violated limits; non-converged outages reported, not failed |
 | Sensitivities | derivatives of every phase-to-neutral voltage and branch loading with respect to active and reactive power at every node, three- or single-phase, at the solved operating point, controls included |
-| Batches | load, generation and source-voltage profiles; lockstep blocks over all cores; voltages, branch flows and loading, appliance powers and losses of every scenario; bitwise identical for any thread count |
+| Batches | load, generation, source-voltage and branch-status profiles, each switching state on its own topology; lockstep blocks over all cores; voltages, branch flows and loading, appliance powers and losses of every scenario; bitwise identical for any thread count |
 | Input | gridflow JSON (read and write), Power Grid Model input (sensors included) and batch updates |
 | Results | voltages per conductor, branch flows, currents and loading, conductor currents, appliance powers in total and per phase connection, curtailed power and limited controls, tap positions, losses, convergence history |
 | Python | NumPy tables, pandas and polars export, batches from arrays |
@@ -38,6 +39,8 @@ hosting capacity and sensitivities of medium- and low-voltage grids.
   earthed networks.
 - In hosting capacity: unequal shares of a feeder (operating envelopes), time series and
   limits of the unit itself.
+- In contingency analysis: N-2 and higher orders, outages of sources, loads and
+  generators, remedial switching.
 - In state estimation: current angle measurements, topology estimation and dynamic
   (Kalman) estimation.
 - Transmission-grid studies, optimal power flow, dynamics and protection coordination.

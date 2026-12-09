@@ -58,9 +58,27 @@ use gridflow::{Method, Options, Symmetry};
 let options = Options::default().symmetry(Symmetry::Asymmetric).method(Method::Newton);
 ```
 
-A grid can also be built in code: [`Model`](https://docs.rs/gridflow/latest/gridflow/model/struct.Model.html)
-and its elements are plain structs with constructors and typed units
-(`gridflow::units::{Volts, Watts, Ohms, …}`).
+A grid can also be built in code, without JSON: [`Model`](https://docs.rs/gridflow/latest/gridflow/model/struct.Model.html)
+and its elements are plain structs with constructors and typed units, so a wrong field or
+unit fails to compile.
+
+```rust
+use gridflow::model::{Line, Load, Node, SequenceParameters, Source};
+use gridflow::units::{kv, kvar, kw, ohm};
+use gridflow::{Grid, Model};
+
+let model = Model {
+    nodes: vec![Node::new(1, kv(0.4)), Node::new(2, kv(0.4))],
+    sources: vec![Source::new(10, 1)],
+    lines: vec![Line::with_sequence(20, 1, 2, SequenceParameters { r1: ohm(0.05), x1: ohm(0.02), ..Default::default() })],
+    loads: vec![Load::new(30, 2, kw(20.0), kvar(5.0))],
+    ..Model::default()
+};
+let grid = Grid::new(model)?;
+```
+
+`Grid` keeps the prepared network (admittance matrix and ordering); new loads on it are a
+[batch](@/docs/batches.md), even of one scenario.
 
 ## Python
 

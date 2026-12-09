@@ -46,6 +46,7 @@ oracle:
     uv run --project oracle python oracle/short_circuit.py
     uv run --project oracle python oracle/hosting.py
     uv run --project oracle python oracle/sensitivity.py
+    uv run --project oracle python oracle/contingency.py
 
 # Benchmark against Power Grid Model; writes site/data/bench.json (needs uv).
 bench *args:

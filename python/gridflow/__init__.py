@@ -542,10 +542,12 @@ class Grid:
         :meth:`solve`).
 
         ``updates`` is a Power Grid Model batch update (JSON text) or a mapping of
-        ``loads``, ``generators`` and ``sources`` to ``{"id": ids, field: array}``, where each
-        array has one row per scenario and one column per id (and a third axis of three
-        values for per-phase powers); NaN keeps the grid's value. Fields: ``p_w``, ``q_var``,
-        ``status`` (loads, generators) and ``u_ref_pu``, ``angle_rad`` (sources).
+        ``loads``, ``generators``, ``sources`` and ``branches`` to ``{"id": ids, field: array}``,
+        where each array has one row per scenario and one column per id (and a third axis of
+        three values for per-phase powers); NaN keeps the grid's value. Fields: ``p_w``,
+        ``q_var``, ``status`` (loads, generators), ``u_ref_pu``, ``angle_rad`` (sources) and
+        ``status``, ``from_status``, ``to_status`` (lines, links, transformers: 0 open, 1
+        closed). A scenario that switches branches is solved on its own topology.
         """
         args = (symmetry, method, tolerance, max_iterations, acceleration, threads, taps)
         if isinstance(updates, str):
@@ -673,6 +675,36 @@ class Grid:
                 tolerance,
                 max_power_w,
                 together,
+                taps,
+                threads,
+            )
+        )
+
+    def contingencies(
+        self,
+        branches: Iterable[int] | None = None,
+        u_min_pu: float = 0.9,
+        u_max_pu: float = 1.1,
+        max_loading: float = 1.0,
+        symmetry: Symmetry = "auto",
+        taps: Taps = "band",
+        threads: int | None = None,
+    ) -> Table:
+        """Contingency analysis (N-1): the grid as given, then each branch (every closed line
+        and transformer, or ``branches``) out of service in turn, each a full power flow on its
+        own topology. One row per study with ``outage`` (-1 for the grid as given), ``kind``,
+        ``converged``, ``u_min_pu`` and ``u_min_node``, ``u_max_pu`` and ``u_max_node`` (phase
+        voltages of energized nodes), ``loading_max`` and ``loading_branch``, ``nodes_lost``
+        and ``load_lost_w`` (nodes no longer energized and their scheduled load) and
+        ``violated`` (a limit broken, or not converged).
+        """
+        return Table._from_native(
+            self._native.contingencies(
+                None if branches is None else [int(b) for b in branches],
+                u_min_pu,
+                u_max_pu,
+                max_loading,
+                symmetry,
                 taps,
                 threads,
             )

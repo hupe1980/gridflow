@@ -4,6 +4,7 @@
     gridflow solve grid.json --table branches -f csv > branches.csv
     gridflow solve grid.json --batch update.json   # Power Grid Model batch update
     gridflow hosting-capacity grid.json --max-change 0.03
+    gridflow contingencies grid.json --violated    # N-1: outages that break a limit
 
 Output is an aligned table on a terminal and CSV otherwise (``--format`` chooses); complex
 columns become ``_re`` and ``_im`` columns. A grid that cannot be loaded or solved prints
@@ -115,9 +116,9 @@ def _matrix(rows: Table, sites: Any, matrix: Any) -> Table:
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="gridflow",
-        description="Power flow, state estimation, short circuit, hosting capacity and "
-        "sensitivities for distribution grids. GRID is gridflow JSON or Power Grid Model "
-        "input JSON (detected).",
+        description="Power flow, state estimation, short circuit, hosting capacity, "
+        "contingencies and sensitivities for distribution grids. GRID is gridflow JSON or "
+        "Power Grid Model input JSON (detected).",
     )
     p.add_argument("--version", action="version", version=f"gridflow {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -175,6 +176,17 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--max-loading", type=float, default=1.0)
     c.add_argument("--nodes", type=_ids, help="comma-separated node ids (default: all)")
     c.add_argument("--together", action="store_true", help="the same power at every node at once")
+    c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
+
+    c = command("contingencies", "N-1: the grid with each branch out of service in turn")
+    c.add_argument(
+        "--branches", type=_ids, help="comma-separated branch ids (default: lines, transformers)"
+    )
+    c.add_argument("--u-min", type=float, default=0.9, help="per unit (default 0.9)")
+    c.add_argument("--u-max", type=float, default=1.1, help="per unit (default 1.1)")
+    c.add_argument("--max-loading", type=float, default=1.0)
+    c.add_argument("--violated", action="store_true", help="only rows that break a limit")
+    c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
     c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
 
     c = command("sensitivities", "voltage or loading derivatives per watt or var at each node")
@@ -239,6 +251,19 @@ def _run(args: argparse.Namespace) -> Table | None:
             together=args.together,
             taps=args.taps,
         )
+    if args.command == "contingencies":
+        n1 = grid.contingencies(
+            branches=args.branches,
+            u_min_pu=args.u_min,
+            u_max_pu=args.u_max,
+            max_loading=args.max_loading,
+            symmetry=args.symmetry,
+            taps=args.taps,
+        )
+        if not args.violated:
+            return n1
+        keep = n1["violated"]
+        return Table({name: n1[name][keep] for name in n1})
     s = grid.sensitivities(
         nodes=args.nodes, phase=args.phase, symmetry=args.symmetry, taps=args.taps
     )

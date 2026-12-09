@@ -12,47 +12,52 @@
   },
   "seconds": {
     "single": {
-      "gridflow": 0.0004884584923274815,
-      "pgm_newton": 0.0005861874669790268,
-      "pgm_iterative_current": 0.0005502295680344105
+      "gridflow": 0.0005215834826231003,
+      "pgm_newton": 0.0005960204871371388,
+      "pgm_iterative_current": 0.0005584789905697107
     },
     "batch_1_thread": {
-      "gridflow": 0.7618034580955282,
-      "pgm_newton": 2.9355651669902727,
-      "pgm_iterative_current": 2.3522252500988543
+      "gridflow": 0.7585178749868646,
+      "pgm_newton": 2.9851560419192538,
+      "pgm_iterative_current": 2.3876163749955595
     },
     "batch_all_threads": {
-      "gridflow": 0.12109287502244115,
-      "pgm_newton": 0.306173958000727,
-      "pgm_iterative_current": 0.2640304999658838
+      "gridflow": 0.131293167010881,
+      "pgm_newton": 0.3104047500528395,
+      "pgm_iterative_current": 0.25147237500641495
     },
     "batch_q_u": {
-      "gridflow": 0.18466216698288918
+      "gridflow": 0.19002362503670156
     },
     "batch_taps": {
-      "gridflow": 0.24716837494634092,
-      "pgm_newton": 0.5883690420305356,
-      "pgm_iterative_current": 0.5608750419924036
+      "gridflow": 0.22859708301257342,
+      "pgm_newton": 0.5847191249486059,
+      "pgm_iterative_current": 0.5424995000939816
     },
     "estimate": {
-      "gridflow": 0.0012251870357431471,
-      "pgm_newton": 0.0011696250294335186,
-      "pgm_iterative_linear": 0.0009227710543200374
+      "gridflow": 0.0013386039645411074,
+      "pgm_newton": 0.0011731874546967447,
+      "pgm_iterative_linear": 0.0009476460400037467
     },
     "estimate_batch": {
-      "gridflow": 0.5112010830780491,
-      "pgm_newton": 0.8028952078893781,
-      "pgm_iterative_linear": 0.5778152500279248
+      "gridflow": 0.5120790409855545,
+      "pgm_newton": 0.7615222500171512,
+      "pgm_iterative_linear": 0.539898082963191
     },
     "short_circuit": {
-      "gridflow": 0.006946209003217518,
-      "pgm": 0.01611099997535348
+      "gridflow": 0.006700207944959402,
+      "pgm": 0.015385834034532309
     },
     "hosting_capacity": {
-      "gridflow": 0.10896995896473527
+      "gridflow": 0.10588925005868077
+    },
+    "contingencies": {
+      "gridflow": 0.05919166700914502,
+      "pgm_newton": 0.05838874995242804,
+      "pgm_iterative_current": 0.06056562496814877
     },
     "sensitivities": {
-      "gridflow": 0.01593083399347961
+      "gridflow": 0.015533457975834608
     }
   }
 }

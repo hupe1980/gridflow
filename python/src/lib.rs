@@ -5,11 +5,11 @@
 #![forbid(unsafe_code)]
 
 use gridflow::{
-    Batch, BatchSolution as RsBatch, Direction, ElementKind, Error as RsError, Estimate as RsEstimate, Fault,
-    FaultCase, FaultKind, FaultSolution as RsFaultSolution, Grid as RsGrid, HostingOptions,
-    MeasurementProfile, Method, Model, Options, Profile, Sensitivities as RsSensitivities,
-    SensitivityOptions, ShortCircuitOptions, Side, Solution as RsSolution, SourceProfile, Symmetry, Taps,
-    Terminal,
+    Batch, BatchSolution as RsBatch, BranchProfile, ContingencyOptions, Direction, ElementKind,
+    Error as RsError, Estimate as RsEstimate, Fault, FaultCase, FaultKind, FaultSolution as RsFaultSolution,
+    Grid as RsGrid, HostingOptions, MeasurementProfile, Method, Model, Options, Profile,
+    Sensitivities as RsSensitivities, SensitivityOptions, ShortCircuitOptions, Side, Solution as RsSolution,
+    SourceProfile, Symmetry, Taps, Terminal,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -278,9 +278,10 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
             "loads" | "generators" => &["status", "p_w", "q_var"],
             "sources" => &["u_ref_pu", "angle_rad"],
             "measurements" => &["value", "q_var"],
+            "branches" => &["status", "from_status", "to_status"],
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "unknown component {other:?}: use loads, generators, sources or measurements"
+                    "unknown component {other:?}: use loads, generators, sources, branches or measurements"
                 )));
             }
         };
@@ -308,6 +309,25 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
             "generators" => model.generators.iter().map(|l| (l.id, l.status)).collect(),
             _ => std::collections::HashMap::new(),
         };
+        // 0 open or off, 1 closed or on, NaN the grid's.
+        let statuses = |v: &[f64], grid: bool, field: &str, id: i64| -> PyResult<Vec<bool>> {
+            v.iter()
+                .map(|&s| match s {
+                    _ if s.is_nan() => Ok(grid),
+                    0.0 => Ok(false),
+                    1.0 => Ok(true),
+                    _ => Err(PyValueError::new_err(format!(
+                        "{component}.{field} of id {id} is {s}: use 0, 1 or NaN (the grid's)"
+                    ))),
+                })
+                .collect()
+        };
+        let branch_status = |id: i64| -> (bool, bool) {
+            let lines = model.lines.iter().map(|l| (l.id, l.from_status, l.to_status));
+            let links = model.links.iter().map(|l| (l.id, l.from_status, l.to_status));
+            let transformers = model.transformers.iter().map(|t| (t.id, t.from_status, t.to_status));
+            lines.chain(links).chain(transformers).find(|b| b.0 == id).map_or((true, true), |b| (b.1, b.2))
+        };
         for (j, &id) in ids.iter().enumerate() {
             // The profile of id `j`: `count × width` values, scenario-major.
             let column = |field: &str| -> Option<Vec<f64>> {
@@ -318,23 +338,25 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
             match component.as_str() {
                 "loads" | "generators" => {
                     let grid_status = status.get(&id).copied().unwrap_or(true);
-                    let status = match column("status") {
-                        None => None,
-                        Some(v) => Some(
-                            v.iter()
-                                .map(|&s| match s {
-                                    _ if s.is_nan() => Ok(grid_status),
-                                    0.0 => Ok(false),
-                                    1.0 => Ok(true),
-                                    _ => Err(PyValueError::new_err(format!(
-                                        "{component}.status of id {id} is {s}: use 0 (off), 1 (on) or NaN (the grid's)"
-                                    ))),
-                                })
-                                .collect::<PyResult<Vec<bool>>>()?,
-                        ),
-                    };
+                    let status =
+                        column("status").map(|v| statuses(&v, grid_status, "status", id)).transpose()?;
                     let profile = Profile { id, status, p_w: column("p_w"), q_var: column("q_var") };
                     batch = if component == "loads" { batch.load(profile) } else { batch.generator(profile) };
+                }
+                "branches" => {
+                    let (gf, gt) = branch_status(id);
+                    let both = column("status");
+                    let side = |field: &str, grid: bool| -> PyResult<Option<Vec<bool>>> {
+                        match (column(field), &both) {
+                            (Some(v), _) => statuses(&v, grid, field, id).map(Some),
+                            (None, Some(v)) => statuses(v, grid, "status", id).map(Some),
+                            (None, None) => Ok(None),
+                        }
+                    };
+                    let mut profile = BranchProfile::new(id);
+                    profile.from_status = side("from_status", gf)?;
+                    profile.to_status = side("to_status", gt)?;
+                    batch = batch.branch(profile);
                 }
                 "measurements" => {
                     // One value per scenario, or one per phase of a phase-resolved sensor
@@ -612,6 +634,56 @@ mod _native {
                     "str",
                     strs(py, t.terminal.iter().map(|x| x.map_or("", Terminal::as_str)))?.into_any(),
                 ),
+            ])
+        }
+
+        #[pyo3(signature = (branches, u_min_pu, u_max_pu, max_loading, symmetry, taps, threads))]
+        #[allow(clippy::too_many_arguments)]
+        fn contingencies<'py>(
+            &self,
+            py: Python<'py>,
+            branches: Option<Vec<i64>>,
+            u_min_pu: f64,
+            u_max_pu: f64,
+            max_loading: f64,
+            symmetry: &str,
+            taps: &str,
+            threads: Option<usize>,
+        ) -> PyResult<Columns<'py>> {
+            let o = ContingencyOptions {
+                branches,
+                u_min_pu,
+                u_max_pu,
+                max_loading,
+                solve: options(symmetry, "auto", 1e-8, None, true, threads, taps)?,
+            };
+            let grid = self.0.clone();
+            let t = py.detach(move || grid.contingencies(&o)).map_err(|e| to_py(py, &e))?;
+            let id = |v: &Vec<Option<i64>>| i64_bytes(py, v.iter().map(|x| x.unwrap_or(-1))).into_any();
+            let col = |v: &Vec<f64>| f64_bytes(py, v.iter().copied()).into_any();
+            let flags = |v: &Vec<bool>| bool_bytes(py, v.iter().copied()).into_any();
+            Ok(vec![
+                ("outage", "i8", id(&t.outage)),
+                (
+                    "kind",
+                    "str",
+                    strs(py, t.kind.iter().map(|k| k.map_or("", ElementKind::as_str)))?.into_any(),
+                ),
+                ("converged", "bool", flags(&t.converged)),
+                ("u_min_pu", "f8", col(&t.u_min_pu)),
+                ("u_min_node", "i8", id(&t.u_min_node)),
+                ("u_max_pu", "f8", col(&t.u_max_pu)),
+                ("u_max_node", "i8", id(&t.u_max_node)),
+                ("loading_max", "f8", col(&t.loading_max)),
+                ("loading_branch", "i8", id(&t.loading_branch)),
+                (
+                    "nodes_lost",
+                    "i8",
+                    i64_bytes(py, t.nodes_lost.iter().map(|&n| i64::try_from(n).unwrap_or(i64::MAX)))
+                        .into_any(),
+                ),
+                ("load_lost_w", "f8", col(&t.load_lost_w)),
+                ("violated", "bool", flags(&t.violated)),
             ])
         }
 

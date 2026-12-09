@@ -43,8 +43,13 @@ default, and `"inf"` strings are accepted.
 | `fault` | read and ignored: [short circuit](@/docs/short-circuit.md) calculates every node and fault type; the page maps the fields |
 
 Batch updates (`"type": "update"`, `"is_batch": true`) change `status`, `p_specified` and
-`q_specified` of loads and generators and `u_ref` and `u_ref_angle` of sources, dense or
-sparse, with or without ids.
+`q_specified` of loads and generators, `u_ref` and `u_ref_angle` of sources and
+`from_status` and `to_status` of lines, links and transformers, dense or sparse, with or
+without ids.
+
+Transformer loading is the largest phase current over the rated current of its side;
+Power Grid Model divides the larger apparent power by `sn`. The two differ by the voltage
+ratio. Line loading is the same in both.
 
 ## What is refused, by name
 

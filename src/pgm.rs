@@ -14,7 +14,7 @@ use crate::model::{
     PowerSpec, Regulator, SequenceParameters, Shunt, Side, Source, Tap, Terminal, Transformer, Winding,
 };
 use crate::network::IdMap;
-use crate::solve::batch::{Batch, Profile, SourceProfile};
+use crate::solve::batch::{Batch, BranchProfile, Profile, SourceProfile};
 use crate::units::{Amperes, Farads, Ohms, Siemens, Vars, VoltAmperes, Volts, Watts};
 use num_complex::Complex64 as C;
 use serde_json::{Map, Value};
@@ -703,6 +703,9 @@ fn asym_line(row: &Row<'_>) -> Result<Line, Error> {
     Ok(line)
 }
 
+/// Per scenario a status, `None` to keep the grid's.
+type Statuses = Vec<Option<bool>>;
+
 /// Read a Power Grid Model batch update dataset for `model`. Rows without an id refer to the
 /// component at the same position in the input.
 pub(crate) fn update(text: &str, model: &Model, limits: &Limits) -> Result<Batch, Error> {
@@ -727,7 +730,14 @@ pub(crate) fn update(text: &str, model: &Model, limits: &Limits) -> Result<Batch
     let asym_gens: Vec<i64> =
         model.generators.iter().filter(|l| matches!(l.p, PowerSpec::PerPhase(_))).map(|l| l.id).collect();
     let sources: Vec<i64> = model.sources.iter().map(|s| s.id).collect();
+    let lines: Vec<i64> = model.lines.iter().filter(|l| l.sequence.is_some()).map(|l| l.id).collect();
+    let asym_lines: Vec<i64> = model.lines.iter().filter(|l| l.matrix.is_some()).map(|l| l.id).collect();
+    let links: Vec<i64> = model.links.iter().map(|l| l.id).collect();
+    let transformers: Vec<i64> = model.transformers.iter().map(|t| t.id).collect();
     let count = scenarios.len();
+    // Per switched branch: from and to status per scenario, `None` keeps the grid's.
+    let mut branch_statuses: Vec<(i64, Statuses, Statuses)> = Vec::new();
+    let mut branch_at: IdMap<i64, usize> = IdMap::default();
     // Dense columns per element, in order of first appearance; NaN keeps the grid's value.
     let mut appliances: Vec<(bool, Accumulator)> = Vec::new();
     let mut load_at: IdMap<i64, usize> = IdMap::default();
@@ -808,6 +818,27 @@ pub(crate) fn update(text: &str, model: &Model, limits: &Limits) -> Result<Batch
                             }
                         }
                     }
+                    "line" | "asym_line" | "link" | "transformer" => {
+                        row.check_known(&["id", "from_status", "to_status"])?;
+                        let id = id(match component {
+                            "line" => &lines,
+                            "asym_line" => &asym_lines,
+                            "link" => &links,
+                            _ => &transformers,
+                        })?;
+                        let at = *branch_at.entry(id).or_insert_with(|| {
+                            branch_statuses.push((id, vec![None; count], vec![None; count]));
+                            branch_statuses.len() - 1
+                        });
+                        let Some((_, from, to)) = branch_statuses.get_mut(at) else { continue };
+                        for (name, column) in [("from_status", from), ("to_status", to)] {
+                            if let (Some(status), Some(x)) =
+                                (row.opt_int(name)?.filter(|&s| s != -128), column.get_mut(k))
+                            {
+                                *x = Some(status != 0);
+                            }
+                        }
+                    }
                     other => return Err(Error::Unsupported { what: format!("batch updates of {other}") }),
                 }
             }
@@ -831,6 +862,19 @@ pub(crate) fn update(text: &str, model: &Model, limits: &Limits) -> Result<Batch
     }
     for profile in source_profiles {
         batch = batch.source(profile);
+    }
+    let index = crate::solve::batch::branch_index(model);
+    for (id, from, to) in branch_statuses {
+        // An unknown id is reported by the batch's validation.
+        let (gf, gt) = index.get(&id).and_then(|b| b.status(model)).unwrap_or((true, true));
+        let mut profile = BranchProfile::new(id);
+        if from.iter().any(Option::is_some) {
+            profile = profile.from_status(from.iter().map(|s| s.unwrap_or(gf)).collect());
+        }
+        if to.iter().any(Option::is_some) {
+            profile = profile.to_status(to.iter().map(|s| s.unwrap_or(gt)).collect());
+        }
+        batch = batch.branch(profile);
     }
     Ok(batch)
 }

@@ -135,3 +135,12 @@ def test_files_above_the_input_limit_are_refused_unread(
     assert err.value.kind == "limit"
     assert main(["solve", FEEDER, "--batch", str(big)]) == 1
     assert "limit" in capsys.readouterr().err
+
+
+def test_contingencies(capsys: pytest.CaptureFixture[str]) -> None:
+    grid = str(ORACLE / "mv_lv_unbalanced.input.json")
+    out = rows(run(capsys, "contingencies", grid))
+    assert out[0]["outage"] == "-1" and {"violated", "nodes_lost", "load_lost_w"} <= set(out[0])
+    tight = rows(run(capsys, "contingencies", grid, "--max-loading", "1e-6", "--violated"))
+    assert tight and all(r["violated"] == "True" for r in tight)
+    assert len(rows(run(capsys, "contingencies", grid, "--violated"))) <= len(out)

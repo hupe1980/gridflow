@@ -90,6 +90,24 @@ loading 1 (as current over rated current in both tools).
 The deviation is that of the branch currents: a loading-limited capacity moves one to one
 with the current.
 
+### Switching and contingencies
+
+Power Grid Model batches open every line, link and transformer of the meshed 20 kV grid
+and the unbalanced MV/LV grid in turn, on both sides, on the from side and on the to side,
+with the loads scaled per scenario: 91 and 97 scenarios, symmetric and, for the MV/LV
+grid, asymmetric. gridflow reads the same update dataset.
+
+| | Largest deviation |
+|---|---|
+| Node voltages | below 1e-6 pu |
+| Energized nodes | equal in every scenario |
+| Line loading | below 1e-5 |
+
+Transformer loading is defined differently (see [Power Grid Model
+input](@/docs/power-grid-model.md)). In the test suite every switched scenario and every
+contingency row also equals a single solve of the switched grid, including four-wire
+grids, regulated taps and 1 against 4 threads (bitwise).
+
 ### Sensitivities
 
 The reference is central differences of Power Grid Model power flows: a probe load per
@@ -157,6 +175,10 @@ every node as a batch.
 The hosting-capacity row is generation at every node to a tolerance of 1e-3, with the
 loading limit at 1.5 because the feeder head carries 109 % in the base case. Power Grid
 Model has no hosting-capacity calculation.
+
+The N-1 row takes each of the feeder's 999 lines out in turn. The feeder is radial, so
+every outage islands the nodes below it; gridflow's time includes the summary of every
+outage. Power Grid Model solves the same outages as a batch of line status updates.
 
 The sensitivities row covers every node of the feeder: 1000 sites, a watt and a var each,
 every phase voltage and branch loading.

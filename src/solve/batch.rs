@@ -1,7 +1,8 @@
 //! Batches: many scenarios of one grid, solved in lockstep.
 //!
 //! Scenarios change load and generator powers and statuses and source voltages, so the
-//! admittance matrix and its factorisation are shared. A batch holds one dense profile per
+//! admittance matrix and its factorisation are shared; scenarios that switch branches are
+//! grouped by switching state, one network per state. A batch holds one dense profile per
 //! changed element: a value per scenario for each field it changes. Scenarios run in fixed
 //! blocks of [`BLOCK`] columns: each fixed-point iteration solves all active columns of a
 //! block with one multi-right-hand-side triangular solve, converged columns drop out, and
@@ -101,6 +102,53 @@ impl SourceProfile {
     }
 }
 
+/// How a line, link or transformer is switched over the scenarios of a [`Batch`]; `None`
+/// keeps the grid's status of that side.
+///
+/// ```
+/// use gridflow::{Batch, BranchProfile};
+/// // Line 12 out in the second of three scenarios.
+/// let batch = Batch::new(3).branch(BranchProfile::new(12).status(vec![true, false, true]));
+/// assert_eq!(batch.branches().len(), 1);
+/// ```
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BranchProfile {
+    /// The line, link or transformer.
+    pub id: Id,
+    /// Whether the from side is closed: one value per scenario.
+    pub from_status: Option<Vec<bool>>,
+    /// Whether the to side is closed: one value per scenario.
+    pub to_status: Option<Vec<bool>>,
+}
+
+impl BranchProfile {
+    /// A profile of the branch `id` that changes nothing yet.
+    #[must_use]
+    pub fn new(id: Id) -> BranchProfile {
+        BranchProfile { id, ..BranchProfile::default() }
+    }
+
+    /// Set both sides per scenario: closed (`true`) or open.
+    #[must_use]
+    pub fn status(self, values: Vec<bool>) -> BranchProfile {
+        BranchProfile { from_status: Some(values.clone()), to_status: Some(values), ..self }
+    }
+
+    /// Set the from side per scenario.
+    #[must_use]
+    pub fn from_status(mut self, values: Vec<bool>) -> BranchProfile {
+        self.from_status = Some(values);
+        self
+    }
+
+    /// Set the to side per scenario.
+    #[must_use]
+    pub fn to_status(mut self, values: Vec<bool>) -> BranchProfile {
+        self.to_status = Some(values);
+        self
+    }
+}
+
 /// How a measurement changes over the scenarios of a [`Batch`] (for
 /// [`crate::Grid::estimate_batch`]); a NaN keeps the grid's value in that scenario.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -152,6 +200,7 @@ pub struct Batch {
     loads: Vec<Profile>,
     generators: Vec<Profile>,
     sources: Vec<SourceProfile>,
+    branches: Vec<BranchProfile>,
     measurements: Vec<MeasurementProfile>,
 }
 
@@ -180,6 +229,13 @@ impl Batch {
     #[must_use]
     pub fn source(mut self, profile: SourceProfile) -> Batch {
         self.sources.push(profile);
+        self
+    }
+
+    /// Add a branch profile: switch a line, link or transformer per scenario.
+    #[must_use]
+    pub fn branch(mut self, profile: BranchProfile) -> Batch {
+        self.branches.push(profile);
         self
     }
 
@@ -225,6 +281,74 @@ impl Batch {
     pub fn sources(&self) -> &[SourceProfile] {
         &self.sources
     }
+
+    /// The branch profiles.
+    #[must_use]
+    pub fn branches(&self) -> &[BranchProfile] {
+        &self.branches
+    }
+}
+
+/// A branch of the model: its list and position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum BranchRef {
+    Line(usize),
+    Link(usize),
+    Transformer(usize),
+}
+
+impl BranchRef {
+    /// The statuses of both sides in `model`.
+    pub fn status(self, model: &Model) -> Option<(bool, bool)> {
+        match self {
+            BranchRef::Line(i) => model.lines.get(i).map(|l| (l.from_status, l.to_status)),
+            BranchRef::Link(i) => model.links.get(i).map(|l| (l.from_status, l.to_status)),
+            BranchRef::Transformer(i) => model.transformers.get(i).map(|t| (t.from_status, t.to_status)),
+        }
+    }
+
+    fn set(self, model: &mut Model, from: bool, to: bool) {
+        let sides = match self {
+            BranchRef::Line(i) => model.lines.get_mut(i).map(|l| (&mut l.from_status, &mut l.to_status)),
+            BranchRef::Link(i) => model.links.get_mut(i).map(|l| (&mut l.from_status, &mut l.to_status)),
+            BranchRef::Transformer(i) => {
+                model.transformers.get_mut(i).map(|t| (&mut t.from_status, &mut t.to_status))
+            }
+        };
+        if let Some((f, t)) = sides {
+            (*f, *t) = (from, to);
+        }
+    }
+
+    /// The branch's id and kind.
+    pub fn id(self, model: &Model) -> Option<(Id, ElementKind)> {
+        match self {
+            BranchRef::Line(i) => model.lines.get(i).map(|l| (l.id, ElementKind::Line)),
+            BranchRef::Link(i) => model.links.get(i).map(|l| (l.id, ElementKind::Link)),
+            BranchRef::Transformer(i) => model.transformers.get(i).map(|t| (t.id, ElementKind::Transformer)),
+        }
+    }
+}
+
+/// Every branch of `model` by id.
+pub(crate) fn branch_index(model: &Model) -> IdMap<Id, BranchRef> {
+    let lines = model.lines.iter().enumerate().map(|(i, l)| (l.id, BranchRef::Line(i)));
+    let links = model.links.iter().enumerate().map(|(i, l)| (l.id, BranchRef::Link(i)));
+    let transformers = model.transformers.iter().enumerate().map(|(i, t)| (t.id, BranchRef::Transformer(i)));
+    lines.chain(links).chain(transformers).collect()
+}
+
+/// A switching state: the branches whose statuses differ from the grid's, with the statuses
+/// of their from and to sides. The empty state is the grid as given.
+pub(crate) type Switching = Vec<(BranchRef, bool, bool)>;
+
+/// `model` with the switching state applied.
+pub(crate) fn switched(model: &Model, state: &[(BranchRef, bool, bool)]) -> Model {
+    let mut out = model.clone();
+    for &(branch, from, to) in state {
+        branch.set(&mut out, from, to);
+    }
+    out
 }
 
 /// A load or generator profile resolved against the network.
@@ -232,8 +356,8 @@ struct Slot {
     generator: bool,
     /// Position in the batch's loads or generators.
     profile: usize,
+    /// Position in the network's appliances, the same in every topology.
     appliance: usize,
-    injections: core::ops::Range<usize>,
     /// The grid's power per phase connection (W, var) and status.
     p: Vec<f64>,
     q: Vec<f64>,
@@ -257,6 +381,10 @@ pub(crate) struct Plan {
     measured: IdMap<usize, usize>,
     base: Case,
     symmetric: bool,
+    /// Distinct switching states, the grid as given first.
+    states: Vec<Switching>,
+    /// Per scenario: its switching state (empty: all the grid's).
+    state_of: Vec<u32>,
 }
 
 /// The phase connections of a load in the model (its per-phase value count).
@@ -361,12 +489,13 @@ impl Plan {
                         ));
                     }
                 }
-                let Some(app) = net.appliances.get(a) else { continue };
+                if net.appliances.get(a).is_none() {
+                    continue;
+                }
                 slots.push(Slot {
                     generator,
                     profile: j,
                     appliance: a,
-                    injections: app.injections.clone(),
                     p: appliance::split(&l.p, phases),
                     q: appliance::split(&l.q, phases),
                     status: l.status,
@@ -516,6 +645,7 @@ impl Plan {
                 }
             }
         }
+        let (states, state_of) = switching_states(model, &batch, n, &mut problems);
         if problems.len() > 100 {
             problems.truncate(100);
             problems.push(Problem::new(
@@ -530,7 +660,38 @@ impl Plan {
         if !problems.is_empty() {
             return Err(Error::Invalid(problems));
         }
-        Ok(Plan { batch, slots, sources, measured, base: Case::base(net, model), symmetric: net.symmetric })
+        Ok(Plan {
+            batch,
+            slots,
+            sources,
+            measured,
+            base: Case::base(net, model),
+            symmetric: net.symmetric,
+            states,
+            state_of,
+        })
+    }
+
+    /// Replace the switching states: `state_of[k]` indexes `states`, whose first entry is the
+    /// grid as given.
+    pub fn set_states(&mut self, states: Vec<Switching>, state_of: Vec<u32>) {
+        self.states = states;
+        self.state_of = state_of;
+    }
+
+    /// The case of the grid as given.
+    pub fn base(&self) -> &Case {
+        &self.base
+    }
+
+    /// The distinct switching states, the grid as given first.
+    pub fn states(&self) -> &[Switching] {
+        &self.states
+    }
+
+    /// The switching state of scenario `k`.
+    pub fn state_of(&self, k: usize) -> u32 {
+        self.state_of.get(k).copied().unwrap_or(0)
     }
 
     /// The number of scenarios.
@@ -543,18 +704,37 @@ impl Plan {
         !self.sources.is_empty()
     }
 
-    /// The case of scenario `k`.
-    pub fn case(&self, prep: &Prepared, k: usize) -> Case {
-        self.cases(prep, k..k + 1).pop().unwrap_or_else(|| self.base.clone())
+    /// The cases of the scenarios in `range` on the grid's network (or one at other tap
+    /// positions).
+    pub fn cases(&self, prep: &Prepared, range: core::ops::Range<usize>) -> Vec<Case> {
+        self.cases_on(prep, &self.base, range)
+    }
+
+    /// The cases of `scenarios` on `prep`, whose base case is `base`: profiles resolve through
+    /// the appliances of `prep`, so a switched network takes the same plan.
+    pub fn cases_of(&self, prep: &Prepared, base: &Case, scenarios: &[usize]) -> Vec<Case> {
+        // Runs of consecutive scenarios at once, so each profile is read contiguously.
+        let mut out = Vec::with_capacity(scenarios.len());
+        let mut rest = scenarios;
+        while let Some(&first) = rest.first() {
+            let run = rest.iter().zip(first..).take_while(|(k, j)| **k == *j).count();
+            let mut cases = self.cases_on(prep, base, first..first + run);
+            cases.resize_with(run, || base.clone());
+            out.extend(cases);
+            rest = rest.get(run..).unwrap_or_default();
+        }
+        out
     }
 
     /// The cases of the scenarios in `range`, filled profile by profile so each profile is
     /// read contiguously.
-    pub fn cases(&self, prep: &Prepared, range: core::ops::Range<usize>) -> Vec<Case> {
-        let mut cases: Vec<Case> = range.clone().map(|_| self.base.clone()).collect();
+    fn cases_on(&self, prep: &Prepared, base: &Case, range: core::ops::Range<usize>) -> Vec<Case> {
+        let mut cases: Vec<Case> = range.clone().map(|_| base.clone()).collect();
         for slot in &self.slots {
+            let injections =
+                prep.network.appliances.get(slot.appliance).map_or(0..0, |a| a.injections.clone());
             for (k, case) in range.clone().zip(cases.iter_mut()) {
-                self.apply_slot(slot, k, case);
+                self.apply_slot(slot, injections.clone(), k, case);
             }
         }
         for (k, case) in range.zip(cases.iter_mut()) {
@@ -606,7 +786,7 @@ impl Plan {
     }
 
     /// Apply one load or generator profile to the case of scenario `k`.
-    fn apply_slot(&self, slot: &Slot, k: usize, case: &mut Case) {
+    fn apply_slot(&self, slot: &Slot, injections: core::ops::Range<usize>, k: usize, case: &mut Case) {
         let n = self.batch.scenarios;
         let list = if slot.generator { &self.batch.generators } else { &self.batch.loads };
         let Some(profile) = list.get(slot.profile) else { return };
@@ -614,7 +794,7 @@ impl Plan {
         if let Some(x) = case.status.get_mut(slot.appliance) {
             *x = on;
         }
-        let s = &mut case.s[slot.injections.clone()];
+        let Some(s) = case.s.get_mut(injections) else { return };
         if !on {
             s.fill(C::new(0.0, 0.0));
             return;
@@ -646,6 +826,87 @@ impl Plan {
             }
         }
     }
+}
+
+/// Check the branch profiles of `batch` (problems into `problems`) and reduce them to
+/// distinct switching states, the grid as given first, with the state of each scenario.
+fn switching_states(
+    model: &Model,
+    batch: &Batch,
+    n: usize,
+    problems: &mut Vec<Problem>,
+) -> (Vec<Switching>, Vec<u32>) {
+    let mut states = vec![Switching::new()];
+    if batch.branches.is_empty() {
+        return (states, Vec::new());
+    }
+    let index = branch_index(model);
+    let mut seen = std::collections::HashSet::new();
+    // (branch, grid statuses, profile)
+    let mut resolved = Vec::new();
+    for profile in &batch.branches {
+        let id = profile.id;
+        let kind = index.get(&id).and_then(|b| b.id(model)).map_or(ElementKind::Scenario, |(_, kind)| kind);
+        let problem = |field: &'static str, rule: &'static str, message: String, fix: &str| {
+            Problem::new(kind, Some(id), Some(field), rule, message, fix)
+        };
+        let Some((branch, grid)) = index.get(&id).and_then(|&b| Some((b, b.status(model)?))) else {
+            problems.push(problem(
+                "id",
+                "unknown_element",
+                format!("there is no line, link or transformer {id}"),
+                "profile only branches of the grid",
+            ));
+            continue;
+        };
+        if !seen.insert(id) {
+            problems.push(problem(
+                "id",
+                "duplicate_profile",
+                format!("branch {id} has two profiles"),
+                "give one profile per branch",
+            ));
+        }
+        for (field, values) in [("from_status", &profile.from_status), ("to_status", &profile.to_status)] {
+            if values.as_ref().is_some_and(|v| v.len() != n) {
+                problems.push(problem(
+                    field,
+                    "wrong_length",
+                    format!(
+                        "{} for {}",
+                        crate::validate::plural(values.as_ref().map_or(0, Vec::len), "value"),
+                        crate::validate::plural(n, "scenario")
+                    ),
+                    "give one status per scenario",
+                ));
+            }
+        }
+        resolved.push((branch, grid, profile));
+    }
+    if !problems.is_empty() {
+        return (states, Vec::new());
+    }
+    let mut known: std::collections::HashMap<Switching, u32> = std::collections::HashMap::new();
+    known.insert(Switching::new(), 0);
+    let mut state_of = Vec::with_capacity(n);
+    for k in 0..n {
+        let pick =
+            |v: &Option<Vec<bool>>, grid: bool| v.as_ref().and_then(|v| v.get(k)).copied().unwrap_or(grid);
+        let state: Switching = resolved
+            .iter()
+            .filter_map(|&(branch, (gf, gt), p)| {
+                let (f, t) = (pick(&p.from_status, gf), pick(&p.to_status, gt));
+                (f != gf || t != gt).then_some((branch, f, t))
+            })
+            .collect();
+        let next = u32::try_from(states.len()).unwrap_or(u32::MAX);
+        let at = *known.entry(state).or_insert_with_key(|state| {
+            states.push(state.clone());
+            next
+        });
+        state_of.push(at);
+    }
+    (states, state_of)
 }
 
 /// Solve one block of cases in lockstep.
@@ -728,23 +989,17 @@ fn block(prep: &Prepared, cases: &[Case], options: &Options) -> Vec<Result<Conve
         .collect()
 }
 
-/// Solve every scenario; results in scenario order, identical for any thread count.
-pub(crate) fn solve(prep: &Prepared, plan: &Plan, options: &Options) -> Vec<Result<Converged, Error>> {
-    par_blocks(plan.len(), options.threads, |range| block(prep, &plan.cases(prep, range), options))
-}
-
-/// Solve the given scenarios of `plan` on `prep` (another tap setting of the same network),
-/// results in the order given.
+/// Solve the given scenarios of `plan` on `prep`, whose base case is `base` (another tap
+/// setting or switching state), results in the order given.
 pub(crate) fn solve_subset(
     prep: &Prepared,
+    base: &Case,
     plan: &Plan,
     scenarios: &[usize],
     options: &Options,
 ) -> Vec<Result<Converged, Error>> {
     par_blocks(scenarios.len(), options.threads, |range| {
-        let cases: Vec<Case> =
-            scenarios.get(range).unwrap_or_default().iter().map(|&k| plan.case(prep, k)).collect();
-        block(prep, &cases, options)
+        block(prep, &plan.cases_of(prep, base, scenarios.get(range).unwrap_or_default()), options)
     })
 }
 

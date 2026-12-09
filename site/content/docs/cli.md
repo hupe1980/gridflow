@@ -1,6 +1,6 @@
 +++
 title = "Command line"
-description = "The gridflow command: power flow, batches, state estimation, short circuit, hosting capacity and sensitivities of a grid file from the shell, as a table, CSV or JSON."
+description = "The gridflow command: power flow, batches, state estimation, short circuit, hosting capacity, contingencies and sensitivities of a grid file from the shell, as a table, CSV or JSON."
 weight = 15
 +++
 
@@ -31,12 +31,13 @@ The grid file is gridflow JSON or Power Grid Model input JSON; the format is det
 | `estimate GRID` | the measurements with their residuals, or a table of the estimated state | `--table`, `--pseudo-sigma`, `--symmetry`, `--tolerance` |
 | `short-circuit GRID` | `I_k''`, `i_p`, `I_th` per node and fault type | `--case max\|min`, `--nodes` |
 | `hosting-capacity GRID` | the capacity per node and what limits it | `--direction`, `--phase`, `--cos-phi`, `--u-min`, `--u-max`, `--max-change`, `--max-loading`, `--nodes`, `--together`, `--taps` |
+| `contingencies GRID` | one row per outage: voltages, loading, lost nodes and load, violated | `--branches`, `--u-min`, `--u-max`, `--max-loading`, `--violated`, `--symmetry`, `--taps` |
 | `sensitivities GRID` | one matrix: the row labels, then a column per site | `--of du_dp\|du_dq\|dloading_dp\|dloading_dq`, `--nodes`, `--phase`, `--symmetry`, `--taps` |
 
 `gridflow COMMAND --help` lists every option with its default; the options mean the same as
-in the [hosting capacity](@/docs/hosting-capacity.md), [short
-circuit](@/docs/short-circuit.md) and [sensitivities](@/docs/sensitivities.md) guides.
-Lists of nodes are comma-separated: `--nodes 3,4,7`.
+in the [hosting capacity](@/docs/hosting-capacity.md), [contingencies](@/docs/contingencies.md),
+[short circuit](@/docs/short-circuit.md) and [sensitivities](@/docs/sensitivities.md)
+guides. Lists of ids are comma-separated: `--nodes 3,4,7`.
 
 ## Batches
 

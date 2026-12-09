@@ -3,10 +3,10 @@
 [![PyPI](https://img.shields.io/pypi/v/gridflow)](https://pypi.org/project/gridflow/)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/hupe1980/gridflow#license)
 
-**Power flow, state estimation, short-circuit currents, hosting capacity and sensitivities
-for distribution grids: symmetric and three-phase unbalanced, radial and meshed, three- and
-four-wire, from medium to low voltage, with Q(U) and P(U) inverter control and on-load tap
-changers.** The Python package of the Rust crate
+**Power flow, state estimation, short-circuit currents, hosting capacity, N-1
+contingencies and sensitivities for distribution grids: symmetric and three-phase
+unbalanced, radial and meshed, three- and four-wire, from medium to low voltage, with Q(U)
+and P(U) inverter control and on-load tap changers.** The Python package of the Rust crate
 [`gridflow`](https://crates.io/crates/gridflow).
 
 ```sh
@@ -29,6 +29,8 @@ batch = grid.solve_batch({"loads": {"id": [40], "p_w": p}})
 batch.nodes["u_pu"]  # (scenarios, node rows)
 batch.branches["loading"].max()  # highest loading over the year
 batch.losses.sum() / 1e3  # energy lost in kWh (hourly scenarios)
+open_line = np.array([[1.0], [0.0]])  # line 30 closed, then open: (scenarios, branches)
+grid.solve_batch({"branches": {"id": [30], "status": open_line}}).ok
 
 estimate = gridflow.load("measured.json").estimate()  # from the grid's measurements
 estimate.measurements.to_pandas()  # residuals; a normalized one above 3 is bad data
@@ -40,6 +42,9 @@ grid.hosting_capacity().to_pandas()  # largest PV per node and what limits it
 grid.hosting_capacity(direction="load", phase="a", max_change_pu=0.03)  # heat pumps
 grid.hosting_capacity(together=True)  # the same PV at every node at once: a whole feeder
 
+n1 = grid.contingencies().to_pandas()  # N-1: voltages, loading, load lost per outage
+n1[n1.violated]
+
 s = grid.sensitivities()  # the linear model of the grid at its operating point
 s.du_dp  # V per W consumed: (voltage rows, sites); s.voltages names the rows
 ```
@@ -50,6 +55,7 @@ The package installs a `gridflow` command for the shell:
 gridflow solve feeder.json                       # node voltages as a table
 gridflow solve grid.json --batch year.json -o nodes.csv   # Power Grid Model batch update
 gridflow hosting-capacity feeder.json --max-change 0.03 -f json
+gridflow contingencies grid.json --violated      # outages that break a limit
 gridflow check grid.json                         # every problem with its fix
 ```
 

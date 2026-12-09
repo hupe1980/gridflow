@@ -2,7 +2,7 @@
 
 Run: uv run --project oracle python oracle/bench.py [--quick]
 Prints a table and writes site/data/bench.json. Both libraries solve the same Power Grid
-Model input (power flow, state estimation, short circuit); times are the median of repeated runs, construction of the model excluded.
+Model input (power flow, state estimation, short circuit, N-1); times are the median of repeated runs, construction of the model excluded.
 """
 
 from __future__ import annotations
@@ -207,6 +207,18 @@ def main() -> None:
     # feeder head carries 109 % in the base case, so the loading limit is raised to 150 %.
     hc_grid = gridflow.Grid.from_pgm_json(text)
     results["hosting_capacity"] = {"gridflow": median_time(lambda: hc_grid.hosting_capacity(max_loading=1.5), 3)}
+
+    # N-1: every line out of service in turn, each outage a power flow on its own topology
+    # (the feeder is radial, so every outage islands the nodes below it). Power Grid Model:
+    # a batch with one line status update per scenario.
+    n1 = initialize_array(DatasetType.update, C.line, (len(data[C.line]), 1))
+    n1["id"] = data[C.line]["id"][:, None]
+    n1["from_status"], n1["to_status"] = 0, 0
+    results["contingencies"] = {
+        "gridflow": median_time(lambda: hc_grid.contingencies(symmetry="symmetric"), 5),
+        "pgm_newton": median_time(lambda: model.calculate_power_flow(symmetric=True, error_tolerance=1e-8, calculation_method=CalculationMethod.newton_raphson, update_data={C.line: n1}, threading=0), 5),
+        "pgm_iterative_current": median_time(lambda: model.calculate_power_flow(symmetric=True, error_tolerance=1e-8, calculation_method=CalculationMethod.iterative_current, update_data={C.line: n1}, threading=0), 5),
+    }
 
     # Sensitivities: voltage and loading derivatives for power at every node, one Jacobian.
     results["sensitivities"] = {"gridflow": median_time(lambda: hc_grid.sensitivities(), 5)}

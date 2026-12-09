@@ -369,3 +369,48 @@ def test_sensitivities_options_are_validated() -> None:
     assert {p["rule"] for p in err.value.problems} == {"unknown_node", "needs_asymmetric"}
     single = grid.sensitivities(nodes=[3], phase="b")
     assert single.solution.symmetry == "asymmetric" and single.sites.tolist() == [3]
+
+
+def test_branch_profiles_switch_scenarios() -> None:
+    grid = gridflow.Grid.from_pgm_json((ORACLE / "mv_mesh.input.json").read_text())
+    data = json.loads((ORACLE / "mv_mesh.input.json").read_text())
+    line = data["data"]["line"][2]["id"]
+    batch = grid.solve_batch(
+        {"branches": {"id": [line], "status": np.array([[1.0], [0.0], [np.nan]])}}
+    )
+    assert batch.ok.all()
+    assert np.array_equal(batch.nodes["u_pu"][0], batch.nodes["u_pu"][2])
+    assert not np.array_equal(batch.nodes["u_pu"][0], batch.nodes["u_pu"][1])
+    opened = json.loads(json.dumps(data))
+    for row in opened["data"]["line"]:
+        if row["id"] == line:
+            row["from_status"] = row["to_status"] = 0
+    single = gridflow.Grid.from_pgm_json(json.dumps(opened)).solve()
+    assert np.allclose(batch.solution(1).nodes["u_pu"], single.nodes["u_pu"], atol=1e-9)
+    with pytest.raises(ValueError, match="use 0, 1 or NaN"):
+        grid.solve_batch({"branches": {"id": [line], "to_status": np.array([[2.0]])}})
+
+
+def test_contingencies_table() -> None:
+    grid = gridflow.Grid.from_pgm_json((ORACLE / "mv_lv_unbalanced.input.json").read_text())
+    table = grid.contingencies()
+    assert set(table) == {
+        "outage",
+        "kind",
+        "converged",
+        "u_min_pu",
+        "u_min_node",
+        "u_max_pu",
+        "u_max_node",
+        "loading_max",
+        "loading_branch",
+        "nodes_lost",
+        "load_lost_w",
+        "violated",
+    }
+    assert table["outage"][0] == -1 and table["kind"][0] == "" and table["nodes_lost"][0] == 0
+    assert table["converged"].all() and (table["nodes_lost"] > 0).any()
+    assert set(table["kind"][1:]) <= {"line", "transformer"}
+    with pytest.raises(gridflow.Error) as err:
+        grid.contingencies(branches=[999_999], max_loading=0)
+    assert {p["rule"] for p in err.value.problems} == {"out_of_range", "unknown_element"}
