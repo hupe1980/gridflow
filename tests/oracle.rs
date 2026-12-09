@@ -381,3 +381,183 @@ fn tap_regulation_in_a_batch_agrees_with_power_grid_model() {
         }
     }
 }
+
+/// Power Grid Model's IEC 60909 short circuit: every fault type and phase choice at every
+/// node, maximum and minimum, with and without fault impedance, gives the same currents per
+/// faulted conductor; the table reports the worst phase choice (its largest phase current
+/// for maximum, its smallest for minimum currents).
+#[test]
+fn short_circuit_agrees_with_power_grid_model() {
+    use gridflow::{Fault, FaultCase, FaultKind, ShortCircuitOptions};
+    let mut failed = Vec::new();
+    for name in ["mv_lv", "lv", "mv_mesh"] {
+        let read =
+            |suffix: &str| std::fs::read_to_string(dir().join(format!("sc_{name}.{suffix}.json"))).unwrap();
+        let grid = Grid::from_pgm_json(&read("input")).unwrap();
+        let expected: Value = serde_json::from_str(&read("expected")).unwrap();
+        for (key, case) in [("max", FaultCase::Max), ("min", FaultCase::Min)] {
+            let Some(faults) = expected.get(key) else { continue };
+            let base =
+                ShortCircuitOptions { case, transformer_correction: false, ..ShortCircuitOptions::default() };
+            let table = grid.short_circuit(&base).unwrap();
+            // Worst per node and kind over the phase choices of the bolted faults (1 nΩ).
+            let mut worst = std::collections::HashMap::<(i64, &str), f64>::new();
+            for fault in faults.as_array().unwrap() {
+                let node = fault["node"].as_i64().unwrap();
+                let kind = fault["kind"].as_str().unwrap();
+                let terminals: Vec<Terminal> = fault["terminals"]
+                    .as_str()
+                    .unwrap()
+                    .chars()
+                    .map(|c| match c {
+                        'a' => Terminal::A,
+                        'b' => Terminal::B,
+                        _ => Terminal::C,
+                    })
+                    .collect();
+                let options = ShortCircuitOptions {
+                    fault_r_ohm: f(&fault["r_f"]),
+                    fault_x_ohm: f(&fault["x_f"]),
+                    ..base.clone()
+                };
+                let earth = FaultKind::parse(kind).unwrap().earthed();
+                let sol = grid.fault(&Fault::between(node, &terminals, earth), &options).unwrap();
+                let want: Vec<f64> = fault["current"].as_array().unwrap().iter().map(f).collect();
+                let names = fault["terminals"].as_str().unwrap();
+                assert_eq!(sol.currents().len(), want.len());
+                for (t, i) in sol.currents() {
+                    let w = want[names.find(t.as_str()).unwrap()];
+                    if ((i.norm() - w) / w).abs() > 1e-6 {
+                        failed.push(format!(
+                            "{name} {key} node {node} {kind} {names} r_f {}: {t:?} {:.3} A vs {w:.3} A",
+                            options.fault_r_ohm,
+                            i.norm()
+                        ));
+                    }
+                }
+                if options.fault_r_ohm < 1e-6 {
+                    let pick = if case == FaultCase::Max { f64::max } else { f64::min };
+                    let ik = want.iter().copied().reduce(pick).unwrap();
+                    let e = worst.entry((node, kind)).or_insert(ik);
+                    *e = pick(*e, ik);
+                }
+            }
+            for ((node, kind), ik) in worst {
+                let row = table.row(node, FaultKind::parse(kind).unwrap()).unwrap();
+                if ((table.ik[row] - ik) / ik).abs() > 1e-6 {
+                    failed.push(format!(
+                        "{name} {key} node {node} {kind}: table {} A vs {ik} A",
+                        table.ik[row]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} deviations:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// Hosting capacity against bisection over Power Grid Model power flows: capacity within
+/// 1e-5 relative (the branch-flow agreement above; a loading-limited capacity moves with the
+/// current one to one), the same binding limit and, for loading, the same branch.
+#[test]
+fn hosting_capacity_agrees_with_power_grid_model() {
+    use gridflow::{Direction, HostingOptions};
+    let read = |suffix: &str| std::fs::read_to_string(dir().join(format!("hc_mv_lv.{suffix}.json"))).unwrap();
+    let grid = Grid::from_pgm_json(&read("input")).unwrap();
+    let expected: Value = serde_json::from_str(&read("expected")).unwrap();
+    let mut failed = Vec::new();
+    for study in expected.as_array().unwrap() {
+        let direction = if study["direction"] == "load" { Direction::Load } else { Direction::Generation };
+        let options = HostingOptions {
+            direction,
+            cos_phi: f(&study["cos_phi"]),
+            tolerance: 1e-7,
+            max_power_w: 5e6,
+            ..HostingOptions::default()
+        };
+        let table = grid.hosting_capacity(&options).unwrap();
+        for want in study["nodes"].as_array().unwrap() {
+            let node = want["node"].as_u64().unwrap() as gridflow::Id;
+            let r = table.row(node).unwrap();
+            let p = f(&want["p_w"]);
+            let element = want["element"].as_u64().map(|e| e as gridflow::Id);
+            if ((table.p_w[r] - p) / p).abs() > 1e-5
+                || table.limit[r].as_str() != want["limit"]
+                || (table.limit[r].as_str() == "loading" && table.element[r] != element)
+            {
+                failed.push(format!(
+                    "{} cos φ {} node {node}: {:.1} W {} {:?} vs {p:.1} W {} {element:?}",
+                    study["direction"],
+                    study["cos_phi"],
+                    table.p_w[r],
+                    table.limit[r].as_str(),
+                    table.element[r],
+                    want["limit"]
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} deviations:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// Sensitivities against central differences of Power Grid Model power flows: every phase
+/// voltage and branch loading per watt and var at every site, symmetric and asymmetric.
+#[test]
+fn sensitivities_agree_with_power_grid_model_differences() {
+    use gridflow::{SensitivityOptions, Terminal};
+    for case in ["hc_mv_lv", "mv_lv_unbalanced"] {
+        let grid =
+            Grid::from_pgm_json(&std::fs::read_to_string(dir().join(format!("{case}.input.json"))).unwrap())
+                .unwrap();
+        let expected: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir().join(format!("sens_{case}.expected.json"))).unwrap(),
+        )
+        .unwrap();
+        let asym = expected["asymmetric"].as_bool().unwrap();
+        let id = |v: &Value| v.as_u64().unwrap() as gridflow::Id;
+        let sites: Vec<_> = expected["sites"].as_array().unwrap().iter().map(|s| id(&s["node"])).collect();
+        let s = grid.sensitivities(&SensitivityOptions { nodes: Some(sites), ..Default::default() }).unwrap();
+        let nodes: Vec<_> = expected["node"].as_array().unwrap().iter().map(id).collect();
+        let branches: Vec<_> = expected["branch"].as_array().unwrap().iter().map(id).collect();
+        let phases: &[Terminal] = if asym { &Terminal::PHASES } else { &[Terminal::A] };
+        let mut worst: f64 = 0.0;
+        for (c, site) in expected["sites"].as_array().unwrap().iter().enumerate() {
+            for (key, rows) in [
+                ("du_dp", s.rows()),
+                ("du_dq", s.rows()),
+                ("dloading_dp", s.branches()),
+                ("dloading_dq", s.branches()),
+            ] {
+                let want: Vec<f64> = site[key].as_array().unwrap().iter().map(f).collect();
+                let got = match key {
+                    "du_dp" => &s.du_dp,
+                    "du_dq" => &s.du_dq,
+                    "dloading_dp" => &s.dloading_dp,
+                    _ => &s.dloading_dq,
+                };
+                let column = &got[c * rows..(c + 1) * rows];
+                let scale = want.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+                let pairs: Vec<(f64, f64)> = if key.starts_with("du") {
+                    nodes
+                        .iter()
+                        .flat_map(|&n| phases.iter().map(move |&t| (n, t)))
+                        .zip(&want)
+                        .filter_map(|((n, t), &w)| Some((column[s.row(n, t)?], w)))
+                        .collect()
+                } else {
+                    branches
+                        .iter()
+                        .zip(&want)
+                        .map(|(&b, &w)| (column[s.branch.iter().position(|&x| x == b).unwrap()], w))
+                        .collect()
+                };
+                for (a, w) in pairs {
+                    let e = (a - w).abs() / scale;
+                    worst = worst.max(e);
+                    assert!(e <= 2e-6, "{case} site {} {key}: {a} vs {w}", site["node"]);
+                }
+            }
+        }
+        eprintln!("{case}: largest deviation {worst:.1e} of the column scale");
+    }
+}

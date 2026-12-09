@@ -5,9 +5,11 @@
 #![forbid(unsafe_code)]
 
 use gridflow::{
-    Batch, BatchSolution as RsBatch, ElementKind, Error as RsError, Estimate as RsEstimate, Grid as RsGrid,
-    MeasurementProfile, Method, Model, Options, Profile, Side, Solution as RsSolution, SourceProfile,
-    Symmetry, Taps, Terminal,
+    Batch, BatchSolution as RsBatch, Direction, ElementKind, Error as RsError, Estimate as RsEstimate, Fault,
+    FaultCase, FaultKind, FaultSolution as RsFaultSolution, Grid as RsGrid, HostingOptions,
+    MeasurementProfile, Method, Model, Options, Profile, Sensitivities as RsSensitivities,
+    SensitivityOptions, ShortCircuitOptions, Side, Solution as RsSolution, SourceProfile, Symmetry, Taps,
+    Terminal,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -206,6 +208,51 @@ fn table<'py>(py: Python<'py>, s: &RsSolution, name: &str) -> PyResult<Columns<'
             ]
         }
         other => return Err(PyValueError::new_err(format!("no table {other:?}"))),
+    })
+}
+
+/// Short-circuit options from the Python keyword arguments.
+#[allow(clippy::too_many_arguments)]
+fn short_circuit_options(
+    case: &str,
+    kinds: Option<Vec<String>>,
+    nodes: Option<Vec<i64>>,
+    voltage_factor: Option<f64>,
+    transformer_correction: bool,
+    temperature_c: f64,
+    duration_s: f64,
+    fault_r_ohm: f64,
+    fault_x_ohm: f64,
+    threads: Option<usize>,
+) -> PyResult<ShortCircuitOptions> {
+    let case = match case {
+        "max" => FaultCase::Max,
+        "min" => FaultCase::Min,
+        other => return Err(PyValueError::new_err(format!("case must be max or min, not {other:?}"))),
+    };
+    let kinds = match kinds {
+        None => FaultKind::ALL.to_vec(),
+        Some(names) => names.iter().map(|k| fault_kind(k)).collect::<PyResult<_>>()?,
+    };
+    Ok(ShortCircuitOptions {
+        case,
+        kinds,
+        nodes,
+        voltage_factor,
+        transformer_correction,
+        temperature_c,
+        duration_s,
+        fault_r_ohm,
+        fault_x_ohm,
+        threads,
+    })
+}
+
+fn fault_kind(name: &str) -> PyResult<FaultKind> {
+    FaultKind::parse(name).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "kind must be three_phase, two_phase, two_phase_earth, phase_earth or phase_neutral, not {name:?}"
+        ))
     })
 }
 
@@ -467,6 +514,232 @@ mod _native {
             let batch = batch(self.0.model(), count, &updates)?;
             let grid = self.0.clone();
             py.detach(move || grid.solve_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
+        }
+
+        #[pyo3(signature = (case, kinds, nodes, voltage_factor, transformer_correction, temperature_c, duration_s, fault_r_ohm, fault_x_ohm, threads))]
+        #[allow(clippy::too_many_arguments)]
+        fn short_circuit<'py>(
+            &self,
+            py: Python<'py>,
+            case: &str,
+            kinds: Option<Vec<String>>,
+            nodes: Option<Vec<i64>>,
+            voltage_factor: Option<f64>,
+            transformer_correction: bool,
+            temperature_c: f64,
+            duration_s: f64,
+            fault_r_ohm: f64,
+            fault_x_ohm: f64,
+            threads: Option<usize>,
+        ) -> PyResult<Columns<'py>> {
+            let o = short_circuit_options(
+                case,
+                kinds,
+                nodes,
+                voltage_factor,
+                transformer_correction,
+                temperature_c,
+                duration_s,
+                fault_r_ohm,
+                fault_x_ohm,
+                threads,
+            )?;
+            let grid = self.0.clone();
+            let t = py.detach(move || grid.short_circuit(&o)).map_err(|e| to_py(py, &e))?;
+            let col = |v: &Vec<f64>| f64_bytes(py, v.iter().copied()).into_any();
+            let sets: Vec<String> = t.terminals.iter().map(ToString::to_string).collect();
+            Ok(vec![
+                ("node", "i8", i64_bytes(py, t.node.iter().copied()).into_any()),
+                ("kind", "str", strs(py, t.kind.iter().map(|k| k.as_str()))?.into_any()),
+                ("terminals", "str", PyList::new(py, sets)?.into_any()),
+                ("ik", "f8", col(&t.ik)),
+                ("ip", "f8", col(&t.ip)),
+                ("ith", "f8", col(&t.ith)),
+            ])
+        }
+
+        #[pyo3(signature = (direction, phase, cos_phi, u_min_pu, u_max_pu, max_change_pu, max_loading, nodes, tolerance, max_power_w, together, taps, threads))]
+        #[allow(clippy::too_many_arguments)]
+        fn hosting_capacity<'py>(
+            &self,
+            py: Python<'py>,
+            direction: &str,
+            phase: Option<&str>,
+            cos_phi: f64,
+            u_min_pu: f64,
+            u_max_pu: f64,
+            max_change_pu: Option<f64>,
+            max_loading: f64,
+            nodes: Option<Vec<i64>>,
+            tolerance: f64,
+            max_power_w: f64,
+            together: bool,
+            taps: &str,
+            threads: Option<usize>,
+        ) -> PyResult<Columns<'py>> {
+            let direction = match direction {
+                "generation" => Direction::Generation,
+                "load" => Direction::Load,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "direction must be generation or load, not {other:?}"
+                    )));
+                }
+            };
+            let o = HostingOptions {
+                direction,
+                phase: phase.map(terminal).transpose()?,
+                cos_phi,
+                u_min_pu,
+                u_max_pu,
+                max_change_pu,
+                max_loading,
+                nodes,
+                tolerance,
+                max_power_w,
+                together,
+                solve: options("auto", "auto", 1e-8, None, true, threads, taps)?,
+            };
+            let grid = self.0.clone();
+            let t = py.detach(move || grid.hosting_capacity(&o)).map_err(|e| to_py(py, &e))?;
+            Ok(vec![
+                ("node", "i8", i64_bytes(py, t.node.iter().copied()).into_any()),
+                ("p_w", "f8", f64_bytes(py, t.p_w.iter().copied()).into_any()),
+                ("limit", "str", strs(py, t.limit.iter().map(|l| l.as_str()))?.into_any()),
+                ("element", "i8", i64_bytes(py, t.element.iter().map(|e| e.unwrap_or(-1))).into_any()),
+                (
+                    "terminal",
+                    "str",
+                    strs(py, t.terminal.iter().map(|x| x.map_or("", Terminal::as_str)))?.into_any(),
+                ),
+            ])
+        }
+
+        #[pyo3(signature = (nodes, phase, symmetry, taps, threads))]
+        fn sensitivities(
+            &self,
+            py: Python<'_>,
+            nodes: Option<Vec<i64>>,
+            phase: Option<&str>,
+            symmetry: &str,
+            taps: &str,
+            threads: Option<usize>,
+        ) -> PyResult<Sensitivities> {
+            let o = SensitivityOptions {
+                nodes,
+                phase: phase.map(terminal).transpose()?,
+                solve: options(symmetry, "auto", 1e-8, None, true, threads, taps)?,
+            };
+            let grid = self.0.clone();
+            py.detach(move || grid.sensitivities(&o)).map(Sensitivities).map_err(|e| to_py(py, &e))
+        }
+
+        #[pyo3(signature = (node, kind, terminals, case, voltage_factor, transformer_correction, temperature_c, duration_s, fault_r_ohm, fault_x_ohm))]
+        #[allow(clippy::too_many_arguments)]
+        fn fault(
+            &self,
+            py: Python<'_>,
+            node: i64,
+            kind: &str,
+            terminals: Option<&str>,
+            case: &str,
+            voltage_factor: Option<f64>,
+            transformer_correction: bool,
+            temperature_c: f64,
+            duration_s: f64,
+            fault_r_ohm: f64,
+            fault_x_ohm: f64,
+        ) -> PyResult<FaultSolution> {
+            let kind = fault_kind(kind)?;
+            let fault = match terminals {
+                None => Fault::new(node, kind),
+                Some(names) => {
+                    let set =
+                        names.chars().map(|c| terminal(&c.to_string())).collect::<PyResult<Vec<_>>>()?;
+                    Fault::between(node, &set, kind.earthed())
+                }
+            };
+            let o = short_circuit_options(
+                case,
+                None,
+                None,
+                voltage_factor,
+                transformer_correction,
+                temperature_c,
+                duration_s,
+                fault_r_ohm,
+                fault_x_ohm,
+                None,
+            )?;
+            let grid = self.0.clone();
+            py.detach(move || grid.fault(&fault, &o)).map(FaultSolution).map_err(|e| to_py(py, &e))
+        }
+    }
+
+    /// One fault solved.
+    #[pyclass(module = "gridflow._native", frozen)]
+    struct FaultSolution(RsFaultSolution);
+
+    #[pymethods]
+    impl FaultSolution {
+        fn solution(&self) -> Solution {
+            Solution(self.0.solution().clone())
+        }
+        fn currents(&self) -> Vec<(&'static str, f64, f64)> {
+            self.0.currents().iter().map(|(t, i)| (t.as_str(), i.re, i.im)).collect()
+        }
+        #[getter]
+        fn ik(&self) -> f64 {
+            self.0.ik()
+        }
+        #[getter]
+        fn ip(&self) -> f64 {
+            self.0.ip()
+        }
+        #[getter]
+        fn ith(&self) -> f64 {
+            self.0.ith()
+        }
+    }
+
+    /// Sensitivities at an operating point.
+    #[pyclass(module = "gridflow._native", frozen)]
+    struct Sensitivities(RsSensitivities);
+
+    #[pymethods]
+    impl Sensitivities {
+        fn solution(&self) -> Solution {
+            Solution(self.0.solution.clone())
+        }
+        fn sites<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+            i64_bytes(py, self.0.site.iter().copied())
+        }
+        fn voltages<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
+            let s = &self.0;
+            Ok(vec![
+                ("node", "i8", i64_bytes(py, s.node.iter().copied()).into_any()),
+                ("terminal", "str", strs(py, s.terminal.iter().map(|x| x.as_str()))?.into_any()),
+                ("u", "f8", f64_bytes(py, s.u.iter().copied()).into_any()),
+            ])
+        }
+        fn branches<'py>(&self, py: Python<'py>) -> Columns<'py> {
+            let s = &self.0;
+            vec![
+                ("id", "i8", i64_bytes(py, s.branch.iter().copied()).into_any()),
+                ("loading", "f8", f64_bytes(py, s.loading.iter().copied()).into_any()),
+            ]
+        }
+        /// A matrix, column by column (one column per site).
+        fn matrix<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyBytes>> {
+            let s = &self.0;
+            let m = match name {
+                "du_dp" => &s.du_dp,
+                "du_dq" => &s.du_dq,
+                "dloading_dp" => &s.dloading_dp,
+                "dloading_dq" => &s.dloading_dq,
+                other => return Err(PyValueError::new_err(format!("no matrix {other:?}"))),
+            };
+            Ok(f64_bytes(py, m.iter().copied()))
         }
     }
 

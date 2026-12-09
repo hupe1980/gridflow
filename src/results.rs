@@ -733,6 +733,104 @@ pub(crate) fn tables(
     Tables { nodes, branches, conductors, appliances, connections, losses }
 }
 
+/// Branch loadings alone, in the rows of [`BranchTable`] (lines, links, transformers), on the
+/// terms of [`tables`]: NaN for links and lines without a rating. The part of the tables a
+/// limit check needs, without appliances, conductors or controls.
+pub(crate) fn loadings(
+    net: &Network,
+    model: &Model,
+    fixed: &[Complex64],
+    v: &[Complex64],
+    out: &mut Vec<f64>,
+) {
+    loading_terms(net, model, fixed, v, None, |l, _| out.push(l));
+}
+
+/// The derivatives of [`loadings`] along a change `dv` of the free pin voltages (fixed pins
+/// held): the derivative of the conductor that carries the largest loading, `d|i| =
+/// Re(ī·di)/|i|`; among conductors that carry it equally, the largest derivative (the
+/// one-sided derivative of the maximum). NaN where the loading is.
+pub(crate) fn loading_slopes(
+    net: &Network,
+    model: &Model,
+    fixed: &[Complex64],
+    v: &[Complex64],
+    dv: &[Complex64],
+    out: &mut Vec<f64>,
+) {
+    loading_terms(net, model, fixed, v, Some(dv), |l, d| out.push(if l.is_nan() { f64::NAN } else { d }));
+}
+
+/// A current or loading and its derivative.
+type Pair = (f64, f64);
+
+/// Per branch row: the loading and its derivative along `dv` (zero without `dv`).
+fn loading_terms(
+    net: &Network,
+    model: &Model,
+    fixed: &[Complex64],
+    v: &[Complex64],
+    dv: Option<&[Complex64]>,
+    mut emit: impl FnMut(f64, f64),
+) {
+    let zero = Complex64::new(0.0, 0.0);
+    let volt = |pin: Pin| pin_voltage(pin, v, fixed);
+    let dvolt = |pin: Pin| match (pin, dv) {
+        (Pin::Free(i), Some(dv)) => dv.get(i).copied().unwrap_or(zero),
+        _ => zero,
+    };
+    // The larger loading; between equal ones (a balanced branch) the one that rises faster,
+    // so the derivative is that of the maximum under added consumption.
+    let larger = |a: (f64, f64), b: (f64, f64)| {
+        let tie = (b.0 - a.0).abs() <= 1e-9 * a.0.max(b.0);
+        if (tie && b.1 > a.1) || (!tie && b.0 > a.0) { b } else { a }
+    };
+    // Largest conductor current and largest phase-conductor current per side (A), each with
+    // its derivative.
+    let currents = |k: usize| -> ([Pair; 2], [Pair; 2]) {
+        let (mut all, mut phase) = ([(0.0, 0.0); 2], [(0.0, 0.0); 2]);
+        let Some(s) = net.stamps.get(k) else { return (all, phase) };
+        let m = s.pins.len();
+        for (j, (row, port)) in s.y.data.chunks(m.max(1)).zip(&s.ports).enumerate() {
+            let Port::Conductor { side, terminal, .. } = *port else { continue };
+            let i: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * volt(q)).sum();
+            let scale = S_BASE / s.bases[j];
+            let a = i.norm() * scale;
+            let da = if dv.is_some() && a > 0.0 {
+                let di: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * dvolt(q)).sum();
+                (i.conj() * di).re / i.norm() * scale
+            } else {
+                0.0
+            };
+            let side = usize::from(side == Side::To);
+            all[side] = larger(all[side], (a, da));
+            if terminal != Terminal::N {
+                phase[side] = larger(phase[side], (a, da));
+            }
+        }
+        (all, phase)
+    };
+    let none = [(0.0, 0.0); 2];
+    for (l, stamp) in model.lines.iter().zip(&net.line_stamps) {
+        let (i, _) = stamp.map_or((none, none), currents);
+        let (a, da) = larger(i[0], i[1]);
+        match l.i_rated {
+            Some(r) => emit(a / r.0, da / r.0),
+            None => emit(f64::NAN, f64::NAN),
+        }
+    }
+    for _ in &model.links {
+        emit(f64::NAN, f64::NAN);
+    }
+    for (t, stamp) in model.transformers.iter().zip(&net.transformer_stamps) {
+        let (_, phase) = stamp.map_or((none, none), currents);
+        let rated = |u: f64| t.sn.0 / (3f64.sqrt() * u);
+        let (r1, r2) = (rated(t.u1.0), rated(t.u2.0));
+        let (a, da) = larger((phase[0].0 / r1, phase[0].1 / r1), (phase[1].0 / r2, phase[1].1 / r2));
+        emit(a, da);
+    }
+}
+
 fn model_base(model: &Model, topology: &Topology, node: Id) -> f64 {
     topology.index.get(&node).and_then(|&i| model.nodes.get(i)).map_or(1.0, |n| n.u_rated.0 / 3f64.sqrt())
 }

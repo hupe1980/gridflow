@@ -270,3 +270,102 @@ def test_a_regulated_batch_reports_taps_per_scenario() -> None:
     assert r["tap"].shape == (len(expected["tap_pos"]), 1)
     assert r["tap"].astype(int).tolist() == expected["tap_pos"]
     assert np.all(np.isfinite(r["u_control"]))
+
+
+def test_short_circuit_table_agrees_with_power_grid_model() -> None:
+    grid = gridflow.Grid.from_pgm_json((ORACLE / "sc_lv.input.json").read_text())
+    expected = json.loads((ORACLE / "sc_lv.expected.json").read_text())["max"]
+    table = grid.short_circuit(kinds=["three_phase", "phase_earth"], transformer_correction=False)
+    assert set(table) == {"node", "kind", "terminals", "ik", "ip", "ith"}
+    assert set(table["kind"]) == {"three_phase", "phase_earth"}
+    bolted = [f for f in expected if f["kind"] == "three_phase" and f["r_f"] < 1e-6]
+    for f in bolted:
+        row = np.flatnonzero((table["node"] == f["node"]) & (table["kind"] == "three_phase"))[0]
+        assert table["ik"][row] == pytest.approx(max(f["current"]), rel=1e-6)
+        assert (
+            table["ik"][row] * np.sqrt(2) <= table["ip"][row] <= 2 * np.sqrt(2) * table["ik"][row]
+        )
+        assert table["ith"][row] >= table["ik"][row]
+
+
+def test_one_fault_in_detail() -> None:
+    grid = gridflow.Grid.from_pgm_json((ORACLE / "sc_lv.input.json").read_text())
+    node = json.loads((ORACLE / "sc_lv.expected.json").read_text())["min"][-1]["node"]
+    fault = grid.fault(node, "two_phase", terminals="ca", case="min")
+    assert set(fault.currents) == {"a", "c"}
+    assert abs(fault.currents["a"] + fault.currents["c"]) < 1e-6 * fault.ik
+    assert fault.ik == pytest.approx(abs(fault.currents["a"]))
+    sol = fault.solution
+    assert sol.method == "short_circuit"
+    va, vb, vc = (sol.voltage(node, t) for t in ("a", "b", "c"))
+    assert va is not None and vb is not None and vc is not None
+    assert abs(va - vc) < 1e-6 * abs(vb)
+    assert "FaultSolution(ik=" in repr(fault)
+
+
+def test_short_circuit_options_are_validated() -> None:
+    grid = gridflow.load(FEEDER)
+    with pytest.raises(ValueError, match="case must be max or min"):
+        grid.short_circuit(case="typical")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="kind must be"):
+        grid.fault(1, "arc")  # type: ignore[arg-type]
+    with pytest.raises(gridflow.Error) as err:
+        grid.short_circuit(nodes=[999_999])
+    assert err.value.problems[0]["rule"] == "unknown_node"
+
+
+def test_hosting_capacity_agrees_with_power_grid_model() -> None:
+    grid = gridflow.Grid.from_pgm_json((ORACLE / "hc_mv_lv.input.json").read_text())
+    study = json.loads((ORACLE / "hc_mv_lv.expected.json").read_text())[0]
+    table = grid.hosting_capacity(max_power_w=5e6, tolerance=1e-6)
+    assert set(table) == {"node", "p_w", "limit", "element", "terminal"}
+    for want in study["nodes"]:
+        row = np.flatnonzero(table["node"] == want["node"])[0]
+        assert table["p_w"][row] == pytest.approx(want["p_w"], rel=1e-5)
+        assert table["limit"][row] == want["limit"]
+    capped = np.flatnonzero(table["limit"] == "max_power")
+    assert (table["element"][capped] == -1).all() and (table["terminal"][capped] == "").all()
+
+
+def test_hosting_capacity_options_are_validated() -> None:
+    grid = gridflow.load(FEEDER)
+    with pytest.raises(ValueError, match="direction must be generation or load"):
+        grid.hosting_capacity(direction="storage")  # type: ignore[arg-type]
+    with pytest.raises(gridflow.Error) as err:
+        grid.hosting_capacity(u_min_pu=1.2, nodes=[999_999])
+    assert {p["rule"] for p in err.value.problems} == {"out_of_range", "unknown_node"}
+
+
+def test_hosting_capacity_together_is_one_power_for_every_node() -> None:
+    grid = gridflow.Grid.from_pgm_json((ORACLE / "hc_mv_lv.input.json").read_text())
+    alone = grid.hosting_capacity(max_power_w=5e6)
+    lv = alone["node"][alone["limit"] != "max_power"]
+    together = grid.hosting_capacity(nodes=lv, together=True)
+    assert len(set(together["p_w"])) == 1 and len(set(together["limit"])) == 1
+    assert together["p_w"][0] * len(lv) > alone["p_w"][alone["limit"] != "max_power"].min()
+    assert together["p_w"][0] <= alone["p_w"][alone["limit"] != "max_power"].min()
+
+
+def test_sensitivities_predict_a_small_load() -> None:
+    grid = gridflow.load(FEEDER)
+    sens = grid.sensitivities()
+    rows, sites = sens.voltages.rows, len(sens.sites)
+    assert sens.du_dp.shape == (rows, sites)
+    assert sens.dloading_dq.shape == (sens.branches.rows, sites)
+    data = json.loads(FEEDER.read_text())
+    data.setdefault("loads", []).append({"id": 9999, "node": 3, "p_w": 1000.0})
+    after = gridflow.Grid.from_json(json.dumps(data)).solve()
+    c = int(np.flatnonzero(sens.sites == 3)[0])
+    r = int(np.flatnonzero((sens.voltages["node"] == 3) & (sens.voltages["terminal"] == "a"))[0])
+    assert sens.voltages["u"][r] == pytest.approx(abs(grid.solve().voltage(3, "a") or 0))
+    change = abs(after.voltage(3, "a") or 0) - sens.voltages["u"][r]
+    assert change < 0 and change == pytest.approx(1000.0 * sens.du_dp[r, c], rel=1e-3)
+
+
+def test_sensitivities_options_are_validated() -> None:
+    grid = gridflow.load(FEEDER)
+    with pytest.raises(gridflow.Error) as err:
+        grid.sensitivities(nodes=[999_999], phase="b", symmetry="symmetric")
+    assert {p["rule"] for p in err.value.problems} == {"unknown_node", "needs_asymmetric"}
+    single = grid.sensitivities(nodes=[3], phase="b")
+    assert single.solution.symmetry == "asymmetric" and single.sites.tolist() == [3]

@@ -1,0 +1,236 @@
+[
+ {
+  "direction": "generation",
+  "cos_phi": 1.0,
+  "nodes": [
+   {
+    "node": 2,
+    "p_w": 5000000.0,
+    "limit": "max_power",
+    "element": null
+   },
+   {
+    "node": 5,
+    "p_w": 462665.91606318415,
+    "limit": "loading",
+    "element": 6
+   },
+   {
+    "node": 7,
+    "p_w": 227390.9394441101,
+    "limit": "loading",
+    "element": 8
+   },
+   {
+    "node": 9,
+    "p_w": 225376.72268994493,
+    "limit": "loading",
+    "element": 10
+   },
+   {
+    "node": 11,
+    "p_w": 173387.21308370997,
+    "limit": "voltage_high",
+    "element": 11
+   },
+   {
+    "node": 13,
+    "p_w": 184878.49108658414,
+    "limit": "voltage_high",
+    "element": 13
+   },
+   {
+    "node": 15,
+    "p_w": 188720.02713388094,
+    "limit": "voltage_high",
+    "element": 15
+   },
+   {
+    "node": 17,
+    "p_w": 140779.6729491715,
+    "limit": "voltage_high",
+    "element": 17
+   },
+   {
+    "node": 19,
+    "p_w": 215386.36085268008,
+    "limit": "loading",
+    "element": 20
+   },
+   {
+    "node": 21,
+    "p_w": 128908.56876343605,
+    "limit": "voltage_high",
+    "element": 21
+   },
+   {
+    "node": 23,
+    "p_w": 166289.24674714956,
+    "limit": "voltage_high",
+    "element": 23
+   },
+   {
+    "node": 25,
+    "p_w": 108550.7520410892,
+    "limit": "voltage_high",
+    "element": 25
+   }
+  ]
+ },
+ {
+  "direction": "generation",
+  "cos_phi": 0.95,
+  "nodes": [
+   {
+    "node": 2,
+    "p_w": 5000000.0,
+    "limit": "max_power",
+    "element": null
+   },
+   {
+    "node": 5,
+    "p_w": 427370.76096981665,
+    "limit": "loading",
+    "element": 6
+   },
+   {
+    "node": 7,
+    "p_w": 209188.23036622387,
+    "limit": "loading",
+    "element": 8
+   },
+   {
+    "node": 9,
+    "p_w": 207870.57101261857,
+    "limit": "loading",
+    "element": 10
+   },
+   {
+    "node": 11,
+    "p_w": 196385.2882875823,
+    "limit": "loading",
+    "element": 12
+   },
+   {
+    "node": 13,
+    "p_w": 199978.4288194805,
+    "limit": "loading",
+    "element": 14
+   },
+   {
+    "node": 15,
+    "p_w": 201350.27531165074,
+    "limit": "loading",
+    "element": 16
+   },
+   {
+    "node": 17,
+    "p_w": 175931.7797355469,
+    "limit": "voltage_high",
+    "element": 17
+   },
+   {
+    "node": 19,
+    "p_w": 199404.199976345,
+    "limit": "loading",
+    "element": 20
+   },
+   {
+    "node": 21,
+    "p_w": 160198.6814276976,
+    "limit": "voltage_high",
+    "element": 21
+   },
+   {
+    "node": 23,
+    "p_w": 199619.24432299542,
+    "limit": "loading",
+    "element": 24
+   },
+   {
+    "node": 25,
+    "p_w": 133639.24135720963,
+    "limit": "voltage_high",
+    "element": 25
+   }
+  ]
+ },
+ {
+  "direction": "load",
+  "cos_phi": 1.0,
+  "nodes": [
+   {
+    "node": 2,
+    "p_w": 5000000.0,
+    "limit": "max_power",
+    "element": null
+   },
+   {
+    "node": 5,
+    "p_w": 350538.4576226093,
+    "limit": "loading",
+    "element": 6
+   },
+   {
+    "node": 7,
+    "p_w": 152798.47992891556,
+    "limit": "loading",
+    "element": 8
+   },
+   {
+    "node": 9,
+    "p_w": 154751.94023217456,
+    "limit": "loading",
+    "element": 10
+   },
+   {
+    "node": 11,
+    "p_w": 143979.37480077686,
+    "limit": "loading",
+    "element": 8
+   },
+   {
+    "node": 13,
+    "p_w": 150330.14544608,
+    "limit": "loading",
+    "element": 10
+   },
+   {
+    "node": 15,
+    "p_w": 144224.7464138792,
+    "limit": "loading",
+    "element": 8
+   },
+   {
+    "node": 17,
+    "p_w": 129146.946011738,
+    "limit": "voltage_low",
+    "element": 17
+   },
+   {
+    "node": 19,
+    "p_w": 148612.62099649775,
+    "limit": "loading",
+    "element": 8
+   },
+   {
+    "node": 21,
+    "p_w": 116232.10651661665,
+    "limit": "voltage_low",
+    "element": 21
+   },
+   {
+    "node": 23,
+    "p_w": 142313.54974349108,
+    "limit": "loading",
+    "element": 8
+   },
+   {
+    "node": 25,
+    "p_w": 95737.98435085907,
+    "limit": "voltage_low",
+    "element": 25
+   }
+  ]
+ }
+]

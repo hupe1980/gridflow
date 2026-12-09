@@ -1,6 +1,15 @@
 from typing import Any, final
 
-__all__ = ["BatchSolution", "Error", "Estimate", "Grid", "Solution", "__version__"]
+__all__ = [
+    "BatchSolution",
+    "Error",
+    "Estimate",
+    "FaultSolution",
+    "Grid",
+    "Sensitivities",
+    "Solution",
+    "__version__",
+]
 
 __version__: str
 
@@ -19,6 +28,56 @@ class Grid:
     def from_pgm_json(text: str) -> Grid: ...
     def to_json(self) -> str: ...
     def element_count(self) -> int: ...
+    def short_circuit(
+        self,
+        case: str,
+        kinds: list[str] | None,
+        nodes: list[int] | None,
+        voltage_factor: float | None,
+        transformer_correction: bool,
+        temperature_c: float,
+        duration_s: float,
+        fault_r_ohm: float,
+        fault_x_ohm: float,
+        threads: int | None,
+    ) -> _Columns: ...
+    def sensitivities(
+        self,
+        nodes: list[int] | None,
+        phase: str | None,
+        symmetry: str,
+        taps: str,
+        threads: int | None,
+    ) -> Sensitivities: ...
+    def hosting_capacity(
+        self,
+        direction: str,
+        phase: str | None,
+        cos_phi: float,
+        u_min_pu: float,
+        u_max_pu: float,
+        max_change_pu: float | None,
+        max_loading: float,
+        nodes: list[int] | None,
+        tolerance: float,
+        max_power_w: float,
+        together: bool,
+        taps: str,
+        threads: int | None,
+    ) -> _Columns: ...
+    def fault(
+        self,
+        node: int,
+        kind: str,
+        terminals: str | None,
+        case: str,
+        voltage_factor: float | None,
+        transformer_correction: bool,
+        temperature_c: float,
+        duration_s: float,
+        fault_r_ohm: float,
+        fault_x_ohm: float,
+    ) -> FaultSolution: ...
     def solve(
         self,
         symmetry: str,
@@ -68,6 +127,25 @@ class Grid:
         threads: int | None,
         taps: str,
     ) -> BatchSolution: ...
+
+@final
+class FaultSolution:
+    def solution(self) -> Solution: ...
+    def currents(self) -> list[tuple[str, float, float]]: ...
+    @property
+    def ik(self) -> float: ...
+    @property
+    def ip(self) -> float: ...
+    @property
+    def ith(self) -> float: ...
+
+@final
+class Sensitivities:
+    def solution(self) -> Solution: ...
+    def sites(self) -> bytes: ...
+    def voltages(self) -> _Columns: ...
+    def branches(self) -> _Columns: ...
+    def matrix(self, name: str) -> bytes: ...
 
 @final
 class Estimate:

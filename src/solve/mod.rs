@@ -201,6 +201,7 @@ impl Options {
             SolveMethod::FixedPoint => 100,
             SolveMethod::Newton => 20,
             SolveMethod::Wls => 30,
+            SolveMethod::ShortCircuit => 1,
         })
     }
 }

@@ -170,6 +170,188 @@ impl<T: ComplexField + Copy> Factor<T> {
     }
 }
 
+impl Factor<num_complex::Complex64> {
+    /// The factors rearranged for selected entries of the inverse: `L` by columns and `U` by
+    /// rows, both without their diagonals.
+    pub fn sparse_inverse(&self) -> SparseInverse {
+        type C = num_complex::Complex64;
+        let n = self.n;
+        let (l, u) = (self.lu.l_factor_unsorted(), self.lu.u_factor_unsorted());
+        let mut l_ptr = vec![0];
+        let (mut l_idx, mut l_val) = (Vec::new(), Vec::new());
+        let mut diag = vec![C::new(0.0, 0.0); n];
+        let mut rows: Vec<Vec<(usize, C)>> = vec![Vec::new(); n];
+        for (j, d) in diag.iter_mut().enumerate() {
+            for (&i, &v) in l.row_idx_of_col_raw(j).iter().zip(l.val_of_col(j)) {
+                if i != j {
+                    l_idx.push(i);
+                    l_val.push(v);
+                }
+            }
+            l_ptr.push(l_idx.len());
+            for (&i, &v) in u.row_idx_of_col_raw(j).iter().zip(u.val_of_col(j)) {
+                if i == j {
+                    *d = v;
+                } else {
+                    rows[i].push((j, v));
+                }
+            }
+        }
+        let mut u_ptr = vec![0];
+        let (mut u_idx, mut u_val) = (Vec::new(), Vec::new());
+        for row in rows {
+            for (j, v) in row {
+                u_idx.push(j);
+                u_val.push(v);
+            }
+            u_ptr.push(u_idx.len());
+        }
+        SparseInverse {
+            n,
+            l_ptr,
+            l_idx,
+            l_val,
+            u_ptr,
+            u_idx,
+            u_val,
+            diag,
+            row_perm_inv: self.row_perm_inv.clone(),
+            col_perm_inv: self.col_perm_inv.clone(),
+        }
+    }
+}
+
+/// Selected entries of `A⁻¹` from `P·A·Q = L·U` by the sparse vector method (Tinney,
+/// Brandwajn & Chan 1985, IEEE TPAS 104(2)): `(A⁻¹)_rc = (U⁻ᵀ·e_r')ᵀ·(L⁻¹·e_c')` with `r'`, `c'`
+/// the permuted indices. Both vectors are sparse, so an entry costs the nonzeros on two
+/// elimination paths rather than two full triangular solves; the paths are followed in
+/// increasing order from a heap (the reach of Gilbert & Peierls 1988, SIAM J. Sci. Stat.
+/// Comput. 9(5)).
+pub(crate) struct SparseInverse {
+    n: usize,
+    l_ptr: Vec<usize>,
+    l_idx: Vec<usize>,
+    l_val: Vec<num_complex::Complex64>,
+    u_ptr: Vec<usize>,
+    u_idx: Vec<usize>,
+    u_val: Vec<num_complex::Complex64>,
+    diag: Vec<num_complex::Complex64>,
+    row_perm_inv: Vec<usize>,
+    col_perm_inv: Vec<usize>,
+}
+
+/// Work vectors of [`SparseInverse::block`], reused across calls.
+#[derive(Default)]
+pub(crate) struct SparseScratch {
+    columns: Vec<(Vec<num_complex::Complex64>, Vec<usize>)>,
+    row: (Vec<num_complex::Complex64>, Vec<usize>),
+    queued: Vec<bool>,
+    heap: std::collections::BinaryHeap<core::cmp::Reverse<usize>>,
+    next: Vec<usize>,
+}
+
+impl SparseInverse {
+    /// The block `(A⁻¹)_ij` for `i`, `j` in `idx`, row-major.
+    pub fn block(&self, idx: &[usize], scratch: &mut SparseScratch) -> Vec<num_complex::Complex64> {
+        type C = num_complex::Complex64;
+        let n = self.n;
+        let m = idx.len();
+        scratch.queued.resize(n, false);
+        while scratch.columns.len() < m {
+            scratch.columns.push((Vec::new(), Vec::new()));
+        }
+        // y_c = L⁻¹·e_c' (unit lower: scatter along the columns of L).
+        for (k, &c) in idx.iter().enumerate() {
+            let (y, touched) = &mut scratch.columns[k];
+            y.resize(n, C::new(0.0, 0.0));
+            let start = self.row_perm_inv[c];
+            y[start] = C::new(1.0, 0.0);
+            Self::reach(
+                start,
+                &mut scratch.queued,
+                &mut scratch.heap,
+                &mut scratch.next,
+                touched,
+                |j, next| {
+                    let yj = y[j];
+                    for p in self.l_ptr[j]..self.l_ptr[j + 1] {
+                        let i = self.l_idx[p];
+                        y[i] -= self.l_val[p] * yj;
+                        next.push(i);
+                    }
+                },
+            );
+        }
+        let mut out = vec![C::new(0.0, 0.0); m * m];
+        for (a, &r) in idx.iter().enumerate() {
+            // w = U⁻ᵀ·e_r' (Uᵀ lower: scatter along the rows of U).
+            let (w, touched) = &mut scratch.row;
+            w.resize(n, C::new(0.0, 0.0));
+            let start = self.col_perm_inv[r];
+            w[start] = C::new(1.0, 0.0);
+            Self::reach(
+                start,
+                &mut scratch.queued,
+                &mut scratch.heap,
+                &mut scratch.next,
+                touched,
+                |j, next| {
+                    w[j] /= self.diag[j];
+                    let wj = w[j];
+                    for p in self.u_ptr[j]..self.u_ptr[j + 1] {
+                        let i = self.u_idx[p];
+                        w[i] -= self.u_val[p] * wj;
+                        next.push(i);
+                    }
+                },
+            );
+            for (b, (y, _)) in scratch.columns[..m].iter().enumerate() {
+                out[a * m + b] = touched.iter().map(|&k| w[k] * y[k]).sum();
+            }
+            for &k in touched.iter() {
+                w[k] = C::new(0.0, 0.0);
+            }
+        }
+        for (y, touched) in &mut scratch.columns[..m] {
+            for &k in touched.iter() {
+                y[k] = C::new(0.0, 0.0);
+            }
+        }
+        out
+    }
+
+    /// Visit the indices reachable from `start` in increasing order; `visit(j, next)` updates
+    /// index `j` and lists the indices it reaches in `next`. `touched` lists every index
+    /// visited.
+    fn reach(
+        start: usize,
+        queued: &mut [bool],
+        heap: &mut std::collections::BinaryHeap<core::cmp::Reverse<usize>>,
+        next: &mut Vec<usize>,
+        touched: &mut Vec<usize>,
+        mut visit: impl FnMut(usize, &mut Vec<usize>),
+    ) {
+        touched.clear();
+        heap.clear();
+        heap.push(core::cmp::Reverse(start));
+        queued[start] = true;
+        while let Some(core::cmp::Reverse(j)) = heap.pop() {
+            touched.push(j);
+            next.clear();
+            visit(j, next);
+            for &i in next.iter() {
+                if !queued[i] {
+                    queued[i] = true;
+                    heap.push(core::cmp::Reverse(i));
+                }
+            }
+        }
+        for &j in touched.iter() {
+            queued[j] = false;
+        }
+    }
+}
+
 /// The unknowns per block.
 const B: usize = 4;
 
@@ -842,6 +1024,42 @@ mod tests {
         let r0 = C::new(2.0, 1.0) * x[0] - x[1];
         let r1 = -x[0] + C::new(2.0, 0.0) * x[1];
         assert!((r0 - C::new(1.0, 0.0)).norm() < 1e-14 && r1.norm() < 1e-14);
+    }
+
+    /// Selected entries of the inverse equal those of full solves, on a sparse non-symmetric
+    /// matrix whose zero diagonal forces row exchanges.
+    #[test]
+    fn sparse_inverse_entries_agree_with_full_solves() {
+        let n = 12;
+        let mut entries = Vec::new();
+        let mut values = Vec::new();
+        for i in 0..n {
+            let d = if i % 4 == 1 { 0.0 } else { 3.0 + i as f64 };
+            entries.push((i, i));
+            values.push(C::new(d, 0.5));
+            for (j, v) in [((i + 1) % n, C::new(-1.0, 0.2)), ((i * 5 + 3) % n, C::new(0.3, -0.7))] {
+                if j != i {
+                    entries.push((i, j));
+                    values.push(v);
+                    entries.push((j, i));
+                    values.push(v * 0.6);
+                }
+            }
+        }
+        let f = Pattern::new(n, &entries).unwrap().factor(&values).unwrap();
+        let inverse = f.sparse_inverse();
+        let mut scratch = SparseScratch::default();
+        for idx in [vec![0usize, 1, 2], vec![7, 3], vec![11, 5, 9, 1]] {
+            let block = inverse.block(&idx, &mut scratch);
+            for (b, &c) in idx.iter().enumerate() {
+                let mut x = vec![C::new(0.0, 0.0); n];
+                x[c] = C::new(1.0, 0.0);
+                f.solve_vec(&mut x);
+                for (a, &r) in idx.iter().enumerate() {
+                    assert!((block[a * idx.len() + b] - x[r]).norm() < 1e-13, "({r}, {c})");
+                }
+            }
+        }
     }
 
     #[test]

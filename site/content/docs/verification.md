@@ -24,10 +24,9 @@ generator and shunt: its power, per phase in asymmetric solves.
 | Asymmetric, every grid | 5e-7 pu voltage, 4e-7 rad angle, 6e-7 relative power |
 
 Deviations above 1e-10 occur only in unbalanced grids with a Dyn or Yyn transformer that
-draws magnetising current; every other asymmetric case agrees to 4e-11 pu. This is a
-modelling difference, not an error: the two tools place the
-magnetising branch of a three-phase transformer differently in the zero sequence (gridflow
-splits it over both sides of each phase unit). The test tolerance is 1e-6 pu.
+draws magnetising current: the tools place the zero-sequence magnetising branch differently
+(gridflow splits it over both sides of each phase unit). Every other asymmetric case agrees
+to 4e-11 pu; the test tolerance is 1e-6 pu.
 
 ### State estimation
 
@@ -62,6 +61,56 @@ unbalanced grid (asymmetric), an HV/MV + MV/LV cascade, each with `band`, `lowes
 
 The benchmark's 8760-scenario regulated batch checks the positions against Power Grid
 Model's as well.
+
+### Short circuit
+
+Power Grid Model's IEC 60909 calculation runs on three grids: an MV/LV grid with a Dyn5
+transformer, an LV feeder and a 20 kV ring with two sources. Every node is faulted with
+each fault type and phase choice, bolted and through a fault impedance, for maximum
+currents and, on the single-level grids, for minimum currents. The grids have no shunts or
+line capacitance, and `K_T` is off, so both tools solve the same equations.
+
+| | Largest deviation |
+|---|---|
+| Fault current per conductor, 1908 values | 2e-7 relative |
+
+### Hosting capacity
+
+A bisection over Power Grid Model power flows gives the reference: 60 halvings per node,
+the probe a constant-power load. The grid is a 10.5 kV feeder with a 400 kVA Dyn5
+transformer and a ten-node LV tree with loads. Every node except the source node is
+studied for generation at cos φ 1 and 0.95 and for load, with the 0.9–1.1 pu band and
+loading 1 (as current over rated current in both tools).
+
+| | Largest deviation |
+|---|---|
+| Capacity, 36 values | 1.5e-6 relative |
+| Binding limit and branch | equal in every case |
+
+The deviation is that of the branch currents: a loading-limited capacity moves one to one
+with the current.
+
+### Sensitivities
+
+The reference is central differences of Power Grid Model power flows: a probe load per
+site at ±h and ±h/2, with h = 10 W at 400 V scaled with the voltage level, combined by
+Richardson extrapolation, power flows to 1e-12. The grids are the hosting-capacity feeder
+(symmetric, 12 sites) and the unbalanced MV/LV grid (asymmetric, 32 sites, three-phase
+probes). Every phase voltage and branch loading is compared, per watt and per var.
+
+| | Largest deviation, of the column's largest entry |
+|---|---|
+| Symmetric, 12 sites | 1.2e-8 |
+| Asymmetric, 32 sites | 5.9e-7 |
+
+Grids Power Grid Model cannot express are compared with central differences of gridflow's
+own power flow, three sites each, per watt and per var:
+- a multi-earthed four-wire feeder;
+- single-phase sites on a four-wire feeder;
+- the inverter-control feeder.
+
+They agree within 1e-5 of the column's largest entry. Where conductors of a branch carry
+equal currents, the loading has a kink, and the comparison is with the forward difference.
 
 ## Against OpenDSS
 
@@ -98,8 +147,19 @@ regulator keeps the feeder head at 10.3 kV ± 150 V; Power Grid Model runs `any_
 A state estimate of the same feeder has a voltage sensor at the root and a power sensor on
 every load; its batch varies the measured powers. In those rows the last column is Power
 Grid Model's iterative-linear estimator. A single estimate of a fresh grid includes
-building the estimator; later estimates of the same grid reuse it and take about 0.6 ms in
+building the estimator; later estimates of the same grid reuse it and take about 0.5 ms in
 Rust.
+
+The short-circuit row is gridflow's whole table: every node, every fault type and phase
+choice, with peak and thermal currents. Power Grid Model computes the three-phase fault at
+every node as a batch.
+
+The hosting-capacity row is generation at every node to a tolerance of 1e-3, with the
+loading limit at 1.5 because the feeder head carries 109 % in the base case. Power Grid
+Model has no hosting-capacity calculation.
+
+The sensitivities row covers every node of the feeder: 1000 sites, a watt and a var each,
+every phase voltage and branch loading.
 
 A single solve of a fresh grid includes assembling the network and ordering its matrix;
 later solves of the same grid reuse both and take about 0.2 ms in Rust. Batches gain most:

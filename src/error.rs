@@ -20,7 +20,7 @@ pub enum Error {
     },
     /// The input is larger than a configured limit.
     Limit {
-        /// What was counted: `bytes`, `elements` or `scenarios`.
+        /// What was counted: `bytes`, `elements`, `scenarios` or `sensitivity entries`.
         what: &'static str,
         /// The limit.
         limit: u64,
@@ -161,16 +161,19 @@ pub enum SolveMethod {
     Newton,
     /// Weighted least squares state estimation (Gauss–Newton).
     Wls,
+    /// A short circuit by the equivalent voltage source method (linear, no iterations).
+    ShortCircuit,
 }
 
 impl SolveMethod {
-    /// `fixed_point` or `newton`.
+    /// `fixed_point`, `newton`, `wls` or `short_circuit`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             SolveMethod::FixedPoint => "fixed_point",
             SolveMethod::Newton => "newton",
             SolveMethod::Wls => "wls",
+            SolveMethod::ShortCircuit => "short_circuit",
         }
     }
 }

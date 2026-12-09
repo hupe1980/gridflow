@@ -40,7 +40,7 @@ default, and `"inf"` strings are accepted.
 | `sym_power_sensor`, `asym_power_sensor` | power measurements on a branch side or an appliance; `power_sigma` is the apparent-power deviation, split equally over P and Q; `p_sigma`, `q_sigma` override it |
 | `sym_current_sensor`, `asym_current_sensor` | current magnitude measurements (`i_angle_sigma` must be `inf`) |
 | `transformer_tap_regulator` | a [tap regulator](@/docs/regulation.md) (`control_side`, `u_set`, `u_band`, line-drop compensation, `status`) |
-| `fault` | read and ignored: it does not take part in a power flow |
+| `fault` | read and ignored: [short circuit](@/docs/short-circuit.md) calculates every node and fault type; the page maps the fields |
 
 Batch updates (`"type": "update"`, `"is_batch": true`) change `status`, `p_specified` and
 `q_specified` of loads and generators and `u_ref` and `u_ref_angle` of sources, dense or

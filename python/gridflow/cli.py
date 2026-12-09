@@ -1,0 +1,281 @@
+"""The ``gridflow`` command: every calculation of the package from the shell.
+
+    gridflow solve grid.json                       # node voltages as a table
+    gridflow solve grid.json --table branches -f csv > branches.csv
+    gridflow solve grid.json --batch update.json   # Power Grid Model batch update
+    gridflow hosting-capacity grid.json --max-change 0.03
+
+Output is an aligned table on a terminal and CSV otherwise (``--format`` chooses); complex
+columns become ``_re`` and ``_im`` columns. A grid that cannot be loaded or solved prints
+every problem to stderr and exits with status 1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import sys
+from collections.abc import Sequence
+from typing import Any, TextIO
+
+import numpy as np
+
+from . import Error, Grid, Table, __version__, load, read_text
+
+_BATCH_TABLES = ("nodes", "branches", "appliances", "regulators")
+_SOLUTION_TABLES = ("nodes", "branches", "conductors", "appliances", "connections", "regulators")
+
+
+def _records(table: Table) -> tuple[list[str], list[list[Any]]]:
+    """Column names and rows, complex columns split into real and imaginary parts."""
+    names: list[str] = []
+    columns: list[Any] = []
+    for name, column in table._records().items():
+        if np.iscomplexobj(column):
+            names += [f"{name}_re", f"{name}_im"]
+            columns += [column.real, column.imag]
+        else:
+            names.append(name)
+            columns.append(column)
+    rows = [[_plain(c[i]) for c in columns] for i in range(len(columns[0]) if columns else 0)]
+    return names, rows
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, float):
+        return "" if math.isnan(value) else f"{value:.6g}"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def write(table: Table, fmt: str, out: TextIO) -> None:
+    """Write a table as ``table`` (aligned), ``csv`` or ``json`` (records; NaN as null)."""
+    names, rows = _records(table)
+    if fmt == "csv":
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(names)
+        for row in rows:
+            writer.writerow(["" if isinstance(v, float) and math.isnan(v) else v for v in row])
+    elif fmt == "json":
+        records = [
+            {
+                n: None if isinstance(v, float) and math.isnan(v) else v
+                for n, v in zip(names, row, strict=True)
+            }
+            for row in rows
+        ]
+        json.dump(records, out, indent=1)
+        out.write("\n")
+    else:
+        cells = [names] + [[_text(v) for v in row] for row in rows]
+        widths = [max(len(r[i]) for r in cells) for i in range(len(names))]
+        numeric = [all(_numeric(r[i]) for r in cells[1:]) for i in range(len(names))]
+        for r in cells:
+            out.write(
+                "  ".join(
+                    c.rjust(w) if num else c.ljust(w)
+                    for c, w, num in zip(r, widths, numeric, strict=True)
+                ).rstrip()
+                + "\n"
+            )
+
+
+def _numeric(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return text == ""
+    return True
+
+
+def _ids(text: str) -> list[int]:
+    try:
+        return [int(x) for x in text.split(",") if x.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a comma-separated list of ids: {text!r}") from None
+
+
+def _matrix(rows: Table, sites: Any, matrix: Any) -> Table:
+    """A sensitivity matrix in wide form: the row labels, then one column per site."""
+    columns = dict(rows)
+    for c, site in enumerate(sites):
+        columns[str(int(site))] = matrix[:, c]
+    return Table(columns)
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="gridflow",
+        description="Power flow, state estimation, short circuit, hosting capacity and "
+        "sensitivities for distribution grids. GRID is gridflow JSON or Power Grid Model "
+        "input JSON (detected).",
+    )
+    p.add_argument("--version", action="version", version=f"gridflow {__version__}")
+    sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def command(name: str, help: str) -> argparse.ArgumentParser:
+        c = sub.add_parser(name, help=help, description=help)
+        c.add_argument("grid", metavar="GRID", help="grid file (gridflow or Power Grid Model JSON)")
+        c.add_argument(
+            "-f",
+            "--format",
+            choices=("table", "csv", "json"),
+            help="output format (default: table on a terminal, csv otherwise)",
+        )
+        c.add_argument("-o", "--output", metavar="FILE", help="write to FILE instead of stdout")
+        return c
+
+    def solver(c: argparse.ArgumentParser, method: bool = True, taps: bool = True) -> None:
+        c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
+        if method:
+            c.add_argument("--method", choices=("auto", "fixed_point", "newton"), default="auto")
+        if taps:
+            c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
+        c.add_argument("--tolerance", type=float, default=1e-8, help="per unit (default 1e-8)")
+
+    c = sub.add_parser("check", help="validate a grid and report every problem")
+    c.add_argument("grid", metavar="GRID")
+
+    c = command("solve", "solve the power flow and print a result table")
+    c.add_argument("--table", choices=_SOLUTION_TABLES, default="nodes")
+    c.add_argument(
+        "--batch",
+        metavar="UPDATE",
+        help="Power Grid Model batch update JSON: solve every scenario (long form, "
+        "with a scenario column)",
+    )
+    c.add_argument("--threads", type=int, help="worker threads for --batch (default: all)")
+    solver(c)
+
+    c = command("estimate", "estimate the state from the grid's measurements")
+    c.add_argument("--table", choices=("measurements", *_SOLUTION_TABLES), default="measurements")
+    c.add_argument("--pseudo-sigma", type=float, default=0.5, help="relative (default 0.5)")
+    solver(c, method=False, taps=False)
+
+    c = command("short-circuit", "IEC 60909 short-circuit currents at every node")
+    c.add_argument("--case", choices=("max", "min"), default="max")
+    c.add_argument("--nodes", type=_ids, help="comma-separated node ids (default: all)")
+
+    c = command("hosting-capacity", "largest generation or load per node within limits")
+    c.add_argument("--direction", choices=("generation", "load"), default="generation")
+    c.add_argument("--phase", choices=("a", "b", "c"), help="single-phase unit on this phase")
+    c.add_argument("--cos-phi", type=float, default=1.0)
+    c.add_argument("--u-min", type=float, default=0.9, help="per unit (default 0.9)")
+    c.add_argument("--u-max", type=float, default=1.1, help="per unit (default 1.1)")
+    c.add_argument("--max-change", type=float, help="largest voltage change, per unit")
+    c.add_argument("--max-loading", type=float, default=1.0)
+    c.add_argument("--nodes", type=_ids, help="comma-separated node ids (default: all)")
+    c.add_argument("--together", action="store_true", help="the same power at every node at once")
+    c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
+
+    c = command("sensitivities", "voltage or loading derivatives per watt or var at each node")
+    c.add_argument(
+        "--of",
+        choices=("du_dp", "du_dq", "dloading_dp", "dloading_dq"),
+        default="du_dp",
+        help="the matrix: rows as labels, one column per site (default du_dp, V/W)",
+    )
+    c.add_argument("--nodes", type=_ids, help="comma-separated site ids (default: all)")
+    c.add_argument("--phase", choices=("a", "b", "c"), help="single-phase sites on this phase")
+    c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
+    c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
+    return p
+
+
+def _run(args: argparse.Namespace) -> Table | None:
+    grid: Grid = load(args.grid)
+    if args.command == "check":
+        model = json.loads(grid.to_json())
+        counts = ", ".join(f"{len(v)} {k}" for k, v in model.items() if isinstance(v, list) and v)
+        print(f"{args.grid}: valid ({counts})")
+        return None
+    if args.command == "solve":
+        options: dict[str, Any] = {
+            "symmetry": args.symmetry,
+            "method": args.method,
+            "tolerance": args.tolerance,
+            "taps": args.taps,
+        }
+        if args.batch:
+            batch = grid.solve_batch(read_text(args.batch), threads=args.threads, **options)
+            if not batch.ok.all():
+                failed = np.flatnonzero(~batch.ok)
+                print(
+                    f"warning: {len(failed)} scenarios failed, first {int(failed[0])}: "
+                    f"{batch.error(int(failed[0]))}",
+                    file=sys.stderr,
+                )
+            table: Table = getattr(batch, args.table)
+            return table
+        return getattr(grid.solve(**options), args.table)  # type: ignore[no-any-return]
+    if args.command == "estimate":
+        est = grid.estimate(
+            symmetry=args.symmetry, tolerance=args.tolerance, pseudo_sigma=args.pseudo_sigma
+        )
+        if args.table == "measurements":
+            return est.measurements
+        return getattr(est.solution, args.table)  # type: ignore[no-any-return]
+    if args.command == "short-circuit":
+        return grid.short_circuit(case=args.case, nodes=args.nodes)
+    if args.command == "hosting-capacity":
+        return grid.hosting_capacity(
+            direction=args.direction,
+            phase=args.phase,
+            cos_phi=args.cos_phi,
+            u_min_pu=args.u_min,
+            u_max_pu=args.u_max,
+            max_change_pu=args.max_change,
+            max_loading=args.max_loading,
+            nodes=args.nodes,
+            together=args.together,
+            taps=args.taps,
+        )
+    s = grid.sensitivities(
+        nodes=args.nodes, phase=args.phase, symmetry=args.symmetry, taps=args.taps
+    )
+    rows = s.voltages if args.of.startswith("du") else s.branches
+    return _matrix(rows, s.sites, getattr(s, args.of))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command line; returns the exit status (0 ok, 1 failed, 2 usage)."""
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.command == "solve" and args.batch and args.table not in _BATCH_TABLES:
+        parser.error(
+            f"--table {args.table} is not available with --batch: {', '.join(_BATCH_TABLES)}"
+        )
+    try:
+        table = _run(args)
+    except Error as e:
+        print(f"error: {e}", file=sys.stderr)  # names every problem and its fix
+        return 1
+    except OSError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if table is None:
+        return 0
+    out: TextIO = (
+        open(args.output, "w", encoding="utf-8", newline="") if args.output else sys.stdout
+    )
+    fmt = args.format or ("table" if out.isatty() else "csv")
+    try:
+        write(table, fmt, out)
+    finally:
+        if out is not sys.stdout:
+            out.close()
+    return 0
+
+
+def main_exit() -> None:
+    """Entry point of the ``gridflow`` script."""
+    sys.exit(main())

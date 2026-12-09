@@ -81,6 +81,17 @@ solution.nodes.to_pandas()               # node, terminal, voltage, u, u_pu, ang
 Result tables are mappings of column name to NumPy array; `to_pandas()` and `to_polars()`
 convert them.
 
+## Command line
+
+The Python package also installs a `gridflow` command:
+
+```sh
+gridflow solve feeder.json                     # node voltages as an aligned table
+gridflow solve feeder.json --table branches -f csv > branches.csv
+```
+
+The [command line](@/docs/cli.md) guide lists every command and option.
+
 ## Results
 
 | Table | Rows | Columns |

@@ -1,5 +1,6 @@
-//! Power flow and state estimation for distribution grids in pure Rust: symmetric and
-//! unbalanced, radial and meshed, three- and four-wire, from medium to low voltage.
+//! Power flow, state estimation, short-circuit currents and hosting capacity for
+//! distribution grids in pure Rust: symmetric and unbalanced, radial and meshed, three- and four-wire, from medium to
+//! low voltage.
 //!
 //! ```
 //! use gridflow::{Grid, Options, Terminal};
@@ -16,14 +17,19 @@
 //! terminals (a, b, c, n); neutral and earthing are modelled, never assumed. Generators can
 //! follow a grid-code [`Control`](model::Control) (cos φ, cos φ(P), Q(U), P(U)); a
 //! [`Regulator`] moves a transformer's tap to hold a voltage band ([`Taps`]).
-//! [`Grid::estimate`] finds the state that best fits the grid's measurements. A result either
-//! converged within the tolerance or is an [`Error`] that says why.
+//! [`Grid::estimate`] finds the state that best fits the grid's measurements;
+//! [`Grid::short_circuit`] and [`Grid::fault`] give IEC 60909 short-circuit currents;
+//! [`Grid::hosting_capacity`] the largest generation or load per node within voltage and
+//! loading limits; [`Grid::sensitivities`] how voltages and loadings respond to power at each
+//! node. A result either converged within the tolerance or is an [`Error`] that
+//! says why.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod dense;
 mod error;
 mod estimate;
+mod hosting;
 mod limits;
 mod linalg;
 pub mod model;
@@ -31,18 +37,25 @@ mod network;
 mod pgm;
 mod regulate;
 mod results;
+mod sensitivity;
+mod short_circuit;
 mod solve;
 pub mod units;
 mod validate;
 
 pub use error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
 pub use estimate::{Estimate, MeasurementTable, Quantity};
+pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
 pub use limits::Limits;
 pub use model::{ElementKind, Id, Model, Regulator, Side, Terminal};
 pub use num_complex::Complex64;
 pub use regulate::{RegulatorState, RegulatorTable};
 pub use results::{
     ApplianceTable, BatchFlows, BatchNodes, BranchTable, ConductorTable, ConnectionTable, NodeTable, Solution,
+};
+pub use sensitivity::{Sensitivities, SensitivityOptions};
+pub use short_circuit::{
+    Fault, FaultCase, FaultKind, FaultSolution, ShortCircuitOptions, ShortCircuitTable, TerminalSet,
 };
 pub use solve::batch::{Batch, MeasurementProfile, Profile, SourceProfile};
 pub use solve::{Method, Options, Symmetry, Taps};
@@ -51,6 +64,15 @@ use network::{Mode, Topology};
 use solve::{Case, Prepared};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+
+/// A converged state with the network (at the final tap positions) and case it belongs to.
+pub(crate) struct State {
+    pub(crate) prep: Arc<Prepared>,
+    pub(crate) case: Case,
+    symmetry: Symmetry,
+    pub(crate) converged: solve::Converged,
+    regulators: RegulatorTable,
+}
 
 /// A validated grid, ready to solve.
 ///
@@ -241,6 +263,54 @@ impl Grid {
         })
     }
 
+    /// Short-circuit currents by the equivalent voltage source method of IEC 60909-0: at every
+    /// energized node (or [`ShortCircuitOptions::nodes`]) and for every fault type, the
+    /// initial current `I_k''`, the peak current `i_p` and the thermal equivalent current
+    /// `I_th` of the worst faulted phase, maximum or minimum ([`FaultCase`]). Faults are
+    /// solved in the conductors as modelled, neutral and earthing included.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for invalid options (every problem at once), an unknown node, or a
+    /// node whose fault has no current path; the network errors of [`Grid::solve`] in an
+    /// asymmetric solve.
+    pub fn short_circuit(&self, options: &ShortCircuitOptions) -> Result<ShortCircuitTable, Error> {
+        short_circuit::ShortCircuit::new(&self.inner.model, options)?.table()
+    }
+
+    /// One fault in detail: the currents into the fault and the grid's tables during it.
+    /// [`ShortCircuitOptions::case`] sets the voltage factor and corrections; the nodes and
+    /// kinds of the options are not used.
+    ///
+    /// # Errors
+    /// As [`Grid::short_circuit`], and for a node that does not exist, is not energized or
+    /// lacks a faulted terminal.
+    pub fn fault(&self, fault: &Fault, options: &ShortCircuitOptions) -> Result<FaultSolution, Error> {
+        short_circuit::ShortCircuit::new(&self.inner.model, options)?.fault(fault)
+    }
+
+    /// Hosting capacity: per node, the largest added generation or load such that every
+    /// phase voltage stays within its band (and its allowed change) and every rated branch
+    /// within its loading limit, each capacity a converged power flow (see
+    /// [`HostingOptions`]). Inverter controls and tap regulators act as in [`Grid::solve`].
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for invalid options (every problem at once); the errors of
+    /// [`Grid::solve`] when the base case does not solve; [`Error::Unsupported`] naming the
+    /// nodes whose search did not close within its round limit (bounded by construction).
+    ///
+    /// ```
+    /// use gridflow::{Grid, HostingOptions};
+    ///
+    /// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+    /// let pv = grid.hosting_capacity(&HostingOptions::default())?;
+    /// let r = pv.row(3).unwrap();
+    /// println!("{:.0} kW, {}", pv.p_w[r] / 1e3, pv.limit[r].as_str());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn hosting_capacity(&self, options: &HostingOptions) -> Result<HostingTable, Error> {
+        hosting::hosting_capacity(self, options)
+    }
+
     /// Solve the power flow, with every tap [`Regulator`] choosing its position
     /// ([`Options::taps`]): each round is a converged power flow at given positions, and the
     /// result is the power flow at the positions reported in [`Solution::regulators`].
@@ -253,6 +323,40 @@ impl Grid {
     /// converged (at any tried tap position); [`Error::Regulation`] when regulators do not
     /// settle within their bound.
     pub fn solve(&self, options: &Options) -> Result<Solution, Error> {
+        let s = self.solve_state(options)?;
+        Ok(self.solution_of(&s, options.tolerance))
+    }
+
+    pub(crate) fn solution_of(&self, s: &State, tolerance: f64) -> Solution {
+        self.solution(&s.prep, &s.case, s.symmetry, tolerance, s.converged.clone(), s.regulators.clone())
+    }
+
+    /// Sensitivities at the operating point of [`Grid::solve`]: per site node, the derivative
+    /// of every phase voltage and every branch loading with respect to the active and reactive
+    /// power consumed there (see [`SensitivityOptions`]). One factorization of the power-flow
+    /// Jacobian serves all sites; inverter controls respond, tap positions are held.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for an unknown node, a node without the phase, or a single phase
+    /// with a symmetric solve; the errors of [`Grid::solve`]; [`Error::Limit`] when the
+    /// matrices would exceed 10⁸ entries (choose fewer sites); [`Error::Unsupported`] when
+    /// the Jacobian at the operating point is singular (the voltage-collapse point).
+    ///
+    /// ```
+    /// use gridflow::{Grid, SensitivityOptions, Terminal};
+    ///
+    /// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+    /// let s = grid.sensitivities(&SensitivityOptions::default())?;
+    /// let (c, r) = (s.column(3).unwrap(), s.row(3, Terminal::A).unwrap());
+    /// println!("{:.2} V per kW", -1e3 * s.du_dp[c * s.rows() + r]); // feed-in raises the voltage
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn sensitivities(&self, options: &SensitivityOptions) -> Result<Sensitivities, Error> {
+        sensitivity::sensitivities(self, options)
+    }
+
+    /// The converged state of [`Grid::solve`] with the network and case it belongs to.
+    pub(crate) fn solve_state(&self, options: &Options) -> Result<State, Error> {
         options.check()?;
         let model = &self.inner.model;
         let symmetry = options.symmetry.resolve(model);
@@ -265,7 +369,7 @@ impl Grid {
             } else {
                 regulate::Search::held(model, &prep.network, &case.fixed, &converged.v)
             };
-            return Ok(self.solution(&prep, &case, symmetry, options.tolerance, converged, regulators));
+            return Ok(State { prep, case, symmetry, converged, regulators });
         };
         let mut state = search.start();
         loop {
@@ -277,7 +381,7 @@ impl Grid {
             state.remember(&converged);
             if let regulate::Next::Done = search.advance(&mut state, &u)? {
                 let regulators = regulate::Search::table(model, Some(&search), Some(&state), &u);
-                return Ok(self.solution(&prep, &case, symmetry, options.tolerance, converged, regulators));
+                return Ok(State { prep, case, symmetry, converged, regulators });
             }
             prep = self.prepared_at(symmetry, &search, &state)?;
             case = Case::base(&prep.network, model);
@@ -713,6 +817,40 @@ impl BatchSolution {
             }
             all
         })
+    }
+
+    /// `f` of every converged scenario's node voltages (V, in the rows of
+    /// [`BatchSolution::nodes`]) and branch loadings (in the rows of [`BatchFlows`]), on the
+    /// batch's threads; `None` where the scenario failed. No other table is built.
+    pub(crate) fn map_states<T: Send>(&self, f: impl Fn(&[Complex64], &[f64]) -> T + Sync) -> Vec<Option<T>> {
+        let model = &self.grid.inner.model;
+        let base = self.plan.fixed(usize::MAX);
+        let mut out = solve::batch::par_blocks(self.results.len(), self.threads, |range| {
+            let (mut voltage, mut loading) = (Vec::new(), Vec::new());
+            range
+                .map(|k| {
+                    let c = self.results[k].as_ref().ok()?;
+                    let own = match self.estimated.get(k).and_then(|e| e.as_ref()) {
+                        Some((case, _)) => Some(case.fixed.clone()),
+                        None => self.plan.changes_sources().then(|| self.plan.fixed(k)),
+                    };
+                    let fixed = own.as_ref().unwrap_or(&base);
+                    let net = &self.prep(k).network;
+                    voltage.clear();
+                    voltage.extend(
+                        net.rows
+                            .iter()
+                            .map(|row| solve::pin_voltage(row.pin, &c.v, fixed) * row.base * row.rotation),
+                    );
+                    loading.clear();
+                    results::loadings(net, model, fixed, &c.v, &mut loading);
+                    Some(f(&voltage, &loading))
+                })
+                .collect()
+        });
+        // A worker that stopped leaves its scenarios out: mark them failed.
+        out.resize_with(self.results.len(), || None);
+        out
     }
 
     /// Node voltages of every scenario, keyed like [`Solution::nodes`]; NaN for scenarios that

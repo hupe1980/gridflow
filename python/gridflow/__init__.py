@@ -1,4 +1,6 @@
-"""Power flow and state estimation for distribution grids, backed by the Rust crate ``gridflow``.
+"""Power flow, state estimation, short circuit, hosting capacity and sensitivities for
+distribution grids, backed by the Rust
+crate ``gridflow``.
 
     >>> import gridflow
     >>> grid = gridflow.load("examples/feeder.json")  # doctest: +SKIP
@@ -8,16 +10,18 @@
 
 Grids load from gridflow JSON or Power Grid Model input JSON; every problem of a grid is
 reported at once as a :class:`gridflow.Error`. Tap regulators choose their positions in
-``Grid.solve``. ``Grid.estimate`` turns the grid's
-measurements into an :class:`Estimate`. Results are :class:`Table` objects whose columns are
-NumPy arrays.
+``Grid.solve``. ``Grid.estimate`` turns the grid's measurements into an :class:`Estimate`.
+``Grid.short_circuit`` and ``Grid.fault`` compute short-circuit currents (IEC 60909);
+``Grid.hosting_capacity`` the largest generation or load per node; ``Grid.sensitivities`` how
+voltages and loadings respond to power at each node. Results
+are :class:`Table` objects whose columns are NumPy arrays.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -30,12 +34,27 @@ if TYPE_CHECKING:
     import pandas
     import polars
 
-__all__ = ["BatchSolution", "Error", "Estimate", "Grid", "Solution", "Table", "__version__", "load"]
+__all__ = [
+    "BatchSolution",
+    "Error",
+    "Estimate",
+    "FaultSolution",
+    "Grid",
+    "Sensitivities",
+    "Solution",
+    "Table",
+    "__version__",
+    "load",
+    "read_text",
+]
 
 Symmetry = Literal["auto", "symmetric", "asymmetric"]
 Method = Literal["auto", "fixed_point", "newton"]
 Taps = Literal["band", "lowest", "highest", "hold"]
 Terminal = Literal["a", "b", "c", "n"]
+FaultCase = Literal["max", "min"]
+FaultKind = Literal["three_phase", "two_phase", "two_phase_earth", "phase_earth", "phase_neutral"]
+Direction = Literal["generation", "load"]
 
 _DTYPES = {"f8": "<f8", "i8": "<i8", "c16": "<c16", "bool": "?"}
 
@@ -233,6 +252,105 @@ class Estimate:
         return (
             f"Estimate(J {self.objective:.3g}, {self.degrees_of_freedom} degrees of freedom, "
             f"{self.measurements.rows} measured quantities)"
+        )
+
+
+class FaultSolution:
+    """One fault solved: the currents into the fault and the grid during it."""
+
+    def __init__(self, native: _native.FaultSolution) -> None:
+        self._native = native
+
+    @property
+    def solution(self) -> Solution:
+        """Node, branch, conductor and appliance tables during the fault (method
+        ``short_circuit``); the appliance table lists the sources."""
+        return Solution(self._native.solution())
+
+    @property
+    def currents(self) -> dict[str, complex]:
+        """Per faulted conductor, the current from the grid into the fault (A)."""
+        return {t: complex(re, im) for t, re, im in self._native.currents()}
+
+    @property
+    def ik(self) -> float:
+        """Initial symmetrical short-circuit current ``I_k''`` (A): the largest phase current."""
+        return self._native.ik
+
+    @property
+    def ip(self) -> float:
+        """Peak short-circuit current ``i_p`` (A)."""
+        return self._native.ip
+
+    @property
+    def ith(self) -> float:
+        """Thermal equivalent short-circuit current ``I_th`` (A)."""
+        return self._native.ith
+
+    def __repr__(self) -> str:
+        return f"FaultSolution(ik={self.ik:.6g} A, ip={self.ip:.6g} A)"
+
+
+class Sensitivities:
+    """How phase voltages and branch loadings respond to power consumed at each site, at the
+    operating point of :meth:`Grid.solve`. Matrices are NumPy arrays with one row per voltage
+    (or branch) row and one column per site; generation is negative consumption."""
+
+    def __init__(self, native: _native.Sensitivities) -> None:
+        self._native = native
+        self._sites = _column("i8", native.sites())
+        self._voltages = Table._from_native(native.voltages())
+        self._branches = Table._from_native(native.branches())
+
+    def _matrix(self, name: str, rows: int) -> npt.NDArray[np.float64]:
+        data = _column("f8", self._native.matrix(name))
+        return data.reshape(len(self._sites), rows).T
+
+    @property
+    def sites(self) -> npt.NDArray[np.int64]:
+        """The node of each column."""
+        return self._sites
+
+    @property
+    def voltages(self) -> Table:
+        """The voltage rows: node, terminal (a phase) and u, the phase voltage at the operating
+        point in V (to the neutral where the node has one)."""
+        return self._voltages
+
+    @property
+    def branches(self) -> Table:
+        """The branch rows: id and loading at the operating point (NaN without a rating)."""
+        return self._branches
+
+    @property
+    def du_dp(self) -> npt.NDArray[np.float64]:
+        """∂u/∂P in V/W, shaped (voltage rows, sites)."""
+        return self._matrix("du_dp", self._voltages.rows)
+
+    @property
+    def du_dq(self) -> npt.NDArray[np.float64]:
+        """∂u/∂Q in V/var, shaped (voltage rows, sites)."""
+        return self._matrix("du_dq", self._voltages.rows)
+
+    @property
+    def dloading_dp(self) -> npt.NDArray[np.float64]:
+        """∂loading/∂P in 1/W, shaped (branches, sites)."""
+        return self._matrix("dloading_dp", self._branches.rows)
+
+    @property
+    def dloading_dq(self) -> npt.NDArray[np.float64]:
+        """∂loading/∂Q in 1/var, shaped (branches, sites)."""
+        return self._matrix("dloading_dq", self._branches.rows)
+
+    @property
+    def solution(self) -> Solution:
+        """The power flow at the operating point."""
+        return Solution(self._native.solution())
+
+    def __repr__(self) -> str:
+        return (
+            f"Sensitivities({len(self._sites)} sites, {self._voltages.rows} voltages, "
+            f"{self._branches.rows} branches)"
         )
 
 
@@ -474,14 +592,172 @@ class Grid:
             )
         )
 
+    def short_circuit(
+        self,
+        case: FaultCase = "max",
+        kinds: Iterable[FaultKind] | None = None,
+        nodes: Iterable[int] | None = None,
+        voltage_factor: float | None = None,
+        transformer_correction: bool = True,
+        temperature_c: float = 20.0,
+        duration_s: float = 1.0,
+        fault_r_ohm: float = 0.0,
+        fault_x_ohm: float = 0.0,
+        threads: int | None = None,
+    ) -> Table:
+        """Short-circuit currents by the IEC 60909 equivalent voltage source: one row per node
+        and fault type with ``node``, ``kind``, ``terminals`` (the worst faulted conductors),
+        ``ik``, ``ip`` and ``ith`` in amperes.
+
+        ``case="max"`` takes ``c_max`` and the transformer correction ``K_T``; ``"min"``
+        takes ``c_min`` and conductor resistances at ``temperature_c``. ``voltage_factor``
+        overrides the standard's ``c``. The fault impedance lies between the conductors of a
+        two-conductor fault, from the joined conductors to earth in an earth fault, and from
+        each phase to the star point of a three-phase fault.
+        """
+        return Table._from_native(
+            self._native.short_circuit(
+                case,
+                None if kinds is None else list(kinds),
+                None if nodes is None else [int(n) for n in nodes],
+                voltage_factor,
+                transformer_correction,
+                temperature_c,
+                duration_s,
+                fault_r_ohm,
+                fault_x_ohm,
+                threads,
+            )
+        )
+
+    def hosting_capacity(
+        self,
+        direction: Direction = "generation",
+        phase: Terminal | None = None,
+        cos_phi: float = 1.0,
+        u_min_pu: float = 0.9,
+        u_max_pu: float = 1.1,
+        max_change_pu: float | None = None,
+        max_loading: float = 1.0,
+        nodes: Iterable[int] | None = None,
+        tolerance: float = 1e-3,
+        max_power_w: float = 1e8,
+        together: bool = False,
+        taps: Taps = "band",
+        threads: int | None = None,
+    ) -> Table:
+        """Nodal hosting capacity: per node the largest generation (or load) that keeps every
+        voltage within ``u_min_pu``..``u_max_pu``, the change against the base case within
+        ``max_change_pu`` and every branch loading at most ``max_loading``, each node on its
+        own. One row per node with ``node``, ``p_w``, ``limit`` (``voltage_high``,
+        ``voltage_low``, ``voltage_change``, ``loading``, ``not_converged``, ``max_power`` or
+        ``base_case``), ``element`` (the binding node or branch, -1 for none) and ``terminal``
+        (the binding conductor, empty for none).
+
+        ``phase`` connects a single-phase unit, else every phase of the node. ``cos_phi`` below 1
+        absorbs reactive power for generation and draws it for load. Voltages are phase to
+        neutral where the node has a neutral. The capacity is feasible and within ``tolerance``
+        (relative) of the limit. ``together=True`` adds the same power at every node at once:
+        the uniform penetration a feeder takes, the same on every row.
+        """
+        return Table._from_native(
+            self._native.hosting_capacity(
+                direction,
+                phase,
+                cos_phi,
+                u_min_pu,
+                u_max_pu,
+                max_change_pu,
+                max_loading,
+                None if nodes is None else [int(n) for n in nodes],
+                tolerance,
+                max_power_w,
+                together,
+                taps,
+                threads,
+            )
+        )
+
+    def sensitivities(
+        self,
+        nodes: Iterable[int] | None = None,
+        phase: Terminal | None = None,
+        symmetry: Symmetry = "auto",
+        taps: Taps = "band",
+        threads: int | None = None,
+    ) -> Sensitivities:
+        """Sensitivities at the operating point of :meth:`solve`: per site (every energized
+        node, or ``nodes``), the derivative of every phase voltage and branch loading with
+        respect to the power consumed there, spread over the node's phases or on one
+        ``phase``. One factorization of the power-flow Jacobian serves every site; inverter
+        controls respond and tap positions are held."""
+        return Sensitivities(
+            self._native.sensitivities(
+                None if nodes is None else [int(n) for n in nodes], phase, symmetry, taps, threads
+            )
+        )
+
+    def fault(
+        self,
+        node: int,
+        kind: FaultKind = "three_phase",
+        terminals: str | None = None,
+        case: FaultCase = "max",
+        voltage_factor: float | None = None,
+        transformer_correction: bool = True,
+        temperature_c: float = 20.0,
+        duration_s: float = 1.0,
+        fault_r_ohm: float = 0.0,
+        fault_x_ohm: float = 0.0,
+    ) -> FaultSolution:
+        """One fault in detail: the grid's voltages and branch currents during it.
+
+        ``kind`` sets whether the fault is earthed and its default conductors (``abc``,
+        ``bc``, ``bc``, ``a``, ``an``); ``terminals`` such as ``"ac"`` or ``"cn"`` picks
+        others. Options as for :meth:`short_circuit`.
+        """
+        return FaultSolution(
+            self._native.fault(
+                node,
+                kind,
+                terminals,
+                case,
+                voltage_factor,
+                transformer_correction,
+                temperature_c,
+                duration_s,
+                fault_r_ohm,
+                fault_x_ohm,
+            )
+        )
+
     def __repr__(self) -> str:
         return f"Grid({self._native.element_count()} elements)"
 
 
+# The crate's default input limit (`Limits::bytes`): a larger file is refused before it is
+# read whole.
+_MAX_BYTES = 256 << 20
+
+
+def read_text(path: str | os.PathLike[str]) -> str:
+    """Read an input file, refusing one above the input limit (256 MiB) with
+    :class:`Error` of kind ``limit`` before reading it whole."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read(_MAX_BYTES + 1)
+    if len(text) > _MAX_BYTES:
+        error = Error(
+            f"input has more than {_MAX_BYTES} bytes, more than the limit of {_MAX_BYTES}"
+        )
+        error.kind = "limit"
+        error.problems = []
+        raise error
+    return text
+
+
 def load(path: str | os.PathLike[str]) -> Grid:
     """Read a grid file: gridflow JSON or Power Grid Model input JSON (detected)."""
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
+    text = read_text(path)
     try:
         head = json.loads(text)
     except json.JSONDecodeError:

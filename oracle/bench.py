@@ -2,7 +2,7 @@
 
 Run: uv run --project oracle python oracle/bench.py [--quick]
 Prints a table and writes site/data/bench.json. Both libraries solve the same Power Grid
-Model input; times are the median of repeated runs, construction of the model excluded.
+Model input (power flow, state estimation, short circuit); times are the median of repeated runs, construction of the model excluded.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from power_grid_model import (
     PowerGridModel,
     initialize_array,
 )
-from power_grid_model.enum import TapChangingStrategy
+from power_grid_model.enum import FaultPhase, FaultType, TapChangingStrategy
 from power_grid_model.utils import json_serialize
 
 import gridflow
@@ -188,6 +188,28 @@ def main() -> None:
         "pgm_newton": median_time(pgm_estimate(CalculationMethod.newton_raphson, {C.sym_power_sensor: se_update}, 0, runs=3), 3),
         "pgm_iterative_linear": median_time(pgm_estimate(CalculationMethod.iterative_linear, {C.sym_power_sensor: se_update}, 0, runs=3), 3),
     }
+
+    # Short circuit: gridflow every fault type at every node (maximum currents, worst phase)
+    # in one call; Power Grid Model the three-phase fault at every node as a batch.
+    sc_grid = gridflow.Grid.from_pgm_json(text)
+    fault = initialize_array(DatasetType.input, C.fault, 1)
+    fault["id"], fault["status"], fault["fault_type"], fault["fault_phase"], fault["fault_object"] = 6 * nodes, 1, FaultType.three_phase, FaultPhase.abc, 0
+    fault["r_f"], fault["x_f"] = 0.0, 0.0
+    sc_model = PowerGridModel({**data, C.fault: fault})
+    sc_update = initialize_array(DatasetType.update, C.fault, (nodes, 1))
+    sc_update["id"], sc_update["fault_object"] = 6 * nodes, np.arange(nodes)[:, None]
+    results["short_circuit"] = {
+        "gridflow": median_time(lambda: sc_grid.short_circuit(), 5),
+        "pgm": median_time(lambda: sc_model.calculate_short_circuit(update_data={C.fault: sc_update}, threading=0), 5),
+    }
+
+    # Hosting capacity: generation at every node, each a search over lockstep batches. The
+    # feeder head carries 109 % in the base case, so the loading limit is raised to 150 %.
+    hc_grid = gridflow.Grid.from_pgm_json(text)
+    results["hosting_capacity"] = {"gridflow": median_time(lambda: hc_grid.hosting_capacity(max_loading=1.5), 3)}
+
+    # Sensitivities: voltage and loading derivatives for power at every node, one Jacobian.
+    results["sensitivities"] = {"gridflow": median_time(lambda: hc_grid.sensitivities(), 5)}
 
     machine = {"system": platform.system(), "machine": platform.machine(), "processor": platform.processor(), "cpus": os.cpu_count(), "python": platform.python_version()}
     out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": __import__("power_grid_model").__version__ if hasattr(__import__("power_grid_model"), "__version__") else "1.13.253", "machine": machine, "seconds": results}

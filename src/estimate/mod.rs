@@ -197,6 +197,9 @@ pub(crate) struct Estimator {
     n: usize,
     free: usize,
     rows: Vec<Row>,
+    /// Runs of consecutive rows that read the same unknowns (a connection's P and Q), as
+    /// boundaries into `rows`: one run's gain entries are summed before they are stored.
+    runs: Vec<usize>,
     /// Constraint terms: (complex row = free pin, unknown, coefficient).
     kcl: Vec<(usize, usize, C)>,
     /// Unknown of each source's magnitude, with its fixed pins.
@@ -645,9 +648,13 @@ impl Estimator {
         let mut entries = Vec::with_capacity(
             rows.iter().map(|r| r.vars.len() * (r.vars.len() + 1) / 2).sum::<usize>() + size + 2 * kcl.len(),
         );
-        for r in &rows {
-            for (a, &va) in r.vars.iter().enumerate() {
-                entries.extend(r.vars[..=a].iter().map(|&vb| (va, vb)));
+        let mut runs = vec![0];
+        runs.extend((1..rows.len()).filter(|&k| rows[k].vars != rows[k - 1].vars));
+        runs.push(rows.len());
+        for run in runs.windows(2) {
+            let vars = &rows[run[0]].vars;
+            for (a, &va) in vars.iter().enumerate() {
+                entries.extend(vars[..=a].iter().map(|&vb| (va, vb)));
             }
         }
         entries.extend((0..size).map(|i| (i, i)));
@@ -662,6 +669,7 @@ impl Estimator {
             n,
             free,
             rows,
+            runs,
             kcl,
             sources,
             entries,
@@ -747,29 +755,44 @@ impl Estimator {
         mut kkt: Option<&mut Vec<f64>>,
         scratch: &mut Scratch,
     ) -> f64 {
-        let Scratch { local, grad, diag, cx } = scratch;
+        let Scratch { local, grad, diag, cx, block } = scratch;
         rhs.fill(0.0);
         diag.clear();
         diag.resize(self.n, 0.0);
         if let Some(kkt) = kkt.as_deref_mut() {
             kkt.clear();
         }
-        for (r, (&z, &s)) in self.rows.iter().zip(values.z.iter().zip(&values.sigma)) {
-            local.clear();
-            local.extend(r.vars.iter().map(|&v| x[v]));
-            grad.resize(local.len(), 0.0);
-            let h = r.factor * r.form.value(local, Some(grad));
-            for g in grad.iter_mut() {
-                *g *= r.factor;
-            }
-            let w = 1.0 / (s * s);
-            let e = residual(&r.form, z, h);
-            for (a, &va) in r.vars.iter().enumerate() {
-                rhs[va] += w * grad[a] * e;
-                if let Some(kkt) = kkt.as_deref_mut() {
-                    kkt.extend(grad[..=a].iter().map(|&gb| w * grad[a] * gb));
-                    diag[va] += w * grad[a] * grad[a];
+        for run in self.runs.windows(2) {
+            let vars = &self.rows[run[0]].vars;
+            let m = vars.len();
+            block.clear();
+            block.resize(m * (m + 1) / 2, 0.0);
+            for k in run[0]..run[1] {
+                let (r, z, s) = (&self.rows[k], values.z[k], values.sigma[k]);
+                local.clear();
+                local.extend(vars.iter().map(|&v| x[v]));
+                grad.resize(m, 0.0);
+                let h = r.factor * r.form.value(local, Some(grad));
+                for g in grad.iter_mut() {
+                    *g *= r.factor;
                 }
+                let w = 1.0 / (s * s);
+                let e = residual(&r.form, z, h);
+                let mut at = 0;
+                for (a, &va) in vars.iter().enumerate() {
+                    let wa = w * grad[a];
+                    rhs[va] += wa * e;
+                    if kkt.is_some() {
+                        for (entry, &gb) in block[at..=at + a].iter_mut().zip(&grad[..=a]) {
+                            *entry += wa * gb;
+                        }
+                        diag[va] += wa * grad[a];
+                        at += a + 1;
+                    }
+                }
+            }
+            if let Some(kkt) = kkt.as_deref_mut() {
+                kkt.extend_from_slice(block);
             }
         }
         let c_max = self.kcl.iter().map(|t| t.2.re.abs().max(t.2.im.abs())).fold(0.0, f64::max).max(1e-300);
@@ -1219,6 +1242,8 @@ struct Scratch {
     grad: Vec<f64>,
     diag: Vec<f64>,
     cx: Vec<C>,
+    /// The gain entries of one run of rows.
+    block: Vec<f64>,
 }
 
 fn residual(form: &Form, z: f64, h: f64) -> f64 {

@@ -69,6 +69,47 @@ fn derivative(inj: &Injection, s: C, u: C) -> [[f64; 2]; 2] {
     [[p.re, -m.im], [p.im, m.re]]
 }
 
+/// The real form of `Y_LL`, the constant part of the Jacobian.
+pub(crate) fn admittance_values(prep: &Prepared) -> Vec<f64> {
+    let mut out = Vec::with_capacity(4 * prep.network.y_values.len());
+    for y in &prep.network.y_values {
+        out.extend([y.re, -y.im, y.im, y.re]);
+    }
+    out
+}
+
+/// The Jacobian values at `x`, in the order of [`pattern`]: `Y_LL`, the load derivatives,
+/// then the control couplings.
+pub(crate) fn values_at(
+    prep: &Prepared,
+    case: &Case,
+    x: &[C],
+    base_values: &[f64],
+    effective: &mut Vec<C>,
+    values: &mut Vec<f64>,
+) {
+    let net = &prep.network;
+    values.clear();
+    values.extend_from_slice(base_values);
+    let dynamic = control::has_dynamic(net);
+    let powers: &[C] = if dynamic {
+        control::effective(net, &case.s, &case.status, x, &case.fixed, effective);
+        effective
+    } else {
+        &case.s
+    };
+    for (inj, &s) in net.injections.iter().zip(powers) {
+        let u = pin_voltage(inj.from, x, &case.fixed) - pin_voltage(inj.to, x, &case.fixed);
+        let d = derivative(inj, s, u);
+        for sign in signed_blocks(inj) {
+            values.extend([sign * d[0][0], sign * d[0][1], sign * d[1][0], sign * d[1][1]]);
+        }
+    }
+    if dynamic {
+        control::values(net, &case.s, &case.status, x, &case.fixed, values);
+    }
+}
+
 fn mismatch(prep: &Prepared, case: &Case, v: &[C], inj: &mut [C], f: &mut [C]) -> f64 {
     let net = &prep.network;
     inject(net, case, v, inj);
@@ -102,34 +143,13 @@ pub(crate) fn solve(prep: &Prepared, case: &Case, x0: Vec<C>, tolerance: f64, li
     let mut inj = vec![C::new(0.0, 0.0); n];
     let mut f = vec![C::new(0.0, 0.0); n];
     let mut trial = vec![C::new(0.0, 0.0); n];
-    let mut base_values: Vec<f64> = Vec::with_capacity(4 * net.y_values.len());
-    for y in &net.y_values {
-        base_values.extend([y.re, -y.im, y.im, y.re]);
-    }
+    let base_values = admittance_values(prep);
     let mut values = base_values.clone();
     let mut rhs = vec![0.0f64; 2 * n];
-    let dynamic = control::has_dynamic(net);
     let mut effective = Vec::new();
     let mut norm = mismatch(prep, case, &out.x, &mut inj, &mut f);
     while out.iterations < limit {
-        values.truncate(base_values.len());
-        values.copy_from_slice(&base_values);
-        let powers: &[C] = if dynamic {
-            control::effective(net, &case.s, &case.status, &out.x, &case.fixed, &mut effective);
-            &effective
-        } else {
-            &case.s
-        };
-        for (inj, &s) in net.injections.iter().zip(powers) {
-            let u = pin_voltage(inj.from, &out.x, &case.fixed) - pin_voltage(inj.to, &out.x, &case.fixed);
-            let d = derivative(inj, s, u);
-            for sign in signed_blocks(inj) {
-                values.extend([sign * d[0][0], sign * d[0][1], sign * d[1][0], sign * d[1][1]]);
-            }
-        }
-        if dynamic {
-            control::values(net, &case.s, &case.status, &out.x, &case.fixed, &mut values);
-        }
+        values_at(prep, case, &out.x, &base_values, &mut effective, &mut values);
         let Ok(factor) = pattern.factor(&values) else {
             out.state = State::Failed(StopReason::Singular);
             return out;

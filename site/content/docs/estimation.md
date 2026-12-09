@@ -64,7 +64,7 @@ voltage magnitude is estimated, and its angle is the reference.
 
 The objective `J` is the weighted sum of squared residuals. Without bad data it follows a
 χ² distribution with as many degrees of freedom as the measurements are redundant. The
-**normalized residual** of a measurement is its residual over its own standard deviation.
+**normalized residual** of a measurement is its residual over the standard deviation of that residual.
 The largest one above about 3 points to the bad measurement (`MeasurementTable::worst`).
 A measurement that no other measurement can check (a critical one) has none: NaN.
 

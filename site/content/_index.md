@@ -51,7 +51,7 @@ link = "@/docs/power-grid-model.md"
 
 [[extra.features]]
 title = "Verified on every change"
-text = "Radial and meshed grids against Power Grid Model, four-wire feeders and inverter control against OpenDSS, plus analytic cases. A result is converged or an error that says why."
+text = "Power flow, state estimation, tap regulation, short circuit, hosting capacity and sensitivities against Power Grid Model; four-wire feeders and inverter control against OpenDSS; analytic cases. A result is converged or an error that says why."
 link = "@/docs/verification.md"
 
 [[extra.features]]
@@ -64,9 +64,24 @@ title = "State estimation"
 text = "The grid state from smart meters, feeder and transformer measurements, with schedules for unmetered loads and normalized residuals that point to bad data. One snapshot or a time series."
 link = "@/docs/estimation.md"
 
+[[extra.features]]
+title = "Short circuit"
+text = "IEC 60909 maximum and minimum currents at every node for every fault type, phase to neutral on four-wire feeders included, with peak and thermal currents and the whole grid during one fault."
+link = "@/docs/short-circuit.md"
+
+[[extra.features]]
+title = "Hosting capacity"
+text = "Per node the largest PV system, heat pump or charging point within the voltage band, the voltage rise of VDE-AR-N 4105 and the loading, single- or three-phase, exact to a tolerance from batched power flows."
+link = "@/docs/hosting-capacity.md"
+
+[[extra.features]]
+title = "Sensitivities and command line"
+text = "How every phase voltage and loading responds to a watt or var at each node, from one factorization of the power-flow Jacobian. Every calculation also runs from the shell: gridflow solve grid.json."
+link = "@/docs/sensitivities.md"
+
 [[extra.faq]]
 q = "What is gridflow?"
-a = "gridflow is an open-source power-flow and state-estimation library for distribution grids, written in Rust with a Python package. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
+a = "gridflow is an open-source library for power flow, state estimation, short-circuit currents, hosting capacity and sensitivities in distribution grids, written in Rust with a Python package and a command line. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
 
 [[extra.faq]]
 q = "What is it for?"
@@ -78,11 +93,11 @@ a = "gridflow reads the Power Grid Model input and batch update format and is te
 
 [[extra.faq]]
 q = "How fast is it?"
-a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.77 s on one core and 0.13 s on fourteen, against 2.4 s and 0.32 s for Power Grid Model's faster method on the same machine. A single solve takes about 0.5 ms, slightly faster than Power Grid Model, and a year of hourly state estimates 0.55 s, on a par with its fastest estimator. The verification page has the setup and the script to reproduce it."
+a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.76 s on one core and 0.12 s on fourteen, against 2.4 s and 0.26 s for Power Grid Model's faster method on the same machine. A single solve takes about 0.5 ms; a year of hourly state estimates takes 0.51 s, against 0.58 s for Power Grid Model's fastest estimator; every fault type at every node takes 7 ms, against 16 ms for Power Grid Model's three-phase faults alone; the hosting capacity of every node takes 0.11 s. The verification page has the setup and the script to reproduce it."
 
 [[extra.faq]]
 q = "How do I know the results are right?"
-a = "Every change is tested against Power Grid Model (twelve grids symmetric and asymmetric, state estimation, tap regulation) and OpenDSS (four-wire feeders, inverter control), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
+a = "Every change is tested against Power Grid Model (twelve grids symmetric and asymmetric, state estimation, tap regulation, short circuit, hosting capacity, sensitivities) and OpenDSS (four-wire feeders, inverter control), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
 
 [[extra.faq]]
 q = "Does it model inverter control such as Q(U) and P(U)?"
@@ -97,10 +112,22 @@ q = "Can it estimate the state of a low-voltage grid from smart meters?"
 a = "Yes. Grid.estimate fits voltage, power and current-magnitude measurements by weighted least squares, with the schedules of unmetered loads as pseudo-measurements, per phase where the meters are. It reports each measurement's residual and flags bad data. With smart meters at 15 % of households it meets the VDE FNN accuracy for low-voltage state estimation (2 % voltage, 10 % current), and it agrees with Power Grid Model's estimator."
 
 [[extra.faq]]
+q = "Does it calculate short-circuit currents?"
+a = "Yes, after IEC 60909: maximum and minimum initial currents, peak and thermal currents at every node for three-phase, two-phase, two-phase-to-earth, phase-to-earth and phase-to-neutral faults, at the worst phase. On four-wire feeders the fault current returns through the modelled neutral and earthing. The currents agree with Power Grid Model's, and all fault types at every node of a 1000-node feeder take about 7 ms."
+
+[[extra.faq]]
+q = "Does it calculate hosting capacity?"
+a = "Yes. Grid.hosting_capacity gives per node, or uniformly over a feeder, the largest generation or load within the voltage band, the voltage rise and the loading limits, and which limit binds. Each capacity holds in a converged power flow, exact to a stated tolerance and checked against Power Grid Model; every node of a 1000-node feeder takes about 0.11 s."
+
+[[extra.faq]]
+q = "Does it give voltage sensitivities?"
+a = "Yes. Grid.sensitivities gives, at the solved operating point, the derivative of every phase-to-neutral voltage and every branch loading with respect to active and reactive power at each node: the linear model of the grid for § 14a limits, optimization constraints or a quick connection check. One factorization of the power-flow Jacobian serves all nodes; every node of a 1000-node feeder takes 16 ms."
+
+[[extra.faq]]
 q = "What does gridflow not cover?"
-a = "Short-circuit calculation, three-winding transformers, time-domain tap changer behaviour, dynamic control, optimal power flow and transmission-grid studies. In state estimation it does not estimate topology and has no dynamic (Kalman) estimator. The scope page has the full list."
+a = "Inverter contributions to short-circuit currents, three-winding transformers, time-domain tap changer behaviour, dynamic control, optimal power flow and transmission-grid studies. In state estimation it does not estimate topology and has no dynamic (Kalman) estimator. The scope page has the full list."
 
 [[extra.faq]]
 q = "How do I install it?"
-a = "Rust: cargo add gridflow. Python 3.11 or later: pip install gridflow, with wheels for Linux, macOS and Windows. No C or C++ toolchain is needed. The scope page lists which elements and studies are covered."
+a = "Rust: cargo add gridflow. Python 3.11 or later: pip install gridflow, with wheels for Linux, macOS and Windows; it also installs the gridflow command, which runs every calculation on a grid file from the shell. No C or C++ toolchain is needed. The scope page lists which elements and studies are covered."
 +++

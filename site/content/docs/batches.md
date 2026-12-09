@@ -91,6 +91,5 @@ an id refer to the component at the same position in the input.
 ## Performance
 
 Scenarios run in blocks of 32 that share each triangular solve, converged scenarios drop
-out, and blocks are spread over all cores (see [methods](@/docs/methods.md#batches)). On a
-1000-node feeder, a year of hourly scenarios (8760) solves in 0.77 s on one core
-and in 0.13 s on fourteen; [verification](@/docs/verification.md) has the numbers.
+out, and blocks are spread over all cores (see [methods](@/docs/methods.md#batches));
+[verification](@/docs/verification.md) has the timings.

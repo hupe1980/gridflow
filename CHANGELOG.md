@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0 (2026-12-09)
+
+Short circuit, hosting capacity, sensitivities and a command line.
+
+- `Grid::short_circuit` (`ShortCircuitOptions`, `ShortCircuitTable`, `FaultCase`,
+  `FaultKind`, `TerminalSet`): IEC 60909-0 maximum and minimum `I_k''`, `i_p` and `I_th` at
+  every energized node for five fault types, at the worst phase. Faults are solved in the
+  phase frame, so on four-wire feeders the current returns through the modelled neutral and
+  earthing. Python: `Grid.short_circuit`.
+- `Grid::fault` (`Fault`, `FaultSolution`): one fault with its currents per conductor and
+  the grid's tables during the fault. Python: `Grid.fault`.
+- `Grid::hosting_capacity` (`HostingOptions`, `HostingTable`, `Direction`, `Limit`): per
+  node, or the same power at every node (`together`), the largest added generation or load
+  within the voltage band, the voltage change (VDE-AR-N 4105, 4110) and branch loading,
+  with the binding limit. Python: `Grid.hosting_capacity`.
+- `Grid::sensitivities` (`SensitivityOptions`, `Sensitivities`): the derivative of every
+  phase voltage and branch loading with respect to P and Q at each node, from one
+  factorization of the Newton Jacobian. Python: `Grid.sensitivities`.
+- Command line `gridflow` (and `python -m gridflow`): `check`, `solve` (`--batch`),
+  `estimate`, `short-circuit`, `hosting-capacity`, `sensitivities`; table, CSV or JSON.
+- `gridflow.load` and `gridflow.read_text` refuse a file above 256 MiB before reading it.
+- State estimation assembles a smaller gain matrix on metered feeders.
+- Verification against Power Grid Model for short circuit, hosting capacity and
+  sensitivities; a benchmark row for each.
+
 ## 0.4.0 (2026-12-09)
 
 Tap regulation.

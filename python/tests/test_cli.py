@@ -1,0 +1,137 @@
+"""The ``gridflow`` command line."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import gridflow
+from gridflow.cli import main
+
+ROOT = Path(__file__).resolve().parents[2]
+FEEDER = str(ROOT / "examples" / "feeder.json")
+MEASURED = str(ROOT / "examples" / "measured.json")
+ORACLE = ROOT / "tests" / "data" / "oracle"
+
+
+def run(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
+    assert main(list(argv)) == 0
+    return capsys.readouterr().out
+
+
+def rows(text: str) -> list[dict[str, str]]:
+    return list(csv.DictReader(io.StringIO(text)))
+
+
+def test_solve_prints_the_node_table_as_csv(capsys: pytest.CaptureFixture[str]) -> None:
+    out = rows(run(capsys, "solve", FEEDER))
+    sol = gridflow.load(FEEDER).solve()
+    assert [r["node"] for r in out] == [str(n) for n in sol.nodes["node"]]
+    assert [float(r["u_pu"]) for r in out] == sol.nodes["u_pu"].tolist()  # full precision
+    assert {"voltage_re", "voltage_im"} <= set(out[0])
+
+
+def test_formats_and_output_file(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    records = json.loads(run(capsys, "solve", FEEDER, "--table", "branches", "-f", "json"))
+    assert [r["id"] for r in records] == [30, 20] and isinstance(records[0]["loading"], float)
+    table = run(capsys, "short-circuit", FEEDER, "-f", "table").splitlines()
+    assert table[0].split()[:3] == ["node", "kind", "terminals"]
+    target = tmp_path / "hc.csv"
+    assert run(capsys, "hosting-capacity", FEEDER, "--max-change", "0.03", "-o", str(target)) == ""
+    hc = rows(target.read_text())
+    assert {r["limit"] for r in hc} <= {"voltage_change", "loading", "max_power", "voltage_high"}
+
+
+def test_batch_gives_the_long_form(capsys: pytest.CaptureFixture[str]) -> None:
+    out = rows(
+        run(
+            capsys,
+            "solve",
+            str(ORACLE / "batch_lv.input.json"),
+            "--batch",
+            str(ORACLE / "batch_lv.update.json"),
+        )
+    )
+    assert out[0]["scenario"] == "0" and len({r["scenario"] for r in out}) > 1
+
+
+def test_estimate_and_sensitivities(capsys: pytest.CaptureFixture[str]) -> None:
+    measured = rows(run(capsys, "estimate", MEASURED))
+    assert {"id", "quantity", "residual"} <= set(measured[0])
+    sens = rows(run(capsys, "sensitivities", FEEDER, "--nodes", "3"))
+    assert list(sens[0]) == ["node", "terminal", "u", "3"]
+    assert float(sens[-1]["3"]) < 0
+
+
+def test_errors_name_every_problem(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"nodes": [{"id": 1, "u_rated_v": -5}]}')
+    assert main(["check", str(bad)]) == 1
+    captured = capsys.readouterr()
+    err = captured.err
+    assert captured.out == ""
+    assert "no_source" in err and "not_positive" in err and err.count("fix:") == 2
+    assert main(["check", str(tmp_path / "missing.json")]) == 1
+    assert run(capsys, "check", FEEDER).startswith(f"{FEEDER}: valid (3 nodes")
+    with pytest.raises(SystemExit) as usage:
+        main(["solve", FEEDER, "--batch", FEEDER, "--table", "conductors"])
+    assert usage.value.code == 2
+
+
+def test_python_m_runs_the_command() -> None:
+    done = subprocess.run(
+        [sys.executable, "-m", "gridflow", "--version"], capture_output=True, text=True, check=True
+    )
+    assert done.stdout.strip() == f"gridflow {gridflow.__version__}"
+
+
+def test_a_failed_batch_scenario_is_never_silent(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    update = {
+        "version": "1.0",
+        "type": "update",
+        "is_batch": True,
+        "attributes": {},
+        "data": [
+            {"sym_load": [{"id": 9, "p_specified": 1e4}]},
+            {"sym_load": [{"id": 9, "p_specified": 1e10}]},  # voltage collapse
+        ],
+    }
+    path = tmp_path / "update.json"
+    path.write_text(json.dumps(update))
+    assert main(["solve", str(ORACLE / "batch_lv.input.json"), "--batch", str(path)]) == 0
+    captured = capsys.readouterr()
+    assert "warning: 1 scenarios failed, first 1" in captured.err
+    out = rows(captured.out)
+    assert all(r["u_pu"] == "" for r in out if r["scenario"] == "1")
+    assert any(r["u_pu"] != "" for r in out if r["scenario"] == "0")
+
+
+def test_control_characters_never_reach_the_terminal(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    evil = tmp_path / "evil.json"
+    evil.write_text('{"nodes": [], "\\u001b[2Jcolour": 1}')
+    assert main(["check", str(evil)]) == 1
+    captured = capsys.readouterr()
+    assert "\x1b" not in captured.err and "\\u{1b}" in captured.err and captured.out == ""
+
+
+def test_files_above_the_input_limit_are_refused_unread(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gridflow, "_MAX_BYTES", 64)
+    big = tmp_path / "big.json"
+    big.write_text(" " * 1000 + "{}")
+    with pytest.raises(gridflow.Error) as err:
+        gridflow.load(big)
+    assert err.value.kind == "limit"
+    assert main(["solve", FEEDER, "--batch", str(big)]) == 1
+    assert "limit" in capsys.readouterr().err

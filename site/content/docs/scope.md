@@ -4,8 +4,8 @@ description = "What gridflow computes, which grid elements it models, and which 
 weight = 120
 +++
 
-gridflow computes steady-state power flow and state estimation of medium- and low-voltage
-grids.
+gridflow computes steady-state power flow, state estimation, short-circuit currents,
+hosting capacity and sensitivities of medium- and low-voltage grids.
 
 ## Covered
 
@@ -17,10 +17,14 @@ grids.
 | Generator control | fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, in every solve and batch |
 | Tap regulation | on-load tap changers keeping a voltage in a band, line-drop compensation, cascaded regulators; any, lowest or highest position in the band; every solve and batch |
 | State estimation | weighted least squares from voltage, power and current-magnitude measurements with pseudo-measurements for unmetered loads; symmetric and asymmetric; normalized residuals for bad data; single snapshots and time series |
+| Short circuit | IEC 60909 equivalent voltage source: maximum and minimum `I_k''`, `i_p` (method C) and `I_th` at every node for three-phase, two-phase, two-phase-to-earth, phase-to-earth and phase-to-neutral faults, worst phase; one fault in detail with the whole grid's currents |
+| Hosting capacity | per node the largest added generation or load, three- or single-phase at any power factor, within a phase-to-neutral voltage band, a voltage change against the base case and branch loading; binding limit, element and phase; exact to a stated tolerance; each node alone or every node at once (uniform penetration of a feeder) |
+| Sensitivities | derivatives of every phase-to-neutral voltage and branch loading with respect to active and reactive power at every node, three- or single-phase, at the solved operating point, controls included |
 | Batches | load, generation and source-voltage profiles; lockstep blocks over all cores; voltages, branch flows and loading, appliance powers and losses of every scenario; bitwise identical for any thread count |
 | Input | gridflow JSON (read and write), Power Grid Model input (sensors included) and batch updates |
 | Results | voltages per conductor, branch flows, currents and loading, conductor currents, appliance powers in total and per phase connection, curtailed power and limited controls, tap positions, losses, convergence history |
 | Python | NumPy tables, pandas and polars export, batches from arrays |
+| Command line | `gridflow` command for every calculation on a grid file, batches included; aligned table, CSV or JSON |
 | Verification | Power Grid Model and OpenDSS (four-wire feeders, inverter control) on the same grids, in the test suite |
 
 ## Not covered
@@ -29,10 +33,14 @@ grids.
 - Time-domain tap changer behaviour: delays, operation counters, hunting.
 - Time-delayed or dynamic control, plant controllers and reactive power limits other than
   the characteristic's.
-- Short-circuit calculation.
+- In short-circuit calculation: inverter (full-converter) and motor contributions,
+  decaying and breaking currents, capacitive earth-fault currents in isolated or resonant
+  earthed networks.
+- In hosting capacity: unequal shares of a feeder (operating envelopes), time series and
+  limits of the unit itself.
 - In state estimation: current angle measurements, topology estimation and dynamic
   (Kalman) estimation.
-- Transmission-grid studies, optimal power flow, dynamics and protection.
+- Transmission-grid studies, optimal power flow, dynamics and protection coordination.
 
 The API may change between 0.x versions; the
 [changelog](https://github.com/hupe1980/gridflow/blob/main/CHANGELOG.md) lists every change.

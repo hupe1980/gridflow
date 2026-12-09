@@ -1,0 +1,76 @@
++++
+title = "Command line"
+description = "The gridflow command: power flow, batches, state estimation, short circuit, hosting capacity and sensitivities of a grid file from the shell, as a table, CSV or JSON."
+weight = 15
++++
+
+The Python package installs a `gridflow` command. It runs every calculation on a grid file
+and prints the result table, so a quick check, a shell script or a CI job needs no code.
+
+```bash
+pip install gridflow           # or: uvx gridflow solve grid.json
+gridflow solve grid.json       # node voltages
+```
+
+```text
+node  terminal  voltage_re  voltage_im        u      u_pu         angle    base  energized
+   1  a            5773.48  -0.0526741  5773.48  0.999997  -9.12346e-06  5773.5  true
+   2  a           -199.998    -113.239  229.831  0.995196       -2.6264  230.94  true
+   3  a           -192.593    -107.506  220.567  0.955083      -2.63247  230.94  true
+```
+
+The grid file is gridflow JSON or Power Grid Model input JSON; the format is detected.
+`python -m gridflow` runs the same command.
+
+## Commands
+
+| Command | Prints | Main options |
+|---|---|---|
+| `check GRID` | whether the grid is valid, or every problem with its fix | |
+| `solve GRID` | a result table of the power flow | `--table nodes\|branches\|conductors\|appliances\|connections\|regulators`, `--batch UPDATE`, `--symmetry`, `--method`, `--taps`, `--tolerance`, `--threads` |
+| `estimate GRID` | the measurements with their residuals, or a table of the estimated state | `--table`, `--pseudo-sigma`, `--symmetry`, `--tolerance` |
+| `short-circuit GRID` | `I_k''`, `i_p`, `I_th` per node and fault type | `--case max\|min`, `--nodes` |
+| `hosting-capacity GRID` | the capacity per node and what limits it | `--direction`, `--phase`, `--cos-phi`, `--u-min`, `--u-max`, `--max-change`, `--max-loading`, `--nodes`, `--together`, `--taps` |
+| `sensitivities GRID` | one matrix: the row labels, then a column per site | `--of du_dp\|du_dq\|dloading_dp\|dloading_dq`, `--nodes`, `--phase`, `--symmetry`, `--taps` |
+
+`gridflow COMMAND --help` lists every option with its default; the options mean the same as
+in the [hosting capacity](@/docs/hosting-capacity.md), [short
+circuit](@/docs/short-circuit.md) and [sensitivities](@/docs/sensitivities.md) guides.
+Lists of nodes are comma-separated: `--nodes 3,4,7`.
+
+## Batches
+
+`solve --batch` takes a [Power Grid Model batch update](@/docs/power-grid-model.md) and
+solves every scenario. The table is in long form, one row per scenario and element, with a
+`scenario` column first:
+
+```bash
+gridflow solve grid.json --batch year.json --table branches -o loading.csv
+```
+
+A scenario that fails keeps its rows with empty values (NaN), and a warning on stderr names
+the first failed scenario and why.
+
+## Output
+
+| `--format` | |
+|---|---|
+| `table` | aligned columns, six significant digits; the default on a terminal |
+| `csv` | full precision, empty cells for NaN; the default when the output is a pipe or a file |
+| `json` | an array of records, NaN as `null` |
+
+`-o FILE` writes to a file. Complex columns (voltages, conductor currents) become two
+columns, `_re` and `_im`.
+
+## Errors
+
+A grid that cannot be loaded or solved prints every problem to stderr, each with the
+element, the field and the fix, and exits with status 1; a wrong option exits with
+status 2.
+
+```text
+$ gridflow check bad.json
+error: the grid has 2 problems:
+  - grid, sources: the grid has no source, so no node has a defined voltage [no_source]; fix: add a source (the feeding grid or transformer secondary) at the slack node
+  - node 1, u_rated_v: -5 must be greater than zero [not_positive]; fix: give a positive value
+```

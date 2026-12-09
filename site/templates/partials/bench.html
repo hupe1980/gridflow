@@ -17,6 +17,15 @@
     <tr><td>State estimate</td><td>{{ (s.estimate.gridflow * 1000) | round(precision=2) }} ms</td><td>{{ (s.estimate.pgm_newton * 1000) | round(precision=2) }} ms</td><td>{{ (s.estimate.pgm_iterative_linear * 1000) | round(precision=2) }} ms</td></tr>
     <tr><td>{{ b.scenarios }} state estimates, {{ b.machine.cpus }} threads</td><td>{{ s.estimate_batch.gridflow | round(precision=2) }} s</td><td>{{ s.estimate_batch.pgm_newton | round(precision=2) }} s</td><td>{{ s.estimate_batch.pgm_iterative_linear | round(precision=2) }} s</td></tr>
     {%- endif %}
+    {%- if s.short_circuit %}
+    <tr><td>Short circuit at every node: gridflow every fault type, PGM three-phase</td><td>{{ (s.short_circuit.gridflow * 1000) | round(precision=1) }} ms</td><td colspan="2">{{ (s.short_circuit.pgm * 1000) | round(precision=1) }} ms</td></tr>
+    {%- endif %}
+    {%- if s.sensitivities %}
+    <tr><td>Voltage and loading sensitivities to power at every node</td><td>{{ (s.sensitivities.gridflow * 1000) | round(precision=1) }} ms</td><td colspan="2">–</td></tr>
+    {%- endif %}
+    {%- if s.hosting_capacity %}
+    <tr><td>Hosting capacity of every node (generation)</td><td>{{ s.hosting_capacity.gridflow | round(precision=2) }} s</td><td colspan="2">–</td></tr>
+    {%- endif %}
   </tbody>
 </table>
 <p class="note">{{ b.nodes }} nodes; gridflow {{ b.gridflow }}, Power Grid Model {{ b.power_grid_model }}; {{ b.machine.system }} {{ b.machine.machine }}, {{ b.machine.cpus }} cores, Python {{ b.machine.python }}.</p>

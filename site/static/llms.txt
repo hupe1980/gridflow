@@ -1,6 +1,6 @@
 # gridflow
 
-> Open-source power flow and state estimation for distribution grids in Rust and Python. Computes node voltages per conductor, branch currents, flows, loading and losses of medium- and low-voltage grids: symmetric or three-phase unbalanced, three- or four-wire (explicit neutral and earthing), radial or meshed. Estimates the grid state from smart-meter and feeder measurements. Batches of many scenarios (time series) run over all cores. MIT OR Apache-2.0.
+> Open-source power flow, state estimation, short-circuit calculation, hosting capacity and sensitivities for distribution grids in Rust and Python, with a command line. Computes node voltages per conductor, branch currents, flows, loading and losses of medium- and low-voltage grids: symmetric or three-phase unbalanced, three- or four-wire (explicit neutral and earthing), radial or meshed. Estimates the grid state from smart-meter and feeder measurements. Computes IEC 60909 short-circuit currents, the hosting capacity of every node, and voltage and loading sensitivities. Batches of many scenarios (time series) run over all cores. MIT OR Apache-2.0.
 
 Key facts:
 
@@ -9,19 +9,27 @@ Key facts:
 - Inverter control: fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1:2019 and VDE-AR-N 4105:2018, solved exactly in both solvers; results report curtailed power and controls at a limit.
 - Tap regulation: on-load tap changers keep a controlled voltage (busbar or load centre via line-drop compensation) in a band; strategies any, lowest or highest position in the band; cascaded regulators from the source outward; per scenario in batches; positions equal to Power Grid Model's automatic tap changing.
 - State estimation: weighted least squares from voltage, power and current-magnitude measurements, with the schedules of unmetered loads as pseudo-measurements; normalized residuals flag bad data; symmetric or asymmetric, one snapshot or a time series; meets the VDE FNN accuracy (2 % voltage, 10 % current) with smart meters at 15 % of households.
-- Verification: compared with Power Grid Model (twelve grids, state estimation, tap regulation) and OpenDSS (four-wire feeders, inverter control) on every change.
-- Performance: a year of hourly scenarios (8760) on a 1000-node feeder in 0.77 s on one core and 0.13 s on fourteen, about 3× faster than Power Grid Model; a single solve in about 0.5 ms; a year of hourly state estimates in about 0.55 s.
+- Short circuit: IEC 60909 equivalent voltage source; maximum and minimum I_k'', peak current i_p (method C) and thermal current I_th at every node for three-phase, two-phase, two-phase-to-earth, phase-to-earth and phase-to-neutral faults, worst phase; phase-frame solve, so four-wire faults return through the modelled neutral and earthing; one fault in detail with every branch current; inverter contributions not modelled.
+- Hosting capacity: per node the largest added generation or load (three- or single-phase, any power factor) that keeps phase-to-neutral voltages within a band (EN 50160 ±10 %), the voltage change against the base case within a limit (VDE-AR-N 4105: 3 %, VDE-AR-N 4110: 2 %) and every branch loading within its rating; reports the binding limit, element and phase; exact to a stated tolerance by a bracketing search over batched power flows (regula falsi, Illinois variant); each node alone or every node at once (uniform penetration of a feeder); inverter controls and tap regulators act.
+- Sensitivities: at the solved operating point, the derivative of every phase-to-neutral voltage and branch loading with respect to active and reactive power at every node (three- or single-phase), from one factorization of the power-flow Jacobian (implicit function theorem); inverter controls respond, taps held; every node of a 1000-node feeder in about 16 ms.
+- Verification: compared with Power Grid Model (twelve grids, state estimation, tap regulation, short circuit, hosting capacity, sensitivities) and OpenDSS (four-wire feeders, inverter control) on every change.
+- Performance: a year of hourly scenarios (8760) on a 1000-node feeder in 0.76 s on one core and 0.12 s on fourteen, 2–3× faster than Power Grid Model; a single solve in about 0.5 ms; a year of hourly state estimates in about 0.51 s; short-circuit currents for every fault type at every node in about 7 ms; the hosting capacity of every node in about 0.11 s.
 - Install: `cargo add gridflow` (Rust), `pip install gridflow` (Python 3.11+, wheels for Linux, macOS, Windows).
+- Command line: the Python package installs `gridflow` (`check`, `solve` with `--batch`, `estimate`, `short-circuit`, `hosting-capacity`, `sensitivities`); output as an aligned table, CSV or JSON; every problem of a grid with its fix on stderr.
 - Not affiliated with LF Energy or the Power Grid Model project.
 
 ## Docs
 
 - [Getting started](https://hupe1980.github.io/gridflow/docs/getting-started/): load a grid, solve it, read results in Rust and Python
+- [Command line](https://hupe1980.github.io/gridflow/docs/cli/): the gridflow command, its subcommands, options and output formats
 - [Grid model](https://hupe1980.github.io/gridflow/docs/model/): every element and field of the JSON format
 - [Methods](https://hupe1980.github.io/gridflow/docs/methods/): element models, solvers, convergence, with sources
 - [Batches](https://hupe1980.github.io/gridflow/docs/batches/): profiles, time series, per-scenario results
 - [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/): regulators, line-drop compensation, strategies, batches
 - [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/): measurements, pseudo-measurements, bad data, time series
+- [Short circuit](https://hupe1980.github.io/gridflow/docs/short-circuit/): fault types, voltage factor, peak and thermal currents, one fault in detail
+- [Hosting capacity](https://hupe1980.github.io/gridflow/docs/hosting-capacity/): limits, options, single-phase units, how the search works
+- [Sensitivities](https://hupe1980.github.io/gridflow/docs/sensitivities/): voltage and loading derivatives per node, how they are computed
 - [Power Grid Model input](https://hupe1980.github.io/gridflow/docs/power-grid-model/): which components and fields are read
 - [Verification and performance](https://hupe1980.github.io/gridflow/docs/verification/): test grids, tolerances, benchmark
 - [Scope](https://hupe1980.github.io/gridflow/docs/scope/): what is covered and what is not

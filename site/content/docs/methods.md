@@ -196,3 +196,110 @@ the state block of the inverse Lagrangian matrix (Handschin, Schweppe, Kohlas & 
 for, one solve per measurement. Source voltages are the only unknowns without a
 pseudo-measurement, so the estimate is refused as `not_observable` when the variance of one
 of them, its diagonal entry of `E`, exceeds (0.1 pu)², and when the factorisation fails.
+
+## Short circuit
+
+Short-circuit currents follow the equivalent voltage source method of IEC 60909-0:2016.
+The short-circuit model is the grid with the following changes:
+- loads, generators, shunts, line capacitances and magnetising branches removed;
+- each source replaced by the feeder impedance `Z_Q = c·U_n²/S''_kQ`;
+- for maximum currents, transformer impedances multiplied by `K_T = 0.95·c_max/(1 + 0.6·x_T)`;
+- for minimum currents, line resistances raised to `[1 + 0.004·(θ − 20 °C)]·R₂₀`.
+
+It is assembled conductor by conductor like the power flow's network and factorised once.
+A node's Thevenin matrix `Z_TT` holds the entries of `Y⁻¹` for its conductors. Each entry is
+computed as `(U⁻ᵀe_i)ᵀ(L⁻¹e_j)` from the LU factors (the sparse vector method; Tinney,
+Brandwajn & Chan 1985, IEEE TPAS 104(2)). Both vectors are nonzero only along an
+elimination path, so an entry costs a few dozen operations instead of a full solve. The pre-fault voltages `E_T` are the model's no-load state,
+which carries the vector-group shifts, scaled so the faulted node's phases have magnitude
+`c`. The faulted conductors carry currents `I` into the fault point `s`:
+
+```text
+(Z_TT + Z_c)·I + V_s·𝟙 = E_T,   V_s = Z_e·ΣI (earthed)   or   ΣI = 0
+```
+
+This is the phase-frame fault analysis of Kersting (2017, *Distribution System Modeling
+and Analysis*, short-circuit studies). On a transposed three-wire line it reproduces the
+sequence-network formulas. The fault impedance `Z_f` sits where the textbook fault models
+put it (Grainger & Stevenson 1994, *Power System Analysis*, unsymmetrical faults):
+- an earth fault: `Z_e = Z_f`, with the conductors joined;
+- a two-conductor fault: `Z_c = Z_f/2` on each conductor;
+- a three-phase fault: `Z_c = Z_f` on each phase.
+
+Every phase choice of a fault type is solved, and the worst one is kept: the largest phase
+current for maximum currents, the smallest for minimum currents.
+
+The peak current is `i_p = κ·√2·I_k''` with `κ = 1.02 + 0.98·e^(−3R/X)`. By the standard's
+method C, `R/X` is that of the fault loop in a second model whose reactances are scaled to
+the equivalent frequency `0.4·f`, times 0.4. The loop impedance is `(E_t − V̄_s)/I_t` of the
+reported conductor. The thermal equivalent current is `I_th = I_k''·√(m + n)` with `n = 1`
+and `m = [e^(4·f·T_k·ln(κ−1)) − 1]/(2·f·T_k·ln(κ−1))`.
+
+Nodes are calculated in parallel blocks, and the results do not depend on the thread count.
+`Grid::fault` superposes the fault currents on the no-load state, `V = E − Y⁻¹·I`, and
+reports the grid's tables at that state.
+
+## Hosting capacity
+
+The hosting capacity follows the approach of Bollen and Hassan (2011, *Integration of
+Distributed Generation in the Power System*): an added power `P` at a node is acceptable
+while every performance index stays within its limit. The indices are:
+- the phase voltages, to the neutral where the node has one, within `[u_min, u_max]`;
+- optionally their change against the base case (without the addition), within `Δu_max`;
+- the loading of every rated line and transformer, within `max_loading`.
+
+The margin `m(P)` is the smallest slack of all of them, in per unit or loading:
+
+```text
+m(P) = min( u_max − u_i(P),  u_i(P) − u_min,  Δu_max − s·(u_i(P) − u_i(0)),  max_loading − loading_b(P) )
+```
+
+over every phase `i` and branch `b`, with `s = +1` for generation (a rise) and `−1` for
+load (a drop).
+
+The capacity is the largest `P` with `m(P) ≥ 0` in a converged power flow. Each candidate
+node gets a probe load in a copy of the grid, `P` at the chosen power factor (negative for
+generation). Per node the search keeps a bracket `[P_lo, P_hi]`, where `P_lo` is feasible
+and `P_hi` is infeasible or did not converge:
+1. Before the bracket, the margins are extrapolated linearly to zero (by at least 1.5× and
+   at most 8× per trial; after 8 trials straight to the cap).
+2. Inside the bracket, the Illinois variant of regula falsi (Dowell & Jarratt 1971, BIT 11)
+   chooses the next trial, kept within the inner 98 % of the bracket.
+3. Where a trial did not converge, and after 12 trials in the bracket, the bracket is
+   halved, in the logarithm while it spans more than a factor 4.
+
+Steps 1 and 2 interpolate each kind of limit on its own (the smallest voltage-high,
+voltage-low, voltage-change and loading margin) and take the earliest zero. The overall
+`m(P)` has a kink where one kind takes over from another, for example a voltage limit at
+the node and the loading of the line feeding it. Interpolating across the kink takes many
+small steps; interpolating each kind does not.
+
+The search stops when `P_hi − P_lo ≤ max(tol·P_hi, 1 W)` and reports `P_lo` with the limit
+that binds at `P_hi`. These phases end every node's search within a fixed number of
+rounds. Each round solves the nodes still searching as one batch; only node voltages and
+branch loadings are evaluated per scenario.
+
+## Sensitivities
+
+At the converged state `F(x, S) = 0`, where `x` holds the real and imaginary parts of the
+free pin voltages and `F` is the current balance of the Newton solver. A change `dS` of a
+load's power moves the state by the implicit function theorem (Peschon, Piercy, Tinney &
+Tveit 1968, IEEE Trans. PAS 87(8)):
+
+```text
+J·dx = ∂i/∂S·dS,    ∂i/∂S = 1/ū per connection (per watt),  −j/ū (per var)
+```
+
+`J = ∂F/∂x` is the Newton Jacobian at the solution, with the load and control derivatives.
+For a site, `∂i/∂S` is the current of a constant-power wye connection per watt (or var). It
+is drawn from each phase pin and returned through the neutral (or earth), shared evenly
+over the site's phases. `J` is factorized once, and the right-hand sides are solved in
+blocks of 32 sites, two columns each.
+
+A phase voltage `u = v_p − v_n` changes by `d|u| = Re(ū·du)/|u|`. A conductor current
+`i = Σ y·v` of a branch stamp changes by `di = Σ y·dv`, and its magnitude by
+`Re(ī·di)/|i|`. This is the coefficient form of Christakou, Le Boudec, Paolone & Tomozei
+(2013, IEEE Trans. Smart Grid 4(2)), taken from the solver's own Jacobian, so meshes,
+neutral, earthing and controls are included. The loading is the largest conductor current
+over the rating. Among conductors within 1e-9 of the largest, the derivative is the
+largest one: the one-sided derivative of the maximum under added consumption.
