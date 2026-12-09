@@ -113,7 +113,7 @@ A two-winding, three-phase transformer, given by nameplate values.
 | `i0`, `p0_w` | –, W | 0 | no-load current and losses |
 | `winding_from`, `winding_to` | | required | `y`, `yn` or `d` |
 | `clock` | | required | side 2 lags side 1 by 30° × clock |
-| `tap` | | none | `side`, `pos`, `min`, `max`, `nom`, `size_v` (volts per step) |
+| `tap` | | none | `side`, `pos`, `min`, `max`, `nom`, `size_v` (volts per step); the tapped winding's voltage rises from `min` towards `max`, so `min` may lie above `max` |
 | `earthing_from`, `earthing_to` | Ω | solid | star-point earthing of a `yn` side whose node has no neutral |
 | `from_status`, `to_status` | | `true` | |
 
@@ -196,6 +196,19 @@ An admittance to earth (a capacitor bank, a reactor).
 | `node` | | required | |
 | `g1_s`, `b1_s` | S | 0 | positive sequence |
 | `g0_s`, `b0_s` | S | positive sequence | zero sequence |
+| `status` | | `true` | |
+
+## Regulators
+
+A tap regulator moves a transformer's tap to keep a voltage in a band; see
+[tap regulation](@/docs/regulation.md).
+
+| Regulator field | Unit | Default | |
+|---|---|---|---|
+| `transformer` | | required | a transformer with a `tap` |
+| `u_set_v`, `u_band_v` | V | required | set point and band width, line to line |
+| `side` | | `to` | the controlled side |
+| `r_ohm`, `x_ohm` | Ω | 0 | line-drop compensation |
 | `status` | | `true` | |
 
 ## Measurements

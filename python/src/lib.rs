@@ -7,7 +7,7 @@
 use gridflow::{
     Batch, BatchSolution as RsBatch, ElementKind, Error as RsError, Estimate as RsEstimate, Grid as RsGrid,
     MeasurementProfile, Method, Model, Options, Profile, Side, Solution as RsSolution, SourceProfile,
-    Symmetry, Terminal,
+    Symmetry, Taps, Terminal,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -46,6 +46,7 @@ fn options(
     max_iterations: Option<u32>,
     acceleration: bool,
     threads: Option<usize>,
+    taps: &str,
 ) -> PyResult<Options> {
     let symmetry = match symmetry {
         "auto" => Symmetry::Auto,
@@ -67,7 +68,27 @@ fn options(
             )));
         }
     };
-    Ok(Options { symmetry, method, tolerance, max_iterations, acceleration, threads, ..Options::default() })
+    let taps = match taps {
+        "band" => Taps::Band,
+        "lowest" => Taps::Lowest,
+        "highest" => Taps::Highest,
+        "hold" => Taps::Hold,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "taps must be band, lowest, highest or hold, not {other:?}"
+            )));
+        }
+    };
+    Ok(Options {
+        symmetry,
+        method,
+        tolerance,
+        max_iterations,
+        acceleration,
+        threads,
+        taps,
+        ..Options::default()
+    })
 }
 
 fn f64_bytes<'py>(py: Python<'py>, values: impl Iterator<Item = f64>) -> Bound<'py, PyBytes> {
@@ -172,6 +193,16 @@ fn table<'py>(py: Python<'py>, s: &RsSolution, name: &str) -> PyResult<Columns<'
                 ("energized", "bool", bool_bytes(py, t.energized.iter().copied()).into_any()),
                 ("curtailed", "f8", f64_bytes(py, t.curtailed.iter().copied()).into_any()),
                 ("limited", "bool", bool_bytes(py, t.limited.iter().copied()).into_any()),
+            ]
+        }
+        "regulators" => {
+            let t = s.regulators();
+            vec![
+                ("id", "i8", i64_bytes(py, t.id.iter().copied()).into_any()),
+                ("transformer", "i8", i64_bytes(py, t.transformer.iter().copied()).into_any()),
+                ("tap", "i8", i64_bytes(py, t.tap.iter().map(|&x| i64::from(x))).into_any()),
+                ("u_control", "f8", f64_bytes(py, t.u_control.iter().copied()).into_any()),
+                ("state", "str", strs(py, t.state.iter().map(|x| x.as_str()))?.into_any()),
             ]
         }
         other => return Err(PyValueError::new_err(format!("no table {other:?}"))),
@@ -341,7 +372,8 @@ mod _native {
             self.0.model().element_count()
         }
 
-        #[pyo3(signature = (symmetry, method, tolerance, max_iterations, acceleration))]
+        #[pyo3(signature = (symmetry, method, tolerance, max_iterations, acceleration, taps))]
+        #[allow(clippy::too_many_arguments)]
         fn solve(
             &self,
             py: Python<'_>,
@@ -350,8 +382,9 @@ mod _native {
             tolerance: f64,
             max_iterations: Option<u32>,
             acceleration: bool,
+            taps: &str,
         ) -> PyResult<Solution> {
-            let o = options(symmetry, method, tolerance, max_iterations, acceleration, None)?;
+            let o = options(symmetry, method, tolerance, max_iterations, acceleration, None, taps)?;
             let grid = self.0.clone();
             py.detach(move || grid.solve(&o)).map(Solution).map_err(|e| to_py(py, &e))
         }
@@ -365,8 +398,10 @@ mod _native {
             max_iterations: Option<u32>,
             pseudo_sigma: f64,
         ) -> PyResult<Estimate> {
-            let o =
-                Options { pseudo_sigma, ..options(symmetry, "auto", tolerance, max_iterations, true, None)? };
+            let o = Options {
+                pseudo_sigma,
+                ..options(symmetry, "auto", tolerance, max_iterations, true, None, "hold")?
+            };
             let grid = self.0.clone();
             py.detach(move || grid.estimate(&o)).map(Estimate).map_err(|e| to_py(py, &e))
         }
@@ -386,14 +421,14 @@ mod _native {
         ) -> PyResult<BatchSolution> {
             let o = Options {
                 pseudo_sigma,
-                ..options(symmetry, "auto", tolerance, max_iterations, true, threads)?
+                ..options(symmetry, "auto", tolerance, max_iterations, true, threads, "hold")?
             };
             let batch = batch(self.0.model(), count, &updates)?;
             let grid = self.0.clone();
             py.detach(move || grid.estimate_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
         }
 
-        #[pyo3(signature = (text, symmetry, method, tolerance, max_iterations, acceleration, threads))]
+        #[pyo3(signature = (text, symmetry, method, tolerance, max_iterations, acceleration, threads, taps))]
         #[allow(clippy::too_many_arguments)]
         fn solve_batch_pgm(
             &self,
@@ -405,14 +440,15 @@ mod _native {
             max_iterations: Option<u32>,
             acceleration: bool,
             threads: Option<usize>,
+            taps: &str,
         ) -> PyResult<BatchSolution> {
-            let o = options(symmetry, method, tolerance, max_iterations, acceleration, threads)?;
+            let o = options(symmetry, method, tolerance, max_iterations, acceleration, threads, taps)?;
             let batch = self.0.batch_from_pgm_json(text).map_err(|e| to_py(py, &e))?;
             let grid = self.0.clone();
             py.detach(move || grid.solve_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
         }
 
-        #[pyo3(signature = (count, updates, symmetry, method, tolerance, max_iterations, acceleration, threads))]
+        #[pyo3(signature = (count, updates, symmetry, method, tolerance, max_iterations, acceleration, threads, taps))]
         #[allow(clippy::too_many_arguments)]
         fn solve_batch_arrays<'py>(
             &self,
@@ -425,8 +461,9 @@ mod _native {
             max_iterations: Option<u32>,
             acceleration: bool,
             threads: Option<usize>,
+            taps: &str,
         ) -> PyResult<BatchSolution> {
-            let o = options(symmetry, method, tolerance, max_iterations, acceleration, threads)?;
+            let o = options(symmetry, method, tolerance, max_iterations, acceleration, threads, taps)?;
             let batch = batch(self.0.model(), count, &updates)?;
             let grid = self.0.clone();
             py.detach(move || grid.solve_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
@@ -550,6 +587,25 @@ mod _native {
                 ("terminal", "str", strs(py, t.terminal.iter().map(|x| x.as_str()))?.into_any()),
                 ("base", "f8", f64_bytes(py, t.base.iter().copied()).into_any()),
                 ("voltage", "c16", complex_bytes(py, t.voltage.iter().copied()).into_any()),
+            ])
+        }
+        fn regulators<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
+            let b = &self.0;
+            let ids: Vec<i64> = b.grid().model().regulators.iter().map(|r| r.id).collect();
+            let rows = ids.len();
+            let mut tap = Vec::with_capacity(b.len() * rows);
+            let mut u = Vec::with_capacity(b.len() * rows);
+            for k in 0..b.len() {
+                let t = b.regulators(k).filter(|t| t.len() == rows);
+                for r in 0..rows {
+                    tap.push(t.and_then(|t| t.tap.get(r)).map_or(f64::NAN, |&x| f64::from(x)));
+                    u.push(t.and_then(|t| t.u_control.get(r)).copied().unwrap_or(f64::NAN));
+                }
+            }
+            Ok(vec![
+                ("id", "i8", i64_bytes(py, ids.iter().copied()).into_any()),
+                ("tap", "f8", f64_bytes(py, tap.into_iter()).into_any()),
+                ("u_control", "f8", f64_bytes(py, u.into_iter()).into_any()),
             ])
         }
         fn flows<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {

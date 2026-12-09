@@ -7,13 +7,13 @@ name = "gridflow"
 # From python/Cargo.toml: the version and the readme. A static readme would resolve to the
 # crate's README.md when a wheel is built from the sdist.
 dynamic = ["version", "readme"]
-description = "Power flow for distribution grids: symmetric and three-phase unbalanced, radial and meshed, from medium to low voltage, with Q(U) and P(U) inverter control"
+description = "Power flow and state estimation for distribution grids: symmetric and three-phase unbalanced, radial and meshed, from medium to low voltage, with Q(U) and P(U) inverter control and on-load tap changers"
 requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"
 # Copies of the repository's files (`just python` checks they are identical).
 license-files = ["licenses/*"]
 authors = [{ name = "hupe1980" }]
-keywords = ["power-flow", "load-flow", "power-grid", "distribution-grid", "energy"]
+keywords = ["power-flow", "load-flow", "state-estimation", "power-grid", "distribution-grid", "energy"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

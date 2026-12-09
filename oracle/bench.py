@@ -24,6 +24,7 @@ from power_grid_model import (
     PowerGridModel,
     initialize_array,
 )
+from power_grid_model.enum import TapChangingStrategy
 from power_grid_model.utils import json_serialize
 
 import gridflow
@@ -124,6 +125,35 @@ def main() -> None:
     results["batch_q_u"] = {
         "gridflow": median_time(lambda: controlled.solve_batch({"loads": {"id": ids, "p_w": p, "q_var": q}}, symmetry="symmetric"), 3),
     }
+
+    # The same batch fed through a regulated 110/10.5 kV transformer (±9 × 1.5 % on the HV
+    # side, 10.3 kV ± 150 V at the feeder head), all threads; Power Grid Model with
+    # any_valid_tap.
+    hv = initialize_array(DatasetType.input, C.node, 1)
+    hv["id"], hv["u_rated"] = 5 * nodes, 110e3
+    trafo = initialize_array(DatasetType.input, C.transformer, 1)
+    for k, v in dict(id=5 * nodes + 1, from_node=5 * nodes, to_node=0, from_status=1, to_status=1, u1=110e3, u2=10.5e3,
+                     sn=40e6, uk=0.12, pk=150e3, i0=0.001, p0=20e3, winding_from=1, winding_to=2, clock=5, tap_side=0,
+                     tap_pos=0, tap_min=-9, tap_max=9, tap_nom=0, tap_size=1650.0).items():
+        trafo[k] = v
+    regulator = initialize_array(DatasetType.input, C.transformer_tap_regulator, 1)
+    for k, v in dict(id=5 * nodes + 2, regulated_object=5 * nodes + 1, status=1, control_side=1, u_set=10.3e3, u_band=300.0,
+                     line_drop_compensation_r=0.0, line_drop_compensation_x=0.0).items():
+        regulator[k] = v
+    source = data[C.source].copy()
+    source["node"], source["u_ref"] = 5 * nodes, 1.0
+    tap_data = {**data, C.node: np.concatenate([data[C.node], hv]), C.source: source, C.transformer: trafo,
+                C.transformer_tap_regulator: regulator}
+    tap_grid = gridflow.Grid.from_pgm_json(json_serialize(tap_data, dataset_type=DatasetType.input))
+    tap_model = PowerGridModel(tap_data)
+    results["batch_taps"] = {
+        "gridflow": median_time(lambda: tap_grid.solve_batch({"loads": {"id": ids, "p_w": p, "q_var": q}}, symmetry="symmetric"), 3),
+        "pgm_newton": median_time(lambda: tap_model.calculate_power_flow(symmetric=True, error_tolerance=1e-8, calculation_method=CalculationMethod.newton_raphson, update_data={C.sym_load: update}, threading=0, tap_changing_strategy=TapChangingStrategy.any_valid_tap), 3),
+        "pgm_iterative_current": median_time(lambda: tap_model.calculate_power_flow(symmetric=True, error_tolerance=1e-8, calculation_method=CalculationMethod.iterative_current, update_data={C.sym_load: update}, threading=0, tap_changing_strategy=TapChangingStrategy.any_valid_tap), 3),
+    }
+    taps = tap_grid.solve_batch({"loads": {"id": ids, "p_w": p, "q_var": q}}, symmetry="symmetric").regulators["tap"]
+    reference = tap_model.calculate_power_flow(symmetric=True, error_tolerance=1e-8, calculation_method=CalculationMethod.newton_raphson, update_data={C.sym_load: update}, threading=0, tap_changing_strategy=TapChangingStrategy.any_valid_tap)
+    assert np.array_equal(taps[:, 0], reference[C.transformer_tap_regulator]["tap_pos"][:, 0]), "tap positions differ from Power Grid Model"
 
     # State estimation: the source node's voltage and every load's power measured (Power Grid
     # Model needs every injection measured), single and over the same scenarios.

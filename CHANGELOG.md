@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.0 (2026-12-09)
+
+Tap regulation.
+
+- `Model::regulators` (`Regulator`): on-load tap changers that keep the voltage of a
+  transformer side, or of a load centre behind line-drop compensation (`r_ohm`, `x_ohm`),
+  in `u_set_v ± u_band_v/2`. `Grid::solve` and `Grid::solve_batch` choose the positions,
+  regulators in series from the source outward; `Options::taps` (`Taps::Band`, `Lowest`,
+  `Highest`, `Hold`) says which position in the band.
+- `Solution::regulators` (`RegulatorTable`: tap, controlled voltage, `RegulatorState`
+  in band, outside, at limit, off); `BatchSolution::taps`, `BatchSolution::regulators`.
+- `Error::Regulation` (kind `regulation`) when regulators do not settle within their bound.
+- Validation: regulators need a known transformer with a tap, at most one each, positive set
+  point and band, non-negative compensation and at most 255 tap positions.
+- The Power Grid Model reader reads `transformer_tap_regulator` instead of ignoring it.
+- Fix: a tap range given from `min` above `max` now moves the winding voltage the other way,
+  as the field names say (before, the sign was ignored).
+- Python: `Grid.solve(taps=…)`, `Grid.solve_batch(taps=…)`, `Solution.regulators`,
+  `BatchSolution.regulators`.
+- Verification: tap positions and voltages against Power Grid Model's automatic tap
+  changing (every strategy, line-drop compensation, cascade, asymmetric, batch); a benchmark
+  row for a year with a regulated HV/MV transformer.
+
+Faster state estimation, same results.
+
+- The estimation system is factorised as a block `LDLᵀ` in an order taken from the network,
+  each pin's voltage pivoted together with its Kirchhoff multipliers, with the structure of
+  the factor computed once per grid. Steps are solved to a forcing term and the starting
+  power flow to a loose tolerance; a start that violates Kirchhoff's law is first moved to
+  the nearest point that satisfies it, so the loose start converges where a tight one does.
+  On the benchmark feeder a fresh single estimate takes 1.45 ms instead of 2.6 ms and a year
+  of hourly estimates 0.55 s instead of 0.94 s (on a par with Power Grid Model's
+  iterative-linear estimator, 1.6× faster than its Newton estimator).
+
 ## 0.3.0 (2026-12-09)
 
 State estimation.

@@ -14,7 +14,8 @@
 //! format), validated once — every problem reported at once — and solved as often as needed:
 //! symmetric or asymmetric, one scenario or a [`Batch`]. Every node is a set of conductor
 //! terminals (a, b, c, n); neutral and earthing are modelled, never assumed. Generators can
-//! follow a grid-code [`Control`](model::Control) (cos φ, cos φ(P), Q(U), P(U)).
+//! follow a grid-code [`Control`](model::Control) (cos φ, cos φ(P), Q(U), P(U)); a
+//! [`Regulator`] moves a transformer's tap to hold a voltage band ([`Taps`]).
 //! [`Grid::estimate`] finds the state that best fits the grid's measurements. A result either
 //! converged within the tolerance or is an [`Error`] that says why.
 #![forbid(unsafe_code)]
@@ -28,6 +29,7 @@ mod linalg;
 pub mod model;
 mod network;
 mod pgm;
+mod regulate;
 mod results;
 mod solve;
 pub mod units;
@@ -36,16 +38,18 @@ mod validate;
 pub use error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
 pub use estimate::{Estimate, MeasurementTable, Quantity};
 pub use limits::Limits;
-pub use model::{ElementKind, Id, Model, Side, Terminal};
+pub use model::{ElementKind, Id, Model, Regulator, Side, Terminal};
 pub use num_complex::Complex64;
+pub use regulate::{RegulatorState, RegulatorTable};
 pub use results::{
     ApplianceTable, BatchFlows, BatchNodes, BranchTable, ConductorTable, ConnectionTable, NodeTable, Solution,
 };
 pub use solve::batch::{Batch, MeasurementProfile, Profile, SourceProfile};
-pub use solve::{Method, Options, Symmetry};
+pub use solve::{Method, Options, Symmetry, Taps};
 
 use network::{Mode, Topology};
 use solve::{Case, Prepared};
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 /// A validated grid, ready to solve.
@@ -219,7 +223,14 @@ impl Grid {
         let case = Case::base(&est.prep.network, model);
         let values = est.values(model, &case, options.pseudo_sigma, &|_| (f64::NAN, f64::NAN));
         let out = est.run(model, &case, &values, options)?;
-        let solution = self.solution(&est.prep, &out.case, symmetry, options.tolerance, out.converged);
+        let solution = self.solution(
+            &est.prep,
+            &out.case,
+            symmetry,
+            options.tolerance,
+            out.converged,
+            RegulatorTable::default(),
+        );
         Ok(Estimate {
             solution,
             table: out.table,
@@ -230,20 +241,70 @@ impl Grid {
         })
     }
 
-    /// Solve the power flow.
+    /// Solve the power flow, with every tap [`Regulator`] choosing its position
+    /// ([`Options::taps`]): each round is a converged power flow at given positions, and the
+    /// result is the power flow at the positions reported in [`Solution::regulators`].
     ///
     /// # Errors
     /// [`Error::Invalid`] when the network is not solvable as modelled (a floating
     /// conductor, a sequence line without zero-sequence data in an asymmetric solve);
     /// [`Error::Unsupported`] for a matrix line with fewer than three phases or an earthed phase
-    /// terminal in a symmetric solve; [`Error::NotConverged`] with every attempt when no method converged.
+    /// terminal in a symmetric solve; [`Error::NotConverged`] with every attempt when no method
+    /// converged (at any tried tap position); [`Error::Regulation`] when regulators do not
+    /// settle within their bound.
     pub fn solve(&self, options: &Options) -> Result<Solution, Error> {
         options.check()?;
-        let symmetry = options.symmetry.resolve(&self.inner.model);
-        let prep = self.prepared(symmetry)?;
-        let case = Case::base(&prep.network, &self.inner.model);
-        let converged = solve::run(&prep, &case, options)?;
-        Ok(self.solution(&prep, &case, symmetry, options.tolerance, converged))
+        let model = &self.inner.model;
+        let symmetry = options.symmetry.resolve(model);
+        let mut prep = self.prepared(symmetry)?;
+        let mut case = Case::base(&prep.network, model);
+        let Some(search) = regulate::Search::new(model, options.taps) else {
+            let converged = solve::run(&prep, &case, options)?;
+            let regulators = if model.regulators.is_empty() {
+                RegulatorTable::default()
+            } else {
+                regulate::Search::held(model, &prep.network, &case.fixed, &converged.v)
+            };
+            return Ok(self.solution(&prep, &case, symmetry, options.tolerance, converged, regulators));
+        };
+        let mut state = search.start();
+        loop {
+            let converged = match state.recall() {
+                Some(c) => c.clone(),
+                None => solve::run(&prep, &case, options)?,
+            };
+            let u = search.measure(&prep.network, &case.fixed, &converged.v);
+            state.remember(&converged);
+            if let regulate::Next::Done = search.advance(&mut state, &u)? {
+                let regulators = regulate::Search::table(model, Some(&search), Some(&state), &u);
+                return Ok(self.solution(&prep, &case, symmetry, options.tolerance, converged, regulators));
+            }
+            prep = self.prepared_at(symmetry, &search, &state)?;
+            case = Case::base(&prep.network, model);
+        }
+    }
+
+    /// The network with the taps of `state`.
+    fn prepared_at(
+        &self,
+        symmetry: Symmetry,
+        search: &regulate::Search,
+        state: &regulate::State,
+    ) -> Result<Arc<Prepared>, Error> {
+        if search.at_start(state) {
+            return self.prepared(symmetry);
+        }
+        let mut model = self.inner.model.clone();
+        for (t, position) in search.positions(state) {
+            if let Some(tap) = model.transformers.get_mut(t).and_then(|t| t.tap.as_mut()) {
+                tap.pos = position;
+            }
+        }
+        let mode = match symmetry.resolve(&model) {
+            Symmetry::Asymmetric => Mode::Asymmetric,
+            _ => Mode::Symmetric,
+        };
+        network::build(&model, &self.inner.topology, mode).map(|n| Arc::new(Prepared::new(n)))
     }
 
     fn solution(
@@ -253,6 +314,7 @@ impl Grid {
         symmetry: Symmetry,
         tolerance: f64,
         c: solve::Converged,
+        regulators: RegulatorTable,
     ) -> Solution {
         let t = results::tables(&prep.network, &self.inner.model, &self.inner.topology, case, &c.v);
         Solution {
@@ -266,6 +328,7 @@ impl Grid {
             conductors: t.conductors,
             appliances: t.appliances,
             connections: t.connections,
+            regulators,
             losses: t.losses,
         }
     }
@@ -290,9 +353,12 @@ impl Grid {
         while results.len() < plan.len() {
             results.push(Err(Error::Unsupported { what: "a worker thread stopped".into() }));
         }
-        Ok(BatchSolution {
+        let mut out = BatchSolution {
             grid: self.clone(),
-            prep,
+            prep: Arc::clone(&prep),
+            tapped: Vec::new(),
+            prep_index: Vec::new(),
+            regulators: Vec::new(),
             plan,
             symmetry,
             tolerance: options.tolerance,
@@ -300,7 +366,103 @@ impl Grid {
             results,
             estimated: Vec::new(),
             flows: OnceLock::new(),
-        })
+        };
+        let model = &self.inner.model;
+        match regulate::Search::new(model, options.taps) {
+            Some(search) => self.regulate_batch(&mut out, &search, options),
+            None if !model.regulators.is_empty() => {
+                let base = out.plan.fixed(usize::MAX);
+                out.regulators = (0..out.len())
+                    .map(|k| match &out.results[k] {
+                        Ok(c) => {
+                            let fixed =
+                                if out.plan.changes_sources() { out.plan.fixed(k) } else { base.clone() };
+                            regulate::Search::held(model, &prep.network, &fixed, &c.v)
+                        }
+                        Err(_) => RegulatorTable::default(),
+                    })
+                    .collect();
+            }
+            None => {}
+        }
+        Ok(out)
+    }
+
+    /// Regulate the taps of every scenario of `out`, solved at the given positions: each round
+    /// solves the scenarios still moving, grouped by tap positions, on the network of those
+    /// positions. Only the networks of final positions are kept.
+    fn regulate_batch(&self, out: &mut BatchSolution, search: &regulate::Search, options: &Options) {
+        let model = &self.inner.model;
+        let n = out.len();
+        let base = out.plan.fixed(usize::MAX);
+        let fixed = |plan: &solve::batch::Plan, k: usize| {
+            if plan.changes_sources() { plan.fixed(k) } else { base.clone() }
+        };
+        let mut states: Vec<regulate::State> = (0..n).map(|_| search.start()).collect();
+        out.regulators = vec![RegulatorTable::default(); n];
+        out.prep_index = vec![0; n];
+        let mut finals: HashMap<Vec<i32>, u32> = HashMap::new();
+        finals.insert(regulate::Search::key(&states[0]), 0);
+        let mut round: HashMap<Vec<i32>, Arc<Prepared>> = HashMap::new();
+        round.insert(regulate::Search::key(&states[0]), Arc::clone(&out.prep));
+        let mut pending: Vec<usize> = (0..n).filter(|&k| out.results[k].is_ok()).collect();
+        while !pending.is_empty() {
+            let mut moving = Vec::new();
+            for k in pending {
+                let state = &mut states[k];
+                let key = regulate::Search::key(state);
+                let (Some(prep), Ok(converged)) = (round.get(&key), &out.results[k]) else { continue };
+                let u = search.measure(&prep.network, &fixed(&out.plan, k), &converged.v);
+                state.remember(converged);
+                match search.advance(state, &u) {
+                    Err(e) => out.results[k] = Err(e),
+                    Ok(regulate::Next::Done) => {
+                        out.regulators[k] = regulate::Search::table(model, Some(search), Some(state), &u);
+                        let next = u32::try_from(out.tapped.len() + 1).unwrap_or(u32::MAX);
+                        let index = *finals.entry(key).or_insert_with(|| {
+                            out.tapped.push(Arc::clone(prep));
+                            next
+                        });
+                        out.prep_index[k] = index;
+                        state.forget();
+                    }
+                    Ok(regulate::Next::Solve) => moving.push(k),
+                }
+            }
+            // The next round: networks of the new positions, solves grouped by positions.
+            let mut groups: HashMap<Vec<i32>, Vec<usize>> = HashMap::new();
+            let mut next_round: HashMap<Vec<i32>, Arc<Prepared>> = HashMap::new();
+            for &k in &moving {
+                let key = regulate::Search::key(&states[k]);
+                if !next_round.contains_key(&key) {
+                    match self.prepared_at(out.symmetry, search, &states[k]) {
+                        Ok(prep) => {
+                            next_round.insert(key.clone(), prep);
+                        }
+                        Err(e) => {
+                            out.results[k] = Err(e);
+                            continue;
+                        }
+                    }
+                }
+                if let Some(c) = states[k].recall() {
+                    out.results[k] = Ok(c.clone());
+                } else {
+                    groups.entry(key).or_default().push(k);
+                }
+            }
+            let mut keys: Vec<&Vec<i32>> = groups.keys().collect();
+            keys.sort_unstable();
+            for key in keys {
+                let (Some(prep), Some(scenarios)) = (next_round.get(key), groups.get(key)) else { continue };
+                let solved = solve::batch::solve_subset(prep, &out.plan, scenarios, options);
+                for (&k, r) in scenarios.iter().zip(solved) {
+                    out.results[k] = r;
+                }
+            }
+            round = next_round;
+            pending = moving.into_iter().filter(|&k| out.results[k].is_ok()).collect();
+        }
     }
 
     /// Estimate the state of every scenario of a batch: measurement profiles change the
@@ -358,10 +520,12 @@ impl Grid {
             results.push(Err(Error::Unsupported { what: "a worker thread stopped".into() }));
             estimated.push(None);
         }
-        let prep = Arc::clone(&est.prep);
         Ok(BatchSolution {
             grid: self.clone(),
-            prep,
+            prep: Arc::clone(&est.prep),
+            tapped: Vec::new(),
+            prep_index: Vec::new(),
+            regulators: Vec::new(),
             plan,
             symmetry,
             tolerance: options.tolerance,
@@ -376,7 +540,14 @@ impl Grid {
 /// The results of a batch: per scenario a converged state or the error that says why.
 pub struct BatchSolution {
     grid: Grid,
+    /// The grid's network.
     prep: Arc<Prepared>,
+    /// The networks of other final tap positions.
+    tapped: Vec<Arc<Prepared>>,
+    /// Per scenario: 0 for `prep`, `i` for `tapped[i − 1]` (empty: all `prep`).
+    prep_index: Vec<u32>,
+    /// Per scenario: its regulators (empty without regulators).
+    regulators: Vec<RegulatorTable>,
     plan: solve::batch::Plan,
     symmetry: Symmetry,
     tolerance: f64,
@@ -448,8 +619,39 @@ impl BatchSolution {
             return Err(Error::Unsupported { what: format!("scenario {k} of {}", self.results.len()) });
         };
         let converged = result.clone()?;
-        let case = self.case(k).unwrap_or_else(|| self.plan.case(&self.prep, k));
-        Ok(self.grid.solution(&self.prep, &case, self.symmetry, self.tolerance, converged))
+        let prep = self.prep(k);
+        let case = self.case(k).unwrap_or_else(|| self.plan.case(prep, k));
+        let regulators = self.regulators.get(k).cloned().unwrap_or_default();
+        Ok(self.grid.solution(prep, &case, self.symmetry, self.tolerance, converged, regulators))
+    }
+
+    /// The network of scenario `k`.
+    fn prep(&self, k: usize) -> &Prepared {
+        match self.prep_index.get(k).copied().unwrap_or(0) {
+            0 => &self.prep,
+            i => self.tapped.get(i as usize - 1).unwrap_or(&self.prep),
+        }
+    }
+
+    /// Tap positions of scenario `k`, one per regulator in model order; `None` when it failed.
+    #[must_use]
+    pub fn taps(&self, k: usize) -> Option<&[i32]> {
+        self.regulators(k).map(|r| r.tap.as_slice())
+    }
+
+    /// The regulators of scenario `k`; `None` when it failed or for an estimate.
+    #[must_use]
+    pub fn regulators(&self, k: usize) -> Option<&RegulatorTable> {
+        if !self.ok(k) {
+            return None;
+        }
+        self.regulators.get(k)
+    }
+
+    /// The grid the batch was solved on.
+    #[must_use]
+    pub fn grid(&self) -> &Grid {
+        &self.grid
     }
 
     /// The estimated case of scenario `k` of an estimate.
@@ -494,10 +696,9 @@ impl BatchSolution {
                     }
                 }
                 for (k, case) in range.zip(&cases) {
-                    let tables = self.results[k]
-                        .as_ref()
-                        .ok()
-                        .map(|c| results::tables(net, model, &self.grid.inner.topology, case, &c.v));
+                    let tables = self.results[k].as_ref().ok().map(|c| {
+                        results::tables(&self.prep(k).network, model, &self.grid.inner.topology, case, &c.v)
+                    });
                     part.push(tables.as_ref());
                 }
                 vec![part]

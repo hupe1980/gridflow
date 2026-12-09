@@ -733,6 +733,21 @@ pub(crate) fn solve(prep: &Prepared, plan: &Plan, options: &Options) -> Vec<Resu
     par_blocks(plan.len(), options.threads, |range| block(prep, &plan.cases(prep, range), options))
 }
 
+/// Solve the given scenarios of `plan` on `prep` (another tap setting of the same network),
+/// results in the order given.
+pub(crate) fn solve_subset(
+    prep: &Prepared,
+    plan: &Plan,
+    scenarios: &[usize],
+    options: &Options,
+) -> Vec<Result<Converged, Error>> {
+    par_blocks(scenarios.len(), options.threads, |range| {
+        let cases: Vec<Case> =
+            scenarios.get(range).unwrap_or_default().iter().map(|&k| plan.case(prep, k)).collect();
+        block(prep, &cases, options)
+    })
+}
+
 /// `run` over blocks of [`BLOCK`] scenarios on up to `threads` workers (default: all cores),
 /// results concatenated in scenario order. Blocks are handed out dynamically, so the order of
 /// work varies between runs but each block's result does not.

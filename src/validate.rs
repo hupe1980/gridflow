@@ -154,6 +154,7 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
         .chain(model.loads.iter().map(|e| (K::Load, e.id)))
         .chain(model.generators.iter().map(|e| (K::Generator, e.id)))
         .chain(model.shunts.iter().map(|e| (K::Shunt, e.id)))
+        .chain(model.regulators.iter().map(|e| (K::Regulator, e.id)))
         .chain(sensors(model));
     for (kind, id) in all {
         if let Some(first) = seen.insert(id, kind) {
@@ -365,8 +366,7 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
                 crate::model::Side::From => t.u1.0,
                 crate::model::Side::To => t.u2.0,
             };
-            let shift = f64::from(tap.pos - tap.nom) * tap.size.0;
-            if side_u + shift <= 0.0 {
+            if side_u + tap.shift() <= 0.0 {
                 c.push(
                     k,
                     Some(t.id),
@@ -453,6 +453,8 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
         }
     }
 
+    regulators(&mut c, model);
+
     if !model.measurements.is_empty() {
         let mut ends: HashMap<Id, (K, Id, Id)> = HashMap::new();
         for l in &model.lines {
@@ -480,6 +482,86 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
         }
     }
     c.problems
+}
+
+/// Most positions a regulated tap changer may have: the search runs a power flow per step,
+/// so the range bounds its work (Power Grid Model stores positions in 8 bits).
+pub(crate) const MAX_TAPS: i64 = 255;
+
+/// Regulators: a known transformer with a tap, at most one each, finite positive set point
+/// and band, non-negative compensation, a bounded range whose every position is valid.
+fn regulators(c: &mut Check, model: &Model) {
+    let k = K::Regulator;
+    let transformers: HashMap<Id, &crate::model::Transformer> =
+        model.transformers.iter().map(|t| (t.id, t)).collect();
+    let mut regulated: HashSet<Id> = HashSet::new();
+    for r in &model.regulators {
+        c.positive(k, r.id, "u_set_v", r.u_set.0);
+        c.positive(k, r.id, "u_band_v", r.u_band.0);
+        c.non_negative(k, r.id, "r_ohm", r.r.0);
+        c.non_negative(k, r.id, "x_ohm", r.x.0);
+        let Some(t) = transformers.get(&r.transformer) else {
+            c.push(
+                k,
+                Some(r.id),
+                Some("transformer"),
+                "unknown_transformer",
+                format!("transformer {} does not exist", r.transformer),
+                "refer to the id of a transformer in the grid",
+            );
+            continue;
+        };
+        if !regulated.insert(r.transformer) {
+            c.push(
+                k,
+                Some(r.id),
+                Some("transformer"),
+                "already_regulated",
+                format!("transformer {} has another regulator", r.transformer),
+                "give each transformer at most one regulator",
+            );
+        }
+        let Some(tap) = t.tap else {
+            c.push(
+                k,
+                Some(r.id),
+                Some("transformer"),
+                "no_tap",
+                format!("transformer {} has no tap changer", r.transformer),
+                "give the transformer a tap (side, pos, min, max, size_v)",
+            );
+            continue;
+        };
+        let range = (i64::from(tap.max) - i64::from(tap.min)).abs() + 1;
+        if range > MAX_TAPS {
+            c.push(
+                k,
+                Some(r.id),
+                Some("transformer"),
+                "too_many_taps",
+                format!("transformer {} has {range} tap positions, more than {MAX_TAPS}", r.transformer),
+                "give the tap changer's real range",
+            );
+            continue;
+        }
+        let side_u = match tap.side {
+            crate::model::Side::From => t.u1.0,
+            crate::model::Side::To => t.u2.0,
+        };
+        if [tap.min, tap.max].iter().any(|&p| side_u + tap.shift_at(p) <= 0.0) {
+            c.push(
+                k,
+                Some(r.id),
+                Some("transformer"),
+                "out_of_range",
+                format!(
+                    "a position of transformer {} gives a winding voltage that is not positive",
+                    r.transformer
+                ),
+                "check the tap's size_v (volts per step) and range",
+            );
+        }
+    }
 }
 
 /// A measurement: what it refers to exists and can be measured that way, and its values are

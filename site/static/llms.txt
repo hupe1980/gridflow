@@ -7,9 +7,10 @@ Key facts:
 - Input: gridflow JSON (units in every field name) or Power Grid Model input (sensors included) and batch update JSON.
 - Solvers: fixed point with Anderson acceleration, Newton–Raphson in current-injection form, automatic fallback; a result is converged within the tolerance or an error.
 - Inverter control: fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1:2019 and VDE-AR-N 4105:2018, solved exactly in both solvers; results report curtailed power and controls at a limit.
+- Tap regulation: on-load tap changers keep a controlled voltage (busbar or load centre via line-drop compensation) in a band; strategies any, lowest or highest position in the band; cascaded regulators from the source outward; per scenario in batches; positions equal to Power Grid Model's automatic tap changing.
 - State estimation: weighted least squares from voltage, power and current-magnitude measurements, with the schedules of unmetered loads as pseudo-measurements; normalized residuals flag bad data; symmetric or asymmetric, one snapshot or a time series; meets the VDE FNN accuracy (2 % voltage, 10 % current) with smart meters at 15 % of households.
-- Verification: compared with Power Grid Model (twelve grids) and OpenDSS (four-wire feeders, inverter control) on every change.
-- Performance: a year of hourly scenarios (8760) on a 1000-node feeder in 0.8 s on one core and 0.13 s on fourteen, 2–3× faster than Power Grid Model; a single solve in about 0.5 ms.
+- Verification: compared with Power Grid Model (twelve grids, state estimation, tap regulation) and OpenDSS (four-wire feeders, inverter control) on every change.
+- Performance: a year of hourly scenarios (8760) on a 1000-node feeder in 0.77 s on one core and 0.13 s on fourteen, about 3× faster than Power Grid Model; a single solve in about 0.5 ms; a year of hourly state estimates in about 0.55 s.
 - Install: `cargo add gridflow` (Rust), `pip install gridflow` (Python 3.11+, wheels for Linux, macOS, Windows).
 - Not affiliated with LF Energy or the Power Grid Model project.
 
@@ -19,6 +20,7 @@ Key facts:
 - [Grid model](https://hupe1980.github.io/gridflow/docs/model/): every element and field of the JSON format
 - [Methods](https://hupe1980.github.io/gridflow/docs/methods/): element models, solvers, convergence, with sources
 - [Batches](https://hupe1980.github.io/gridflow/docs/batches/): profiles, time series, per-scenario results
+- [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/): regulators, line-drop compensation, strategies, batches
 - [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/): measurements, pseudo-measurements, bad data, time series
 - [Power Grid Model input](https://hupe1980.github.io/gridflow/docs/power-grid-model/): which components and fields are read
 - [Verification and performance](https://hupe1980.github.io/gridflow/docs/verification/): test grids, tolerances, benchmark

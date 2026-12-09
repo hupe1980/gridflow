@@ -55,9 +55,9 @@ text = "Radial and meshed grids against Power Grid Model, four-wire feeders and 
 link = "@/docs/verification.md"
 
 [[extra.features]]
-title = "Grid-code inverter control"
-text = "Fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, solved exactly inside both solvers, with curtailed power and limits in the results."
-link = "@/docs/model.md#grid-code-control"
+title = "Inverter and tap control"
+text = "Fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, solved exactly inside both solvers; on-load tap changers that hold a voltage band, with line-drop compensation and cascades."
+link = "@/docs/regulation.md"
 
 [[extra.features]]
 title = "State estimation"
@@ -78,19 +78,27 @@ a = "gridflow reads the Power Grid Model input and batch update format and is te
 
 [[extra.faq]]
 q = "How fast is it?"
-a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.8 s on one core and 0.13 s on fourteen, against 2.5 s and 0.26 s for Power Grid Model on the same machine. A single solve takes about 0.5 ms, slightly faster than Power Grid Model. The verification page has the setup and the script to reproduce it."
+a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.77 s on one core and 0.13 s on fourteen, against 2.4 s and 0.32 s for Power Grid Model's faster method on the same machine. A single solve takes about 0.5 ms, slightly faster than Power Grid Model, and a year of hourly state estimates 0.55 s, on a par with its fastest estimator. The verification page has the setup and the script to reproduce it."
 
 [[extra.faq]]
 q = "How do I know the results are right?"
-a = "Every change is tested against Power Grid Model (twelve grids, symmetric and asymmetric) and OpenDSS (four-wire feeders, inverter control), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
+a = "Every change is tested against Power Grid Model (twelve grids symmetric and asymmetric, state estimation, tap regulation) and OpenDSS (four-wire feeders, inverter control), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
 
 [[extra.faq]]
 q = "Does it model inverter control such as Q(U) and P(U)?"
 a = "Yes. A generator can follow fixed cos φ, cos φ(P), Q(U) or P(U) after EN 50549-1 and VDE-AR-N 4105, with the VDE standard cos φ(P) curve as default. The controls are solved inside the power flow, not in an outer loop, and the results report curtailed power and controls at a limit. They are checked against OpenDSS."
 
 [[extra.faq]]
+q = "Does it model on-load tap changers and regulated distribution transformers?"
+a = "Yes. A tap regulator keeps the voltage at one side of a transformer, or at a load centre behind line-drop compensation, inside a band; gridflow chooses the tap position in every solve and in every scenario of a batch, and reports the position and whether the band was reached. Cascaded HV/MV and MV/LV regulators are decided from the source outward. The positions agree with Power Grid Model's automatic tap changing."
+
+[[extra.faq]]
 q = "Can it estimate the state of a low-voltage grid from smart meters?"
 a = "Yes. Grid.estimate fits voltage, power and current-magnitude measurements by weighted least squares, with the schedules of unmetered loads as pseudo-measurements, per phase where the meters are. It reports each measurement's residual and flags bad data. With smart meters at 15 % of households it meets the VDE FNN accuracy for low-voltage state estimation (2 % voltage, 10 % current), and it agrees with Power Grid Model's estimator."
+
+[[extra.faq]]
+q = "What does gridflow not cover?"
+a = "Short-circuit calculation, three-winding transformers, time-domain tap changer behaviour, dynamic control, optimal power flow and transmission-grid studies. In state estimation it does not estimate topology and has no dynamic (Kalman) estimator. The scope page has the full list."
 
 [[extra.faq]]
 q = "How do I install it?"

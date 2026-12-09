@@ -14,9 +14,12 @@
 //! size of the gain matrix (Aschmoneit, Peterson & Adrian 1977, PICA; Abur & Gómez Expósito
 //! 2004, *Power System State Estimation*, ch. 3), and steps are damped by backtracking on `J`
 //! (Armijo, factor ½; Dennis & Schnabel 1996, §6.3). The start is the power flow of the
-//! measured or else scheduled powers. The system is factorised as a shifted, refined `LDLᵀ`
-//! (`linalg::Symmetric`); the factorisation is kept while the steps contract fast (the chord
-//! method; Kelley 1995, *Iterative Methods for Linear and Nonlinear Equations*, ch. 5). The normalized residual of measurement
+//! measured or else scheduled powers, solved to a loose tolerance. The system is factorised
+//! as a block `LDLᵀ` in an order from the admittance pattern, each pin's voltage pivoted
+//! together with its Kirchhoff multipliers (`linalg::Symmetric`); the factorisation is kept
+//! while the steps contract fast (the chord method; Kelley 1995, *Iterative Methods for Linear
+//! and Nonlinear Equations*, ch. 5), and each step is solved to a forcing term (inexact Newton;
+//! Dembo, Eisenstat & Steihaug 1982). The normalized residual of measurement
 //! `i` is `r_i/√Ω_ii` with `Ω = R − H·E·Hᵀ`, `E` the state block of the inverse KKT matrix
 //! (Handschin, Schweppe, Kohlas & Fiechter 1975, IEEE TPAS 94(2); Abur & Gómez Expósito 2004,
 //! ch. 5); `Ω_ii = 0` marks a critical measurement, whose error cannot be detected.
@@ -24,7 +27,7 @@
 mod forms;
 
 use crate::error::{Attempt, Error, NotConverged, SolveMethod, StopReason};
-use crate::linalg::{Factor, Ldlt, Pattern, Symmetric};
+use crate::linalg::{Factor, Ldlt, Pattern, Slots, Symmetric};
 use crate::model::{ElementKind, Id, Measurement, Model, Side, Terminal};
 use crate::network::{self, IdMap, Mode, Network, Pin, Port, S_BASE, Topology};
 use crate::results::Solution;
@@ -198,11 +201,11 @@ pub(crate) struct Estimator {
     kcl: Vec<(usize, usize, C)>,
     /// Unknown of each source's magnitude, with its fixed pins.
     sources: Vec<Emf>,
-    /// Entries of the Lagrangian matrix, and its LU pattern, ordered on first use (normalized
-    /// residuals, or a step the `LDLᵀ` cannot refine).
+    /// Entries of the lower triangle of the Lagrangian matrix, and the LU pattern of the whole
+    /// matrix, ordered on first use (normalized residuals, or a step the `LDLᵀ` cannot refine).
     entries: Vec<(usize, usize)>,
     pattern: OnceLock<Result<Pattern, Error>>,
-    /// The same pattern for the shifted `LDLᵀ` of the Gauss–Newton steps.
+    /// The same pattern for the block `LDLᵀ` of the Gauss–Newton steps.
     symmetric: Option<Symmetric>,
     /// Whether some energized node has a voltage magnitude measurement.
     voltage_measured: bool,
@@ -252,6 +255,66 @@ impl Layout<'_> {
     }
 }
 
+/// The pivot blocks of the Lagrangian system in elimination order, from the fill-reducing
+/// order of the free pins (unknowns: voltage of pin `p` at `2p`, current of connection `j` at
+/// `2(free + j)`, source unknowns from `2(free + injections)` to `n`, multipliers of pin `p`
+/// at `n + 2p`). Per pin, the currents of the connections first eliminated there, two
+/// connections to a block, then one block of its voltage and its multipliers; connections at
+/// no free pin first, the source unknowns, which couple to every source pin, last. The blocks
+/// follow the admittance pattern, so the fill is that of the admittance matrix's factor, block
+/// by block (George & Liu 1981, *Computer Solution of Large Sparse Positive Definite
+/// Systems*, ch. 6, ordering by a quotient graph), and no minimum-degree ordering of the
+/// larger system is needed.
+///
+/// A pin's voltage and multipliers share a pivot: Kirchhoff's law binds the voltage through
+/// the pin's own admittance, so the block is invertible even at a junction, where the voltage
+/// has no gain of its own.
+fn kkt_blocks(net: &Network, pins: &[usize], n: usize) -> Vec<Slots> {
+    let free = net.free_base.len();
+    let mut at = vec![usize::MAX; free];
+    for (k, &p) in pins.iter().enumerate() {
+        if let Some(slot) = at.get_mut(p) {
+            *slot = k;
+        }
+    }
+    let pair = |u: usize| [Some(u), Some(u + 1)];
+    let currents = |js: &[usize], blocks: &mut Vec<Slots>| {
+        for two in js.chunks(2) {
+            let [a, b] = pair(2 * (free + two[0]));
+            let [c, d] = two.get(1).map_or([None, None], |&j| pair(2 * (free + j)));
+            blocks.push([a, b, c, d]);
+        }
+    };
+    let mut first: Vec<Vec<usize>> = vec![Vec::new(); free];
+    let mut orphans = Vec::new();
+    for (j, inj) in net.injections.iter().enumerate() {
+        let home = [inj.from, inj.to]
+            .into_iter()
+            .filter_map(|pin| if let Pin::Free(p) = pin { at.get(p).copied() } else { None })
+            .min();
+        match home {
+            Some(k) if k < free => first[pins[k]].push(j),
+            _ => orphans.push(j),
+        }
+    }
+    let mut blocks = Vec::with_capacity(free + net.injections.len() / 2 + 2);
+    currents(&orphans, &mut blocks);
+    for &p in pins.iter().filter(|&&p| p < free) {
+        currents(&first[p], &mut blocks);
+        let [a, b] = pair(2 * p);
+        let [c, d] = pair(n + 2 * p);
+        blocks.push([a, b, c, d]);
+    }
+    for four in (2 * (free + net.injections.len())..n).collect::<Vec<_>>().chunks(4) {
+        let mut block = [None; 4];
+        for (slot, &u) in block.iter_mut().zip(four) {
+            *slot = Some(u);
+        }
+        blocks.push(block);
+    }
+    blocks
+}
+
 fn terminal_matches(symmetric: bool, port: Terminal, wanted: Option<Terminal>) -> bool {
     match wanted {
         None => true,
@@ -268,6 +331,8 @@ impl Estimator {
     pub fn new(model: &Model, topology: &Topology, mode: Mode) -> Result<Estimator, Error> {
         let mut net = network::build(model, topology, mode)?;
         net.controls.clear();
+        let prep = Arc::new(Prepared::new(net));
+        let net = &prep.network;
         let symmetric = net.symmetric;
         let free = net.free_base.len();
         let ninj = net.injections.len();
@@ -298,7 +363,7 @@ impl Estimator {
             sources.push(emf);
         }
         let n = next;
-        let layout = Layout { net: &net, free, fixed_terms };
+        let layout = Layout { net, free, fixed_terms };
 
         let appliance: IdMap<Id, usize> = net.appliances.iter().enumerate().map(|(k, a)| (a.id, k)).collect();
         let line: IdMap<Id, usize> = model.lines.iter().enumerate().map(|(k, l)| (l.id, k)).collect();
@@ -575,24 +640,25 @@ impl Estimator {
             .collect();
 
         let size = n + 2 * free;
+        // The lower triangle (row ≥ column): a row's unknowns are sorted, and a constraint's
+        // row comes after every unknown.
         let mut entries = Vec::with_capacity(
-            rows.iter().map(|r| r.vars.len().pow(2)).sum::<usize>() + size + 4 * kcl.len(),
+            rows.iter().map(|r| r.vars.len() * (r.vars.len() + 1) / 2).sum::<usize>() + size + 2 * kcl.len(),
         );
         for r in &rows {
-            for &a in &r.vars {
-                for &b in &r.vars {
-                    entries.push((a, b));
-                }
+            for (a, &va) in r.vars.iter().enumerate() {
+                entries.extend(r.vars[..=a].iter().map(|&vb| (va, vb)));
             }
         }
         entries.extend((0..size).map(|i| (i, i)));
         for &(p, v, _) in &kcl {
-            entries.extend([(n + 2 * p, v), (n + 2 * p + 1, v), (v, n + 2 * p), (v, n + 2 * p + 1)]);
+            entries.extend([(n + 2 * p, v), (n + 2 * p + 1, v)]);
         }
 
-        let symmetric = Symmetric::new(size, &entries, n);
+        let symmetric =
+            prep.pin_order().and_then(|pins| Symmetric::new(size, &entries, &kkt_blocks(net, pins, n)));
         Ok(Estimator {
-            prep: std::sync::Arc::new(Prepared::new(net)),
+            prep: Arc::clone(&prep),
             n,
             free,
             rows,
@@ -701,7 +767,7 @@ impl Estimator {
             for (a, &va) in r.vars.iter().enumerate() {
                 rhs[va] += w * grad[a] * e;
                 if let Some(kkt) = kkt.as_deref_mut() {
-                    kkt.extend(grad.iter().map(|&gb| w * grad[a] * gb));
+                    kkt.extend(grad[..=a].iter().map(|&gb| w * grad[a] * gb));
                     diag[va] += w * grad[a] * grad[a];
                 }
             }
@@ -715,7 +781,7 @@ impl Estimator {
         cx.resize(self.free, C::new(0.0, 0.0));
         for &(p, v, c) in &self.kcl {
             if let Some(kkt) = kkt.as_deref_mut() {
-                kkt.extend([alpha * c.re, alpha * c.im, alpha * c.re, alpha * c.im]);
+                kkt.extend([alpha * c.re, alpha * c.im]);
             }
             cx[p] += c * x[v];
         }
@@ -755,17 +821,39 @@ impl Estimator {
         })
     }
 
-    /// The LU of the Lagrangian matrix with `kkt` values.
+    /// The LU of the Lagrangian matrix with `kkt` values of its lower triangle.
     fn lu(&self, kkt: &[f64]) -> Result<Factor<f64>, Error> {
+        let mirrored = |e: &(usize, usize)| e.0 != e.1;
         let pattern = self
             .pattern
             .get_or_init(|| {
-                Pattern::new(self.n + 2 * self.free, &self.entries)
+                let full: Vec<(usize, usize)> = self
+                    .entries
+                    .iter()
+                    .copied()
+                    .chain(self.entries.iter().filter(|e| mirrored(e)).map(|&(r, c)| (c, r)))
+                    .collect();
+                Pattern::new(self.n + 2 * self.free, &full)
                     .map_err(|_| Error::Unsupported { what: "a state estimation system this large".into() })
             })
             .as_ref()
             .map_err(Clone::clone)?;
-        pattern.factor::<f64>(kkt).map_err(|_| not_observable())
+        let values: Vec<f64> = kkt
+            .iter()
+            .copied()
+            .chain(self.entries.iter().zip(kkt).filter(|(e, _)| mirrored(e)).map(|(_, &v)| v))
+            .collect();
+        pattern.factor::<f64>(&values).map_err(|_| not_observable())
+    }
+
+    /// `‖C·x‖₁` over the real and imaginary parts of Kirchhoff's law at every free pin.
+    fn violation(&self, x: &[f64], cx: &mut Vec<C>) -> f64 {
+        cx.clear();
+        cx.resize(self.free, C::new(0.0, 0.0));
+        for &(p, v, c) in &self.kcl {
+            cx[p] += c * x[v];
+        }
+        cx.iter().map(|r| r.re.abs() + r.im.abs()).sum()
     }
 
     fn objective(&self, x: &[f64], values: &Values, local: &mut Vec<f64>) -> f64 {
@@ -810,7 +898,14 @@ impl Estimator {
             }
         }
         let case = &start;
-        let pf = Options { method: crate::solve::Method::Auto, ..*options };
+        let start_tolerance = START;
+        #[cfg(test)]
+        let start_tolerance = START_OVERRIDE.with(core::cell::Cell::get).unwrap_or(start_tolerance);
+        let pf = Options {
+            method: crate::solve::Method::Auto,
+            tolerance: options.tolerance.max(start_tolerance),
+            ..*options
+        };
         let v0 = crate::solve::run(prep, case, &pf)
             .map(|c| c.v)
             .or_else(|_| crate::solve::no_load(prep, case).ok_or(()))
@@ -834,14 +929,15 @@ impl Estimator {
         let limit = options.limit(SolveMethod::Wls);
         let mut steps = Vec::new();
         let mut scratch = Scratch::default();
-        let mut kkt = Vec::new();
         let mut rhs = vec![0.0; size];
         let mut step = vec![0.0; size];
         let mut trial = vec![0.0; n];
+        let mut kkt = Vec::new();
         let mut gain: Option<(Solver<'_>, f64)> = None;
         let mut refresh = true;
         let mut previous = f64::INFINITY;
         let mut j_now = self.objective(&x, values, &mut scratch.local);
+        let mut restored = false;
         for iteration in 1..=limit {
             let solver = if let Some((solver, alpha)) = gain.as_mut().filter(|_| !refresh) {
                 self.system(&x, values, Some(*alpha), &mut rhs, None, &mut scratch);
@@ -852,6 +948,7 @@ impl Estimator {
                     Some(ldlt) => Solver::Ldlt(ldlt),
                     None => Solver::Lu(self.lu(&kkt)?),
                 };
+
                 let first = gain.is_none();
                 let solver = &mut gain.insert((solver, alpha)).0;
                 // One source is determined by any voltage measurement (checked above).
@@ -871,21 +968,49 @@ impl Estimator {
                 refresh = true;
                 continue;
             }
-            // Backtracking on J.
+            // Backtracking on J, valid while x satisfies Kirchhoff's law: the constraints are
+            // linear, so every step from a feasible point keeps them. The first step may start
+            // infeasible, so it is tried at full length only.
             let mut t = 1.0;
             let mut j_new;
             let mut halvings = 0;
-            loop {
+            let rises = loop {
                 for (xi, (x0, d)) in trial.iter_mut().zip(x.iter().zip(dx)) {
                     *xi = x0 + t * d;
                 }
                 j_new = self.objective(&trial, values, &mut scratch.local);
-                if j_new <= j_now * (1.0 + 1e-12) + 1e-18 || halvings == 10 {
-                    break;
+                let rises = j_new > j_now * (1.0 + 1e-12) + 1e-18;
+                if !rises || !restored || halvings == 10 {
+                    break rises;
                 }
                 t *= 0.5;
                 halvings += 1;
+            };
+            if rises && !restored {
+                // The full step raises J from a start that violates Kirchhoff's law (a power
+                // flow not fully converged, or none): a damped step would keep violating it.
+                // Restore feasibility first with the least change in the gain's metric,
+                // `min ‖Δx‖_G s.t. C·Δx = −C·x` (the same system with the fit's right-hand side
+                // zero; Nocedal & Wright 2006, *Numerical Optimization*, §18.5, the normal step
+                // of composite-step methods), then continue from the feasible point.
+                restored = true;
+                let alpha = gain.as_ref().map_or(1.0, |g| g.1);
+                let solver = &mut gain.as_mut().ok_or_else(not_observable)?.0;
+                step.fill(0.0);
+                self.violation(&x, &mut scratch.cx);
+                for (p, r) in scratch.cx.iter().enumerate() {
+                    step[n + 2 * p] = -alpha * r.re;
+                    step[n + 2 * p + 1] = -alpha * r.im;
+                }
+                solver.solve(&mut step, self, &kkt)?;
+                for (xi, d) in x.iter_mut().zip(&step[..n]) {
+                    *xi += d;
+                }
+                j_now = self.objective(&x, values, &mut scratch.local);
+                refresh = true;
+                continue;
             }
+            restored = true;
             core::mem::swap(&mut x, &mut trial);
             j_now = j_new;
             steps.push(t * largest);
@@ -1041,7 +1166,7 @@ impl Gain {
     }
 }
 
-/// The factorised Lagrangian system of a Gauss–Newton step: the shifted `LDLᵀ`, or the LU
+/// The factorised Lagrangian system of a Gauss–Newton step: the block `LDLᵀ`, or the LU
 /// when refinement of the former does not converge.
 enum Solver<'a> {
     Ldlt(Ldlt<'a>),
@@ -1053,10 +1178,12 @@ impl Solver<'_> {
     fn solve(&mut self, b: &mut [f64], estimator: &Estimator, kkt: &[f64]) -> Result<(), Error> {
         if let Solver::Ldlt(ldlt) = self {
             let rhs = b.to_vec();
-            if ldlt.solve_vec(b) {
+            if ldlt.solve_vec(b, FORCING) {
                 return Ok(());
             }
             b.copy_from_slice(&rhs);
+            #[cfg(test)]
+            FALLBACKS.with(|f| f.set(f.get() + 1));
             *self = Solver::Lu(estimator.lu(kkt)?);
         }
         if let Solver::Lu(lu) = self {
@@ -1065,6 +1192,25 @@ impl Solver<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+std::thread_local! {
+    /// Solves on this thread that fell back from the `LDLᵀ` factor to the LU factor.
+    static FALLBACKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// The tolerance of the starting power flow, in place of [`START`].
+    static START_OVERRIDE: core::cell::Cell<Option<f64>> = const { core::cell::Cell::new(None) };
+}
+
+/// The tolerance of the power flow that gives the estimate its starting point: a start only
+/// needs to lie in the region where the Gauss–Newton steps contract, and the estimate itself
+/// converges to the stated tolerance.
+const START: f64 = 1e-3;
+
+/// The forcing term of the Gauss–Newton steps: a step is solved to a residual of this
+/// fraction of its right-hand side. The steps converge to the same optimum, as fast as with
+/// exact solves while the term is far below the contraction of the iteration (Dembo,
+/// Eisenstat & Steihaug 1982, SIAM J. Numer. Anal. 19(2)).
+const FORCING: f64 = 1e-6;
 
 /// Reused buffers of one estimate.
 #[derive(Default)]
@@ -1141,4 +1287,170 @@ pub(crate) struct Outcome {
     pub x: Vec<f64>,
     pub objective: f64,
     pub degrees_of_freedom: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::model::{Measurement, Model};
+    use crate::units::{v, var, w};
+    use crate::{Grid, Options, Symmetry, Terminal};
+
+    /// A four-wire LV feeder of 20 segments and 40 households behind a Dyn5 transformer,
+    /// metered by the phase voltages at its head and, when `meters`, every household phase at
+    /// its schedule.
+    fn feeder(meters: bool) -> Grid {
+        let k = 0.25;
+        let (r, rm, x, xm) = (0.0254 * k, 0.006 * k, 0.0096 * k, 0.0036 * k);
+        let line = |id: u32, from: u32, to: u32| {
+            format!(
+                r#"{{"id": {id}, "from": {from}, "to": {to}, "matrix": {{"conductors": ["a","b","c","n"],
+                "r_ohm": [[{r},{rm},{rm},{rm}],[{rm},{r},{rm},{rm}],[{rm},{rm},{r},{rm}],[{rm},{rm},{rm},{r}]],
+                "x_ohm": [[{x},{xm},{xm},{xm}],[{xm},{x},{xm},{xm}],[{xm},{xm},{x},{xm}],[{xm},{xm},{xm},{x}]]}}}}"#
+            )
+        };
+        let lines: Vec<String> = (0..20).map(|k| line(100 + k, 2 + k, 3 + k)).collect();
+        let nodes: Vec<String> = (2..=22)
+            .map(|k| {
+                let earth = if k == 2 { r#", "earthing": {"n": {}}"# } else { "" };
+                format!(r#"{{"id": {k}, "u_rated_v": 400, "terminals": ["a","b","c","n"]{earth}}}"#)
+            })
+            .collect();
+        let loads: Vec<String> = (0..40)
+            .map(|h| {
+                let p = 300 + 37 * (h % 9);
+                format!(
+                    r#"{{"id": {}, "node": {}, "p_w": [{p}, 500, 700], "q_var": [99, 165, 231]}}"#,
+                    200 + h,
+                    3 + h / 2
+                )
+            })
+            .collect();
+        let text = format!(
+            r#"{{"nodes": [{{"id": 1, "u_rated_v": 20000}}, {}],
+            "sources": [{{"id": 90, "node": 1}}],
+            "transformers": [{{"id": 91, "from": 1, "to": 2, "u1_v": 20000, "u2_v": 400, "sn_va": 400000,
+              "uk": 0.06, "pk_w": 4600, "winding_from": "d", "winding_to": "yn", "clock": 5}}],
+            "lines": [{}], "loads": [{}]}}"#,
+            nodes.join(","),
+            lines.join(","),
+            loads.join(",")
+        );
+        let mut model: Model = serde_json::from_str(&text).unwrap();
+        for (i, t) in Terminal::PHASES.into_iter().enumerate() {
+            model.measurements.push(Measurement::voltage(5000 + i as i64, 2, v(231.0), v(0.5)).terminal(t));
+        }
+        if meters {
+            for h in 0..40i64 {
+                let p = [300.0 + 37.0 * (h % 9) as f64, 500.0, 700.0];
+                let q = [99.0, 165.0, 231.0];
+                for (k, t) in Terminal::PHASES.into_iter().enumerate() {
+                    model.measurements.push(Measurement::Power {
+                        id: 6000 + 3 * h + k as i64,
+                        element: 200 + h,
+                        side: None,
+                        terminal: Some(t),
+                        p: w(p[k]),
+                        q: Some(var(q[k])),
+                        sigma_p: w(1.0),
+                        sigma_q: Some(var(1.0)),
+                    });
+                }
+            }
+        }
+        Grid::new(model).unwrap()
+    }
+
+    /// The block factor solves every step of the feeder without the LU fallback.
+    #[test]
+    fn a_feeder_estimate_needs_no_lu_fallback() {
+        let grid = feeder(false);
+        super::FALLBACKS.with(|f| f.set(0));
+        let options = Options { symmetry: Symmetry::Asymmetric, ..Options::default() };
+        grid.estimate(&options).unwrap();
+        assert_eq!(super::FALLBACKS.with(core::cell::Cell::get), 0);
+    }
+
+    /// Every household metered at its schedule, so the starting power flow fits the
+    /// measurements but, stopped at 0.1 pu, violates Kirchhoff's law: the estimate still
+    /// converges to the state of a converged start.
+    #[test]
+    fn a_rough_start_converges_to_the_same_estimate() {
+        let options = Options { symmetry: Symmetry::Asymmetric, ..Options::default() };
+        let good = feeder(true).estimate(&options).unwrap();
+        super::START_OVERRIDE.with(|s| s.set(Some(0.1)));
+        let rough = feeder(true).estimate(&options);
+        super::START_OVERRIDE.with(|s| s.set(None));
+        let rough = rough.unwrap();
+        let (a, b) = (&good.solution().nodes().voltage, &rough.solution().nodes().voltage);
+        let gap = a.iter().zip(b).map(|(x, y)| (x - y).norm()).fold(0.0, f64::max);
+        assert!(gap < 1e-4, "{gap} V");
+    }
+
+    /// A 10 kV radial tree of `nodes` nodes (lines of 0.1–0.6 km), a load at every node but
+    /// the root, a voltage sensor at the root and a power sensor on every load at its
+    /// schedule, read from Power Grid Model input.
+    fn metered_tree(nodes: usize) -> Grid {
+        let mut seed = 1u64;
+        let mut uniform = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut node = vec![r#"{"id": 0, "u_rated": 10000.0}"#.to_string()];
+        let (mut lines, mut loads, mut sensors) = (Vec::new(), Vec::new(), Vec::new());
+        for k in 1..nodes {
+            node.push(format!(r#"{{"id": {k}, "u_rated": 10000.0}}"#));
+            let parent =
+                (k.saturating_sub(40) as f64 + uniform() * (k - k.saturating_sub(40)) as f64) as usize;
+            let len = 0.1 + 0.5 * uniform();
+            lines.push(format!(
+                r#"{{"id": {}, "from_node": {parent}, "to_node": {k}, "from_status": 1, "to_status": 1, "r1": {}, "x1": {}, "c1": {}, "tan1": 0.0, "i_n": 300.0}}"#,
+                nodes + k,
+                0.2 * len,
+                0.1 * len,
+                0.25e-6 * len
+            ));
+            let p = 2e3 + 1e4 * uniform();
+            loads.push(format!(
+                r#"{{"id": {}, "node": {k}, "status": 1, "type": 0, "p_specified": {p}, "q_specified": {}}}"#,
+                3 * nodes + k,
+                0.3 * p
+            ));
+            sensors.push(format!(
+                r#"{{"id": {}, "measured_object": {}, "measured_terminal_type": 4, "power_sigma": 200.0, "p_measured": {p}, "q_measured": {}}}"#,
+                4 * nodes + k,
+                3 * nodes + k,
+                0.3 * p
+            ));
+        }
+        let text = format!(
+            r#"{{"version": "1.0", "type": "input", "is_batch": false, "attributes": {{}}, "data": {{
+            "node": [{}], "line": [{}], "sym_load": [{}],
+            "source": [{{"id": {}, "node": 0, "status": 1, "u_ref": 1.03}}],
+            "sym_voltage_sensor": [{{"id": {}, "measured_object": 0, "u_sigma": 20.0, "u_measured": 10300.0}}],
+            "sym_power_sensor": [{}]}}}}"#,
+            node.join(","),
+            lines.join(","),
+            loads.join(","),
+            2 * nodes,
+            4 * nodes,
+            sensors.join(",")
+        );
+        Grid::from_pgm_json(&text).unwrap()
+    }
+
+    /// Every load metered at its schedule, so the starting power flow fits the measurements
+    /// but, stopped at 0.1 pu, violates Kirchhoff's law: the estimate still converges, to the
+    /// state of a converged start.
+    #[test]
+    fn a_tree_estimate_from_a_rough_start_converges() {
+        let options = Options { symmetry: Symmetry::Symmetric, ..Options::default() };
+        let good = metered_tree(1000).estimate(&options).unwrap();
+        super::START_OVERRIDE.with(|s| s.set(Some(0.1)));
+        let rough = metered_tree(1000).estimate(&options);
+        super::START_OVERRIDE.with(|s| s.set(None));
+        let rough = rough.unwrap();
+        let (a, b) = (&good.solution().nodes().voltage, &rough.solution().nodes().voltage);
+        let gap = a.iter().zip(b).map(|(x, y)| (x - y).norm()).fold(0.0, f64::max);
+        assert!(gap < 1e-3, "{gap} V");
+    }
 }

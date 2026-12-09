@@ -10,6 +10,9 @@
     {%- if s.batch_q_u %}
     <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads, Q(U) on every node</td><td>{{ s.batch_q_u.gridflow | round(precision=2) }} s</td><td>–</td><td>–</td></tr>
     {%- endif %}
+    {%- if s.batch_taps %}
+    <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads, regulated HV/MV transformer</td><td>{{ s.batch_taps.gridflow | round(precision=2) }} s</td><td>{{ s.batch_taps.pgm_newton | round(precision=2) }} s</td><td>{{ s.batch_taps.pgm_iterative_current | round(precision=2) }} s</td></tr>
+    {%- endif %}
     {%- if s.estimate %}
     <tr><td>State estimate</td><td>{{ (s.estimate.gridflow * 1000) | round(precision=2) }} ms</td><td>{{ (s.estimate.pgm_newton * 1000) | round(precision=2) }} ms</td><td>{{ (s.estimate.pgm_iterative_linear * 1000) | round(precision=2) }} ms</td></tr>
     <tr><td>{{ b.scenarios }} state estimates, {{ b.machine.cpus }} threads</td><td>{{ s.estimate_batch.gridflow | round(precision=2) }} s</td><td>{{ s.estimate_batch.pgm_newton | round(precision=2) }} s</td><td>{{ s.estimate_batch.pgm_iterative_linear | round(precision=2) }} s</td></tr>

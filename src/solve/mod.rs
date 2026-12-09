@@ -78,6 +78,34 @@ pub enum Method {
     Newton,
 }
 
+/// How tap regulators choose positions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Taps {
+    /// A position whose controlled voltage lies in the band, the one nearest the given
+    /// position.
+    #[default]
+    Band,
+    /// The position with the lowest controlled voltage in the band.
+    Lowest,
+    /// The position with the highest controlled voltage in the band.
+    Highest,
+    /// No regulation: every tap stays at its given position.
+    Hold,
+}
+
+impl Taps {
+    /// `band`, `lowest`, `highest` or `hold`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Taps::Band => "band",
+            Taps::Lowest => "lowest",
+            Taps::Highest => "highest",
+            Taps::Hold => "hold",
+        }
+    }
+}
+
 /// How to solve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
@@ -96,6 +124,8 @@ pub struct Options {
     /// State estimation: relative standard deviation of the scheduled power of loads and
     /// generators without a power measurement (default 0.5; at least 100 VA per connection).
     pub pseudo_sigma: f64,
+    /// How tap regulators choose positions (default [`Taps::Band`]).
+    pub taps: Taps,
 }
 
 impl Default for Options {
@@ -108,6 +138,7 @@ impl Default for Options {
             acceleration: true,
             threads: None,
             pseudo_sigma: 0.5,
+            taps: Taps::Band,
         }
     }
 }
@@ -123,6 +154,12 @@ impl Options {
     #[must_use]
     pub fn method(self, method: Method) -> Options {
         Options { method, ..self }
+    }
+
+    /// These options with the given tap strategy.
+    #[must_use]
+    pub fn taps(self, taps: Taps) -> Options {
+        Options { taps, ..self }
     }
 
     pub(crate) fn check(&self) -> Result<(), Error> {
@@ -195,6 +232,12 @@ impl Prepared {
 
     pub fn size(&self) -> usize {
         self.network.free_base.len()
+    }
+
+    /// The fill-reducing order of the free pins (the `k`-th pin eliminated first is
+    /// `order[k]`), when the admittance pattern could be ordered.
+    pub fn pin_order(&self) -> Option<&[usize]> {
+        self.pattern.as_ref().map(Pattern::order)
     }
 }
 

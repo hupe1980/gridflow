@@ -5,7 +5,7 @@
 
 **Power flow and state estimation for distribution grids: symmetric and three-phase
 unbalanced, radial and meshed, three- and four-wire, from medium to low voltage, with Q(U)
-and P(U) inverter control.** The Python package of the Rust
+and P(U) inverter control and on-load tap changers.** The Python package of the Rust
 crate [`gridflow`](https://crates.io/crates/gridflow).
 
 ```sh
@@ -21,6 +21,7 @@ solution = grid.solve()
 solution.u_pu(3)  # 0.9551 (per unit)
 solution.nodes.to_pandas()  # one row per node terminal
 solution.branches["loading"]  # NumPy arrays
+grid.solve(taps="lowest").regulators  # tap positions chosen by tap regulators
 
 p = np.linspace(60e3, 120e3, 8760)[:, None]  # a profile per load: (scenarios, loads)
 batch = grid.solve_batch({"loads": {"id": [40], "p_w": p}})

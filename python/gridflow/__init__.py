@@ -7,7 +7,8 @@
     0.955...
 
 Grids load from gridflow JSON or Power Grid Model input JSON; every problem of a grid is
-reported at once as a :class:`gridflow.Error`. ``Grid.estimate`` turns the grid's
+reported at once as a :class:`gridflow.Error`. Tap regulators choose their positions in
+``Grid.solve``. ``Grid.estimate`` turns the grid's
 measurements into an :class:`Estimate`. Results are :class:`Table` objects whose columns are
 NumPy arrays.
 """
@@ -33,6 +34,7 @@ __all__ = ["BatchSolution", "Error", "Estimate", "Grid", "Solution", "Table", "_
 
 Symmetry = Literal["auto", "symmetric", "asymmetric"]
 Method = Literal["auto", "fixed_point", "newton"]
+Taps = Literal["band", "lowest", "highest", "hold"]
 Terminal = Literal["a", "b", "c", "n"]
 
 _DTYPES = {"f8": "<f8", "i8": "<i8", "c16": "<c16", "bool": "?"}
@@ -173,6 +175,12 @@ class Solution:
         return Table._from_native(self._native.table("appliances"))
 
     @property
+    def regulators(self) -> Table:
+        """Tap regulators: id, transformer, tap, u_control (V, line to line), state
+        (``in_band``, ``outside``, ``at_limit``, ``off``)."""
+        return Table._from_native(self._native.table("regulators"))
+
+    @property
     def connections(self) -> Table:
         """id, kind, node, terminal, to (a terminal or ``earth``), p, q: per phase connection."""
         return Table._from_native(self._native.table("connections"))
@@ -309,6 +317,17 @@ class BatchSolution:
         return Table(columns)
 
     @property
+    def regulators(self) -> Table:
+        """Row keys (id) and, shaped (scenarios, regulators): tap, u_control; NaN where a
+        scenario failed."""
+        columns = {
+            name: _column(kind, payload) for name, kind, payload in self._native.regulators()
+        }
+        for name in ("tap", "u_control"):
+            columns[name] = columns[name].reshape(len(self), -1)
+        return Table(columns)
+
+    @property
     def losses(self) -> npt.NDArray[np.float64]:
         """Per scenario: total losses in watts; NaN where a scenario failed."""
         return self._flows()["losses"]
@@ -378,10 +397,16 @@ class Grid:
         tolerance: float = 1e-8,
         max_iterations: int | None = None,
         acceleration: bool = True,
+        taps: Taps = "band",
     ) -> Solution:
-        """Solve the power flow; raises :class:`Error` when it does not converge."""
+        """Solve the power flow; raises :class:`Error` when it does not converge.
+
+        Tap regulators choose their positions: ``band`` the in-band position nearest the given
+        one, ``lowest`` or ``highest`` the lowest or highest voltage in the band, ``hold``
+        keeps every tap as given.
+        """
         return Solution(
-            self._native.solve(symmetry, method, tolerance, max_iterations, acceleration)
+            self._native.solve(symmetry, method, tolerance, max_iterations, acceleration, taps)
         )
 
     def solve_batch(
@@ -393,8 +418,10 @@ class Grid:
         max_iterations: int | None = None,
         acceleration: bool = True,
         threads: int | None = None,
+        taps: Taps = "band",
     ) -> BatchSolution:
-        """Solve many scenarios.
+        """Solve many scenarios; tap regulators regulate each scenario (``taps`` as for
+        :meth:`solve`).
 
         ``updates`` is a Power Grid Model batch update (JSON text) or a mapping of
         ``loads``, ``generators`` and ``sources`` to ``{"id": ids, field: array}``, where each
@@ -402,7 +429,7 @@ class Grid:
         values for per-phase powers); NaN keeps the grid's value. Fields: ``p_w``, ``q_var``,
         ``status`` (loads, generators) and ``u_ref_pu``, ``angle_rad`` (sources).
         """
-        args = (symmetry, method, tolerance, max_iterations, acceleration, threads)
+        args = (symmetry, method, tolerance, max_iterations, acceleration, threads, taps)
         if isinstance(updates, str):
             return BatchSolution(self._native.solve_batch_pgm(updates, *args))
         count, native = _arrays(updates)

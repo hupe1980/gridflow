@@ -246,3 +246,27 @@ def test_estimate_batch_matches_single_estimates() -> None:
         assert batch.solution(k).u_pu(3) == pytest.approx(single.solution.u_pu(3), abs=1e-12)
         assert batch.objective[k] == pytest.approx(single.objective, abs=1e-9)
     assert batch.nodes["u_pu"].shape[0] == 3
+
+
+def test_tap_regulators_choose_positions_like_power_grid_model() -> None:
+    grid = gridflow.load(ORACLE / "taps_single.input.json")
+    expected = json.loads((ORACLE / "taps_single.expected.json").read_text())
+    for taps in ("band", "lowest", "highest"):
+        r = grid.solve(taps=taps).regulators
+        assert r["tap"].tolist() == expected[taps]["tap_pos"]
+        assert r["state"].tolist() == ["in_band"]
+        assert 385 <= r["u_control"][0] <= 415
+    held = grid.solve(taps="hold").regulators
+    assert held["tap"].tolist() == [0]
+    with pytest.raises(ValueError, match="taps must be"):
+        grid.solve(taps="nearest")  # type: ignore[arg-type]
+
+
+def test_a_regulated_batch_reports_taps_per_scenario() -> None:
+    grid = gridflow.load(ORACLE / "taps_batch.input.json")
+    update = (ORACLE / "taps_batch.update.json").read_text()
+    expected = json.loads((ORACLE / "taps_batch.expected.json").read_text())["band"]
+    r = grid.solve_batch(update).regulators
+    assert r["tap"].shape == (len(expected["tap_pos"]), 1)
+    assert r["tap"].astype(int).tolist() == expected["tap_pos"]
+    assert np.all(np.isfinite(r["u_control"]))

@@ -26,6 +26,7 @@ class Grid:
         tolerance: float,
         max_iterations: int | None,
         acceleration: bool,
+        taps: str,
     ) -> Solution: ...
     def estimate(
         self,
@@ -53,6 +54,7 @@ class Grid:
         max_iterations: int | None,
         acceleration: bool,
         threads: int | None,
+        taps: str,
     ) -> BatchSolution: ...
     def solve_batch_arrays(
         self,
@@ -64,6 +66,7 @@ class Grid:
         max_iterations: int | None,
         acceleration: bool,
         threads: int | None,
+        taps: str,
     ) -> BatchSolution: ...
 
 @final
@@ -106,4 +109,5 @@ class BatchSolution:
     def error(self, k: int) -> Error | None: ...
     def solution(self, k: int) -> Solution: ...
     def nodes(self) -> _Columns: ...
+    def regulators(self) -> _Columns: ...
     def flows(self) -> _Columns: ...

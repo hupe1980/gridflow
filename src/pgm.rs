@@ -11,7 +11,7 @@ use crate::dense::Dense;
 use crate::error::{Error, escape};
 use crate::model::{
     Connection, Impedance, Line, Link, Load, LoadModel, MatrixParameters, Measurement, Model, Node,
-    PowerSpec, SequenceParameters, Shunt, Side, Source, Tap, Terminal, Transformer, Winding,
+    PowerSpec, Regulator, SequenceParameters, Shunt, Side, Source, Tap, Terminal, Transformer, Winding,
 };
 use crate::network::IdMap;
 use crate::solve::batch::{Batch, Profile, SourceProfile};
@@ -26,7 +26,7 @@ fn parse_error(message: impl Into<String>) -> Error {
 }
 
 /// Components that take part in neither a power flow nor an estimate: read and ignored.
-const IGNORED: &[&str] = &["fault", "transformer_tap_regulator"];
+const IGNORED: &[&str] = &["fault"];
 
 /// One row: an object, or a list in the order of the component's attributes.
 struct Row<'a> {
@@ -363,6 +363,44 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
                     });
                 }
                 c if c.ends_with("_sensor") => sensor(row, &mut model.measurements)?,
+                "transformer_tap_regulator" => {
+                    row.check_known(&[
+                        "id",
+                        "regulated_object",
+                        "status",
+                        "control_side",
+                        "u_set",
+                        "u_band",
+                        "line_drop_compensation_r",
+                        "line_drop_compensation_x",
+                    ])?;
+                    let side = match row.int("control_side")? {
+                        0 => Side::From,
+                        1 => Side::To,
+                        _ => {
+                            return Err(Error::Unsupported {
+                                what: format!(
+                                    "{}: three-winding transformer sides",
+                                    row.where_("control_side")
+                                ),
+                            });
+                        }
+                    };
+                    model.regulators.push(Regulator {
+                        id: row.int("id")?,
+                        transformer: row.int("regulated_object")?,
+                        status: row.status("status")?,
+                        side,
+                        u_set: Volts(row.f64("u_set")?),
+                        u_band: Volts(row.f64("u_band")?),
+                        r: Ohms(
+                            row.opt_f64("line_drop_compensation_r")?.filter(|x| !x.is_nan()).unwrap_or(0.0),
+                        ),
+                        x: Ohms(
+                            row.opt_f64("line_drop_compensation_x")?.filter(|x| !x.is_nan()).unwrap_or(0.0),
+                        ),
+                    });
+                }
                 c if IGNORED.contains(&c) => {}
                 other => return Err(Error::Unsupported { what: format!("component {other}") }),
             }

@@ -135,6 +135,9 @@ pub struct Model {
     /// Measurements for state estimation (ignored by the power flow).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measurements: Vec<Measurement>,
+    /// Tap regulators of transformers (ignored by state estimation).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regulators: Vec<Regulator>,
 }
 
 impl Default for Model {
@@ -150,6 +153,7 @@ impl Default for Model {
             generators: Vec::new(),
             shunts: Vec::new(),
             measurements: Vec::new(),
+            regulators: Vec::new(),
         }
     }
 }
@@ -167,6 +171,7 @@ impl Model {
             + self.generators.len()
             + self.shunts.len()
             + self.measurements.len()
+            + self.regulators.len()
     }
 }
 
@@ -554,6 +559,80 @@ pub struct Tap {
     pub size: Volts,
 }
 
+impl Tap {
+    /// The change of the tapped winding's rated voltage at the current position: it rises
+    /// from the position at minimum voltage towards the one at maximum voltage, so a range
+    /// given from `min > max` counts positions downwards.
+    #[must_use]
+    pub fn shift(&self) -> f64 {
+        self.shift_at(self.pos)
+    }
+
+    /// [`Tap::shift`] at position `pos`.
+    #[must_use]
+    pub fn shift_at(&self, pos: i32) -> f64 {
+        let direction = if self.max < self.min { -1.0 } else { 1.0 };
+        direction * f64::from(pos - self.nom) * self.size.0
+    }
+}
+
+/// An on-load tap changer's regulator: it moves the transformer's tap so that the voltage at
+/// the controlled side, or at a virtual point behind the line-drop compensation `r + jx`,
+/// lies in the band `u_set ± u_band/2`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Regulator {
+    /// Unique id.
+    pub id: Id,
+    /// The regulated transformer (it needs a tap).
+    pub transformer: Id,
+    /// Whether it regulates (default true).
+    #[serde(default = "default_true")]
+    pub status: bool,
+    /// The controlled side (default `to`).
+    #[serde(default = "default_to")]
+    pub side: Side,
+    /// Voltage set point, line to line: the centre of the band.
+    #[serde(rename = "u_set_v")]
+    pub u_set: Volts,
+    /// Width of the band.
+    #[serde(rename = "u_band_v")]
+    pub u_band: Volts,
+    /// Line-drop compensation resistance (default 0).
+    #[serde(rename = "r_ohm", default)]
+    pub r: Ohms,
+    /// Line-drop compensation reactance (default 0).
+    #[serde(rename = "x_ohm", default)]
+    pub x: Ohms,
+}
+
+const fn default_to() -> Side {
+    Side::To
+}
+
+impl Regulator {
+    /// A regulator of `transformer` holding its to side in `u_set ± u_band/2`.
+    #[must_use]
+    pub fn new(id: Id, transformer: Id, u_set: Volts, u_band: Volts) -> Regulator {
+        Regulator { id, transformer, status: true, side: Side::To, u_set, u_band, r: Ohms(0.0), x: Ohms(0.0) }
+    }
+
+    /// The same regulator controlling the given side.
+    #[must_use]
+    pub fn side(mut self, side: Side) -> Regulator {
+        self.side = side;
+        self
+    }
+
+    /// The same regulator with line-drop compensation `r + jx`.
+    #[must_use]
+    pub fn compensation(mut self, r: Ohms, x: Ohms) -> Regulator {
+        self.r = r;
+        self.x = x;
+        self
+    }
+}
+
 /// A two-winding three-phase transformer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -876,6 +955,8 @@ pub enum ElementKind {
     Scenario,
     /// A measurement.
     Measurement,
+    /// A tap regulator.
+    Regulator,
 }
 
 impl ElementKind {
@@ -894,6 +975,7 @@ impl ElementKind {
             ElementKind::Shunt => "shunt",
             ElementKind::Scenario => "scenario",
             ElementKind::Measurement => "measurement",
+            ElementKind::Regulator => "regulator",
         }
     }
 }

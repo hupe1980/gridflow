@@ -356,3 +356,81 @@ fn measurements_count_toward_the_element_limit() {
     let eleven = Limits { elements: 11, ..Limits::default() };
     assert!(Grid::from_json_with(text, &eleven).is_ok());
 }
+
+#[test]
+fn invalid_regulators_are_refused_with_field_and_rule() {
+    let text = r#"{
+      "nodes": [{"id": 1, "u_rated_v": 10000}, {"id": 2, "u_rated_v": 400}, {"id": 3, "u_rated_v": 400}],
+      "sources": [{"id": 10, "node": 1}],
+      "transformers": [
+        {"id": 20, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 4e5, "uk": 0.04,
+         "winding_from": "d", "winding_to": "yn", "clock": 5,
+         "tap": {"side": "to", "pos": 0, "min": -2, "max": 2, "size_v": 10}},
+        {"id": 21, "from": 1, "to": 3, "u1_v": 10000, "u2_v": 400, "sn_va": 4e5, "uk": 0.04,
+         "winding_from": "d", "winding_to": "yn", "clock": 5},
+        {"id": 22, "from": 2, "to": 3, "u1_v": 400, "u2_v": 400, "sn_va": 4e5, "uk": 0.04,
+         "winding_from": "yn", "winding_to": "yn", "clock": 0,
+         "tap": {"side": "to", "pos": 0, "min": -1000000, "max": 1000000, "size_v": 0.0001}}
+      ],
+      "regulators": [
+        {"id": 40, "transformer": 20, "u_set_v": -1, "u_band_v": 0},
+        {"id": 41, "transformer": 20, "u_set_v": 400, "u_band_v": 10, "r_ohm": -1},
+        {"id": 42, "transformer": 99, "u_set_v": 400, "u_band_v": 10},
+        {"id": 43, "transformer": 21, "u_set_v": 400, "u_band_v": 10},
+        {"id": 44, "transformer": 22, "u_set_v": 400, "u_band_v": 10}
+      ]
+    }"#;
+    let found = rules(text);
+    for expected in [
+        ("regulator", Some(40), "not_positive"),
+        ("regulator", Some(41), "negative"),
+        ("regulator", Some(41), "already_regulated"),
+        ("regulator", Some(42), "unknown_transformer"),
+        ("regulator", Some(43), "no_tap"),
+        ("regulator", Some(44), "too_many_taps"),
+    ] {
+        assert!(
+            found.iter().any(|(e, id, rule)| e == expected.0 && *id == expected.1 && *rule == expected.2),
+            "missing {expected:?} in {found:?}"
+        );
+    }
+    let band = found.iter().filter(|(_, id, rule)| *id == Some(40) && *rule == "not_positive").count();
+    assert_eq!(band, 2, "set point and band: {found:?}");
+}
+
+#[test]
+fn regulators_count_toward_the_element_limit() {
+    let text = r#"{"nodes": [{"id": 1, "u_rated_v": 400}], "sources": [{"id": 2, "node": 1}],
+      "regulators": [{"id": 3, "transformer": 9, "u_set_v": 400, "u_band_v": 10}]}"#;
+    let limits = Limits { elements: 2, ..Limits::default() };
+    assert_eq!(Grid::from_json_with(text, &limits).unwrap_err().kind(), "limit");
+}
+
+#[test]
+fn a_non_finite_regulator_set_point_is_refused() {
+    use gridflow::model::{Model, Regulator};
+    use gridflow::units::v;
+    let text = r#"{"nodes": [{"id": 1, "u_rated_v": 10000}, {"id": 2, "u_rated_v": 400}],
+      "sources": [{"id": 10, "node": 1}],
+      "transformers": [{"id": 20, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 4e5, "uk": 0.04,
+        "winding_from": "d", "winding_to": "yn", "clock": 5,
+        "tap": {"side": "to", "pos": 0, "min": -2, "max": 2, "size_v": 10}}]}"#;
+    let mut model: Model = serde_json::from_str(text).unwrap();
+    model.regulators.push(Regulator::new(40, 20, v(f64::NAN), v(f64::INFINITY)));
+    let problems = Grid::new(model).unwrap_err();
+    let rules: Vec<_> = problems.problems().iter().map(|p| (p.id, p.field, p.rule)).collect();
+    assert!(rules.contains(&(Some(40), Some("u_set_v"), "not_finite")), "{rules:?}");
+    assert!(rules.contains(&(Some(40), Some("u_band_v"), "not_finite")), "{rules:?}");
+}
+
+#[test]
+fn power_grid_model_regulator_updates_are_refused() {
+    let input = std::fs::read_to_string("tests/data/oracle/taps_single.input.json").unwrap();
+    let grid = Grid::from_pgm_json(&input).unwrap();
+    assert_eq!(grid.model().regulators.len(), 1);
+    let update = r#"{"version": "1.0", "type": "update", "is_batch": true, "attributes": {},
+      "data": [{"transformer_tap_regulator": [{"id": 1, "u_set": 400}]}]}"#;
+    let e = grid.batch_from_pgm_json(update).unwrap_err();
+    assert_eq!(e.kind(), "unsupported");
+    assert!(e.to_string().contains("transformer_tap_regulator"), "{e}");
+}

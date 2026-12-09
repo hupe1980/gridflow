@@ -117,6 +117,31 @@ Duque, Giraldo, Vergara & Nguyen 2024, IJEPES 162, 110275). Scenarios that stop 
 with Newton. Blocks are spread over threads. A block's arithmetic never depends on the
 thread count, so results are bitwise identical for any number of threads.
 
+## Tap regulation
+
+Tap positions are a discrete outer loop around the power flow (Peterson & Scott Meyer 1971,
+IEEE TPAS 90(1)): every round is a converged power flow at given positions, and each
+regulator's controlled voltage decides its next position. Regulators are ranked by the
+number of regulated transformers between a source and them and decided rank by rank from
+the source outward. A regulator's first move is predicted from the turns ratio: the
+controlled voltage scales with the tapped winding's rated voltage, up when the tap is on the
+controlled side and down otherwise, which is exact for an unloaded transformer on a stiff
+source. Later moves are one position each, stopping when the strategy's condition holds, at
+a limit, or between two adjacent positions that straddle the band (the one closer to the set
+point is kept). For `band`, a secant through the last two solves decides whether a position
+nearer the starting one is also in the band, so the result is the in-band position nearest
+the start. A rank that is still moving after `2·(range + 1) + 2` rounds is an error. A
+changed position only restamps its transformer; the network is rebuilt and refactorised for
+it.
+
+The controlled voltage is the positive-sequence (Fortescue 1918, AIEE Trans. 37) phase
+voltage and current at the controlled side, behind the line-drop compensation impedance,
+`√3·|U₁ − I₁·Z|` (Kersting 2017, *Distribution System Modeling and Analysis*, ch. 7).
+
+In a batch, every scenario runs this search on its own. Each round solves the scenarios that
+still move, grouped by their tap positions, with the lockstep batch solver on the network of
+those positions. A scenario that returns to positions it has just solved reuses that solve.
+
 ## State estimation
 
 The unknowns are the free terminal voltages, the current of every load and generator
@@ -136,14 +161,34 @@ connection currents as unknowns: Baran & Kelley 1995, IEEE TPWRS 10(1), and Lu, 
 with the constraint rows scaled to the gain matrix (Aschmoneit, Peterson & Adrian 1977,
 PICA; Abur & Gómez Expósito 2004, *Power System State Estimation*, ch. 3), damped by
 backtracking on `J`. The start is the power flow of the measured or else scheduled
-powers. The system is factorised as `LDLᵀ` after a diagonal shift of 1e-13 relative to each
-row (`+` on the states, `−` on the constraints), which makes it quasi-definite so that any
-symmetric ordering factorises without pivoting (Vanderbei 1995, SIAM J. Optim. 5(1)).
-Iterative refinement against the unshifted matrix then removes the shift from every step
-(Wilkinson 1963, *Rounding Errors in Algebraic Processes*, ch. 3). The factorised system is
-kept while the steps shrink fast (the chord method; Kelley 1995, *Iterative Methods for
-Linear and Nonlinear Equations*, ch. 5), so most estimates factorise once. Convergence is
-the same test as for a power flow.
+powers, solved to 1e-3: a start only has to lie where the steps contract. Backtracking on
+`J` is valid from a point that satisfies Kirchhoff's law, which such a start may not; when
+the first full step raises `J`, the estimator first moves to the nearest point that does,
+`min ‖Δx‖_G subject to C·Δx = −C·x` in the gain's metric `G` (the same system with the fit's
+right-hand side zero: the normal step of composite-step methods; Nocedal & Wright 2006,
+*Numerical Optimization*, §18.5), and continues from there.
+
+The system is factorised as a block `LDLᵀ` in an order taken from the network rather than
+computed for the larger system: pin by pin in the power flow's minimum-degree order, the
+currents of the connections first eliminated at the pin, then one block of the pin's voltage
+and its Kirchhoff multipliers, the source unknowns last. The factor then fills like the
+admittance matrix's (George & Liu 1981, *Computer Solution of Large Sparse Positive Definite
+Systems*, ch. 6). Pivoting a voltage together with the multipliers that bind it makes each
+pivot a small saddle-point matrix that is invertible through the pin's own admittance, also
+at a junction without any measurement: through the Schur complement of its voltage or its
+multiplier part, or through their coupling, whichever bounds the multipliers, and by
+Gauss–Jordan elimination with partial pivoting when none does (block pivots for symmetric
+indefinite systems: Duff, Gould, Reid, Scott & Turner 1991, IMA J. Numer. Anal. 11(2);
+multipliers bounded as in Bunch & Kaufman 1977, Math. Comp. 31(137)). The elimination tree and the rows of `L` are
+computed once per grid (Liu 1990, SIAM J. Matrix Anal. Appl. 11(1)); each factorisation is
+the up-looking algorithm with no symbolic work (Davis 2006, *Direct Methods for Sparse
+Linear Systems*, ch. 4). Iterative refinement (Wilkinson 1963, *Rounding Errors in
+Algebraic Processes*, ch. 3) solves each step to a residual of 1e-6 of its right-hand side,
+which leaves the iteration count unchanged (inexact Newton; Dembo, Eisenstat & Steihaug
+1982, SIAM J. Numer. Anal. 19(2)); a system the block factor does not solve to that is
+solved by sparse LU instead. The factorised system is kept while the steps shrink fast (the
+chord method; Kelley 1995, *Iterative Methods for Linear and Nonlinear Equations*, ch. 5),
+so most estimates factorise once. Convergence is the same test as for a power flow.
 
 The normalized residual of measurement `i` is `r_i/√Ω_ii`, with `Ω = R − H·E·Hᵀ` and `E`
 the state block of the inverse Lagrangian matrix (Handschin, Schweppe, Kohlas & Fiechter

@@ -20,16 +20,16 @@
     platforms ignore SVG. -#}
 <meta property="og:type" content="{% block head_og_type %}website{% endblock %}">
 <meta property="og:site_name" content="{{ config.title }}">
-<meta property="og:title" content="{% block head_og_title %}{{ config.title }}: power flow for distribution grids{% endblock %}">
+<meta property="og:title" content="{% block head_og_title %}{{ config.title }}: power flow and state estimation for distribution grids{% endblock %}">
 <meta property="og:description" content="{% block head_og_description %}{{ config.description }}{% endblock %}">
 <meta property="og:url" content="{% block head_og_url %}{{ config.base_url }}/{% endblock %}">
 <meta property="og:locale" content="en_US">
 <meta property="og:image" content="{{ get_url(path='og.png') }}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="gridflow: power flow for distribution grids">
+<meta property="og:image:alt" content="gridflow: power flow and state estimation for distribution grids">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="{% block head_tw_title %}{{ config.title }}: power flow for distribution grids{% endblock %}">
+<meta name="twitter:title" content="{% block head_tw_title %}{{ config.title }}: power flow and state estimation for distribution grids{% endblock %}">
 <meta name="twitter:image" content="{{ get_url(path='og.png') }}">
 <meta name="twitter:description" content="{% block head_tw_description %}{{ config.description }}{% endblock %}">
 
@@ -68,7 +68,7 @@
       "downloadUrl": [{{ config.extra.crates_io | json_encode | safe }}, {{ config.extra.pypi | json_encode | safe }}],
       "softwareHelp": {{ get_url(path='@/docs/_index.md') | json_encode | safe }},
       "sameAs": [{{ config.extra.repository | json_encode | safe }}, {{ config.extra.docs_rs | json_encode | safe }}],
-      "keywords": "power flow, load flow, distribution grid, low voltage, medium voltage, three-phase unbalanced, four-wire, neutral, time series, hosting capacity, inverter control, Q(U), P(U), EN 50549, VDE-AR-N 4105, state estimation, smart meter, bad data detection, Rust, Python"
+      "keywords": "power flow, load flow, distribution grid, low voltage, medium voltage, three-phase unbalanced, four-wire, neutral, time series, hosting capacity, inverter control, Q(U), P(U), EN 50549, VDE-AR-N 4105, on-load tap changer, OLTC, regulated distribution transformer, state estimation, smart meter, bad data detection, weighted least squares, Power Grid Model, OpenDSS, Rust, Python"
     },
     {
       "@type": "SoftwareSourceCode",

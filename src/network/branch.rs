@@ -174,7 +174,7 @@ fn rating(t: &Transformer) -> (C, C) {
 fn tapped(t: &Transformer) -> (f64, f64) {
     let (mut u1, mut u2) = (t.u1.0, t.u2.0);
     if let Some(tap) = t.tap {
-        let shift = f64::from(tap.pos - tap.nom) * tap.size.0;
+        let shift = tap.shift();
         match tap.side {
             Side::From => u1 += shift,
             Side::To => u2 += shift,

@@ -39,7 +39,8 @@ default, and `"inf"` strings are accepted.
 | `sym_voltage_sensor`, `asym_voltage_sensor` | voltage [measurements](@/docs/estimation.md): sym line to line becomes phase to earth (÷√3), asym one per phase |
 | `sym_power_sensor`, `asym_power_sensor` | power measurements on a branch side or an appliance; `power_sigma` is the apparent-power deviation, split equally over P and Q; `p_sigma`, `q_sigma` override it |
 | `sym_current_sensor`, `asym_current_sensor` | current magnitude measurements (`i_angle_sigma` must be `inf`) |
-| `fault`, `transformer_tap_regulator` | read and ignored: they do not take part in a power flow |
+| `transformer_tap_regulator` | a [tap regulator](@/docs/regulation.md) (`control_side`, `u_set`, `u_band`, line-drop compensation, `status`) |
+| `fault` | read and ignored: it does not take part in a power flow |
 
 Batch updates (`"type": "update"`, `"is_batch": true`) change `status`, `p_specified` and
 `q_specified` of loads and generators and `u_ref` and `u_ref_angle` of sources, dense or
@@ -50,7 +51,8 @@ sparse, with or without ids.
 Anything gridflow would compute differently is refused with an error that names it,
 never silently approximated: zigzag windings, tap-dependent short-circuit values
 (`uk_min`, `uk_max`, `pk_min`, `pk_max`), a zero-sequence magnetising branch that differs
-from the positive sequence, switching a source in a batch, power sensors on node injections or
+from the positive sequence, switching a source in a batch, regulators of three-winding
+transformers, batch updates of regulators, power sensors on node injections or
 three-winding transformer sides, current angle measurements, other components, and attributes
 gridflow does not know.
 

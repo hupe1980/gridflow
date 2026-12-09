@@ -3,7 +3,7 @@ name = "gridflow"
 version.workspace = true
 edition = "2024"
 rust-version = "1.85"
-description = "Power flow and state estimation for distribution grids in pure Rust: symmetric and three-phase unbalanced, radial and meshed, from medium to low voltage, with Q(U) and P(U) inverter control"
+description = "Power flow and state estimation for distribution grids in pure Rust: symmetric and three-phase unbalanced, radial and meshed, from medium to low voltage, with Q(U) and P(U) inverter control and on-load tap changers"
 documentation = "https://docs.rs/gridflow"
 homepage = "https://hupe1980.github.io/gridflow/"
 repository = "https://github.com/hupe1980/gridflow"
@@ -52,4 +52,4 @@ must_use_candidate = "allow"
 members = ["python"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"

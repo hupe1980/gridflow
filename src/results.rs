@@ -205,6 +205,7 @@ pub struct Solution {
     pub(crate) conductors: ConductorTable,
     pub(crate) appliances: ApplianceTable,
     pub(crate) connections: ConnectionTable,
+    pub(crate) regulators: crate::regulate::RegulatorTable,
     pub(crate) losses: f64,
 }
 
@@ -259,10 +260,17 @@ impl Solution {
     pub fn appliances(&self) -> &ApplianceTable {
         &self.appliances
     }
+
     /// Appliance powers per phase connection.
     #[must_use]
     pub fn connections(&self) -> &ConnectionTable {
         &self.connections
+    }
+
+    /// Tap regulators: position, controlled voltage and state.
+    #[must_use]
+    pub fn regulators(&self) -> &crate::regulate::RegulatorTable {
+        &self.regulators
     }
     /// Total losses (W): branches and earthing impedances.
     #[must_use]

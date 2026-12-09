@@ -41,6 +41,13 @@ pub enum Error {
         /// What is missing, and how to fix it.
         message: String,
     },
+    /// Tap regulators did not settle within their search bound.
+    Regulation {
+        /// The regulators still moving.
+        regulators: Vec<crate::model::Id>,
+        /// What happened.
+        message: String,
+    },
 }
 
 impl Error {
@@ -54,6 +61,7 @@ impl Error {
             Error::Invalid(_) => "invalid",
             Error::NotConverged(_) => "not_converged",
             Error::NotObservable { .. } => "not_observable",
+            Error::Regulation { .. } => "regulation",
         }
     }
 
@@ -91,6 +99,10 @@ impl fmt::Display for Error {
             }
             Error::NotConverged(nc) => nc.fmt(f),
             Error::NotObservable { message } => write!(f, "the grid is not observable: {message}"),
+            Error::Regulation { regulators, message } => {
+                let ids: Vec<String> = regulators.iter().map(ToString::to_string).collect();
+                write!(f, "regulators {} did not settle: {message}", ids.join(", "))
+            }
         }
     }
 }

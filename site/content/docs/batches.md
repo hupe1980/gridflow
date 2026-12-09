@@ -6,7 +6,8 @@ weight = 40
 
 A batch solves one grid for many scenarios, such as a year of quarter-hours or a set of
 contingencies in load. Each scenario changes load and generator powers and statuses and
-source voltages; the network, its factorisation and the threads are shared. A scenario
+source voltages; the network, its factorisation and the threads are shared. With
+[tap regulators](@/docs/regulation.md) every scenario chooses its own tap positions. A scenario
 that does not converge does not fail the batch: it carries its own error.
 
 A batch is a count of scenarios and one **profile** per element that changes: a value per
@@ -42,7 +43,8 @@ for k in 0..result.len() {
 - `nodes()`: node voltages, with the node and terminal of each row as keys;
 - `flows()`: branch powers, currents and loading, appliance powers, and losses per
   scenario, with the branch and appliance ids as row keys. Computed on first use over the
-  batch's threads.
+  batch's threads;
+- `taps(k)`: the tap position of every regulator in scenario `k`.
 
 A scenario that failed is NaN throughout. Results are bitwise identical for any
 `Options::threads`.
@@ -65,6 +67,7 @@ result.nodes["u_pu"]         # shape (3, 3): scenarios × node rows
 result.branches["loading"]   # shape (3, 2): scenarios × branches, NaN where a scenario failed
 result.appliances["p"]       # shape (3, 2): scenarios × appliances; also q, curtailed, limited
 result.losses                # shape (3,): watts per scenario
+result.regulators["tap"]     # shape (3, regulators): tap positions per scenario
 result.solution(1).nodes     # every table of one scenario
 ```
 
@@ -89,5 +92,5 @@ an id refer to the component at the same position in the input.
 
 Scenarios run in blocks of 32 that share each triangular solve, converged scenarios drop
 out, and blocks are spread over all cores (see [methods](@/docs/methods.md#batches)). On a
-1000-node feeder, a year of hourly scenarios (8760) solves in 0.8 s on one core
+1000-node feeder, a year of hourly scenarios (8760) solves in 0.77 s on one core
 and in 0.13 s on fourteen; [verification](@/docs/verification.md) has the numbers.

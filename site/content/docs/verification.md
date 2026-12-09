@@ -47,6 +47,22 @@ estimate differs from its own power flow by 2.3e-5 pu, so the noisy asymmetric c
 only to within the noise. The FNN accuracy check is described in
 [state estimation](@/docs/estimation.md#accuracy).
 
+### Tap regulation
+
+Power Grid Model's automatic tap changing on MV/LV grids with a regulated distribution
+transformer: a band three positions wide, line-drop compensation, a reversed tap range, an
+unbalanced grid (asymmetric), an HV/MV + MV/LV cascade, each with `band`, `lowest` and
+`highest` (`any_valid_tap`, `min_voltage_tap`, `max_voltage_tap`), and a 24-scenario batch.
+
+| | |
+|---|---|
+| Tap positions | equal in every case and scenario |
+| Node voltages, symmetric | 3e-13 pu |
+| Node voltages, asymmetric | 3e-11 pu |
+
+The benchmark's 8760-scenario regulated batch checks the positions against Power Grid
+Model's as well.
+
 ## Against OpenDSS
 
 Four-wire low-voltage feeders with an explicit neutral, earthed at the transformer and,
@@ -76,10 +92,14 @@ Model construction is excluded for both.
 
 {% include "partials/bench.html" %}
 
+The regulated batch feeds the same feeder through a 110/10.5 kV transformer whose
+regulator keeps the feeder head at 10.3 kV ± 150 V; Power Grid Model runs `any_valid_tap`.
+
 A state estimate of the same feeder has a voltage sensor at the root and a power sensor on
 every load; its batch varies the measured powers. In those rows the last column is Power
 Grid Model's iterative-linear estimator. A single estimate of a fresh grid includes
-building the estimator.
+building the estimator; later estimates of the same grid reuse it and take about 0.6 ms in
+Rust.
 
 A single solve of a fresh grid includes assembling the network and ordering its matrix;
 later solves of the same grid reuse both and take about 0.2 ms in Rust. Batches gain most:

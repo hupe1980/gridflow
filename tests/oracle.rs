@@ -303,3 +303,81 @@ fn estimates_agree_with_power_grid_model() {
         common::check(&grid, est.solution());
     }
 }
+
+/// Mean per-unit voltage of every node (over its phases), by node id.
+fn node_u_pu(nodes: &gridflow::NodeTable) -> std::collections::HashMap<i64, f64> {
+    let mut sum: std::collections::HashMap<i64, (f64, f64)> = std::collections::HashMap::new();
+    for (r, u) in nodes.u_pu().into_iter().enumerate() {
+        if nodes.terminal[r] != Terminal::N {
+            let e = sum.entry(nodes.node[r]).or_default();
+            e.0 += u;
+            e.1 += 1.0;
+        }
+    }
+    sum.into_iter().map(|(k, (s, n))| (k, s / n)).collect()
+}
+
+/// Power Grid Model's automatic tap changing: gridflow chooses the same positions for every
+/// strategy both offer (any in band, lowest, highest), and the voltages at them agree.
+#[test]
+fn tap_regulation_agrees_with_power_grid_model() {
+    use gridflow::Taps;
+    for name in ["single", "ldc", "reversed", "asym", "cascade"] {
+        let input = std::fs::read_to_string(dir().join(format!("taps_{name}.input.json"))).unwrap();
+        let expected: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir().join(format!("taps_{name}.expected.json"))).unwrap(),
+        )
+        .unwrap();
+        let grid = Grid::from_pgm_json(&input).unwrap();
+        let symmetry =
+            if expected["symmetric"].as_bool().unwrap() { Symmetry::Symmetric } else { Symmetry::Asymmetric };
+        for (key, taps) in [("band", Taps::Band), ("lowest", Taps::Lowest), ("highest", Taps::Highest)] {
+            let answer = &expected[key];
+            let sol =
+                grid.solve(&Options { symmetry, tolerance: 1e-10, taps, ..Options::default() }).unwrap();
+            common::check(&grid, &sol);
+            let r = sol.regulators();
+            for (id, pos) in
+                answer["regulator_id"].as_array().unwrap().iter().zip(answer["tap_pos"].as_array().unwrap())
+            {
+                let k = r.id.iter().position(|&x| x == id.as_i64().unwrap()).unwrap();
+                assert_eq!(i64::from(r.tap[k]), pos.as_i64().unwrap(), "{name} {key}: regulator {id}");
+            }
+            let ours = node_u_pu(sol.nodes());
+            let worst = answer["node_id"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(answer["u_pu"].as_array().unwrap())
+                .map(|(id, u)| (ours[&id.as_i64().unwrap()] - f(u)).abs())
+                .fold(0.0, f64::max);
+            let bound = if symmetry == Symmetry::Symmetric { 1e-10 } else { 1e-9 };
+            assert!(worst < bound, "{name} {key}: |Δu| {worst:.2e} pu");
+        }
+    }
+}
+
+#[test]
+fn tap_regulation_in_a_batch_agrees_with_power_grid_model() {
+    let read =
+        |suffix: &str| std::fs::read_to_string(dir().join(format!("taps_batch.{suffix}.json"))).unwrap();
+    let grid = Grid::from_pgm_json(&read("input")).unwrap();
+    let batch = grid.batch_from_pgm_json(&read("update")).unwrap();
+    let expected: Value = serde_json::from_str(&read("expected")).unwrap();
+    let answer = &expected["band"];
+    let sol = grid.solve_batch(batch, &Options { tolerance: 1e-10, ..Options::default() }).unwrap();
+    assert_eq!(sol.failed(), 0);
+    let nodes = sol.nodes();
+    let rows = nodes.rows();
+    let u = nodes.u_pu();
+    for (k, taps) in answer["tap_pos"].as_array().unwrap().iter().enumerate() {
+        let want: Vec<i32> = taps.as_array().unwrap().iter().map(|t| t.as_i64().unwrap() as i32).collect();
+        assert_eq!(sol.taps(k).unwrap(), want.as_slice(), "scenario {k}");
+        for (id, v) in
+            answer["node_id"][k].as_array().unwrap().iter().zip(answer["u_pu"][k].as_array().unwrap())
+        {
+            let r = nodes.node.iter().position(|&n| n == id.as_i64().unwrap()).unwrap();
+            assert!((u[k * rows + r] - f(v)).abs() < 1e-8, "scenario {k} node {id}");
+        }
+    }
+}
