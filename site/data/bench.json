@@ -1,7 +1,7 @@
 {
   "nodes": 1000,
   "scenarios": 8760,
-  "gridflow": "0.5.0",
+  "gridflow": "0.6.0",
   "power_grid_model": "1.13.253",
   "machine": {
     "system": "Darwin",
@@ -12,52 +12,71 @@
   },
   "seconds": {
     "single": {
-      "gridflow": 0.0005215834826231003,
-      "pgm_newton": 0.0005960204871371388,
-      "pgm_iterative_current": 0.0005584789905697107
+      "gridflow": 0.0005157499690540135,
+      "pgm_newton": 0.000606479006819427,
+      "pgm_iterative_current": 0.0005632084794342518
     },
     "batch_1_thread": {
-      "gridflow": 0.7585178749868646,
-      "pgm_newton": 2.9851560419192538,
-      "pgm_iterative_current": 2.3876163749955595
+      "gridflow": 0.7773401659214869,
+      "pgm_newton": 3.0260152079863474,
+      "pgm_iterative_current": 2.42355199996382
     },
     "batch_all_threads": {
-      "gridflow": 0.131293167010881,
-      "pgm_newton": 0.3104047500528395,
-      "pgm_iterative_current": 0.25147237500641495
+      "gridflow": 0.1257227499736473,
+      "pgm_newton": 0.30693474994041026,
+      "pgm_iterative_current": 0.2641684589907527
     },
     "batch_q_u": {
-      "gridflow": 0.19002362503670156
+      "gridflow": 0.1869060000171885
     },
     "batch_taps": {
-      "gridflow": 0.22859708301257342,
-      "pgm_newton": 0.5847191249486059,
-      "pgm_iterative_current": 0.5424995000939816
+      "gridflow": 0.23978308297228068,
+      "pgm_newton": 0.5865923330420628,
+      "pgm_iterative_current": 0.5405036669690162
     },
     "estimate": {
-      "gridflow": 0.0013386039645411074,
-      "pgm_newton": 0.0011731874546967447,
-      "pgm_iterative_linear": 0.0009476460400037467
+      "gridflow": 0.0012406875612214208,
+      "pgm_newton": 0.0011790834250859916,
+      "pgm_iterative_linear": 0.0009605834493413568
     },
     "estimate_batch": {
-      "gridflow": 0.5120790409855545,
-      "pgm_newton": 0.7615222500171512,
-      "pgm_iterative_linear": 0.539898082963191
+      "gridflow": 0.5067391670309007,
+      "pgm_newton": 0.8091672080336139,
+      "pgm_iterative_linear": 0.5676449999446049
     },
     "short_circuit": {
-      "gridflow": 0.006700207944959402,
-      "pgm": 0.015385834034532309
+      "gridflow": 0.006903209025040269,
+      "pgm": 0.016851458000019193
     },
     "hosting_capacity": {
-      "gridflow": 0.10588925005868077
+      "gridflow": 0.1103467911016196
     },
     "contingencies": {
-      "gridflow": 0.05919166700914502,
-      "pgm_newton": 0.05838874995242804,
-      "pgm_iterative_current": 0.06056562496814877
+      "gridflow": 0.060462750028818846,
+      "pgm_newton": 0.05948874994646758,
+      "pgm_iterative_current": 0.06036950007546693
+    },
+    "envelopes": {
+      "gridflow": 3.3350794590078294
     },
     "sensitivities": {
-      "gridflow": 0.015533457975834608
+      "gridflow": 0.015126458019949496
+    }
+  },
+  "pandapower": {
+    "buses": 294,
+    "steps": 8760,
+    "pandapower": "3.5.6",
+    "seconds": {
+      "runpp": {
+        "gridflow": 0.0033048749901354313,
+        "pandapower": 0.00846687552984804
+      },
+      "year": {
+        "gridflow_1_thread": 0.17025166703388095,
+        "gridflow": 0.02209741692058742,
+        "pandapower": 94.70424208289478
+      }
     }
   }
 }

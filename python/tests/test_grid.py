@@ -414,3 +414,37 @@ def test_contingencies_table() -> None:
     with pytest.raises(gridflow.Error) as err:
         grid.contingencies(branches=[999_999], max_loading=0)
     assert {p["rule"] for p in err.value.problems} == {"out_of_range", "unknown_element"}
+
+
+def test_envelopes_agree_with_the_oracle() -> None:
+    text = (ORACLE / "hc_mv_lv.input.json").read_text()
+    grid = gridflow.Grid.from_pgm_json(text)
+    expected = json.loads((ORACLE / "doe_mv_lv.expected.json").read_text())
+    loads = json.loads(text)["data"]["sym_load"]
+    steps = expected["studies"][0]["steps"]
+    scale = np.array([s["scale"] for s in steps])[:, None]
+    batch = {
+        "loads": {
+            "id": [x["id"] for x in loads],
+            "p_w": scale * np.array([x["p_specified"] for x in loads]),
+            "q_var": scale * np.array([x["q_specified"] for x in loads]),
+        }
+    }
+    for study in expected["studies"]:  # with the loading limit, and the voltage band alone
+        table = grid.envelopes(
+            batch,
+            nodes=expected["connections"],
+            max_loading=1.0 if study["loading"] else 1e6,
+            tolerance=1e-7,
+            max_power_w=5e6,
+        )
+        assert list(table["scenario"]) == list(range(len(steps)))
+        for k, step in enumerate(study["steps"]):
+            for side in ("import", "export"):
+                assert table[f"{side}_limit"][k] == step[side]["limit"]
+                assert table[f"{side}_w"][k] == pytest.approx(step[side]["p_w"], rel=1e-5, abs=1.0)
+    given = grid.envelopes()
+    assert len(given["import_w"]) == 1 and given["import_w"][0] > 0
+    with pytest.raises(gridflow.Error) as err:
+        grid.envelopes(nodes=[999_999], u_max_pu=0.9)
+    assert {p["rule"] for p in err.value.problems} == {"out_of_range", "unknown_node"}

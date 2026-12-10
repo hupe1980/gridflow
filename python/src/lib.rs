@@ -6,10 +6,10 @@
 
 use gridflow::{
     Batch, BatchSolution as RsBatch, BranchProfile, ContingencyOptions, Direction, ElementKind,
-    Error as RsError, Estimate as RsEstimate, Fault, FaultCase, FaultKind, FaultSolution as RsFaultSolution,
-    Grid as RsGrid, HostingOptions, MeasurementProfile, Method, Model, Options, Profile,
-    Sensitivities as RsSensitivities, SensitivityOptions, ShortCircuitOptions, Side, Solution as RsSolution,
-    SourceProfile, Symmetry, Taps, Terminal,
+    EnvelopeOptions, Error as RsError, Estimate as RsEstimate, Fault, FaultCase, FaultKind,
+    FaultSolution as RsFaultSolution, Grid as RsGrid, HostingOptions, MeasurementProfile, Method, Model,
+    Options, Profile, Sensitivities as RsSensitivities, SensitivityOptions, ShortCircuitOptions, Side,
+    Solution as RsSolution, SourceProfile, Symmetry, Taps, Terminal,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -684,6 +684,63 @@ mod _native {
                 ),
                 ("load_lost_w", "f8", col(&t.load_lost_w)),
                 ("violated", "bool", flags(&t.violated)),
+            ])
+        }
+
+        #[pyo3(signature = (pgm, count, updates, nodes, cos_phi, u_min_pu, u_max_pu, max_loading, tolerance, max_power_w, symmetry, taps, threads))]
+        #[allow(clippy::too_many_arguments)]
+        fn envelopes<'py>(
+            &self,
+            py: Python<'py>,
+            pgm: Option<&str>,
+            count: usize,
+            updates: Option<Vec<Update<'py>>>,
+            nodes: Option<Vec<i64>>,
+            cos_phi: f64,
+            u_min_pu: f64,
+            u_max_pu: f64,
+            max_loading: f64,
+            tolerance: f64,
+            max_power_w: f64,
+            symmetry: &str,
+            taps: &str,
+            threads: Option<usize>,
+        ) -> PyResult<Columns<'py>> {
+            let o = EnvelopeOptions {
+                nodes,
+                cos_phi,
+                u_min_pu,
+                u_max_pu,
+                max_loading,
+                tolerance,
+                max_power_w,
+                solve: options(symmetry, "auto", 1e-8, None, true, threads, taps)?,
+            };
+            let forecast = match (pgm, updates) {
+                (Some(text), _) => Some(self.0.batch_from_pgm_json(text).map_err(|e| to_py(py, &e))?),
+                (None, Some(updates)) => Some(batch(self.0.model(), count, &updates)?),
+                (None, None) => None,
+            };
+            let grid = self.0.clone();
+            let t = py.detach(move || grid.envelopes(forecast.as_ref(), &o)).map_err(|e| to_py(py, &e))?;
+            let id = |v: &Vec<Option<i64>>| i64_bytes(py, v.iter().map(|x| x.unwrap_or(-1))).into_any();
+            let col = |v: &Vec<f64>| f64_bytes(py, v.iter().copied()).into_any();
+            let limit =
+                |v: &Vec<gridflow::Limit>| strs(py, v.iter().map(|l| l.as_str())).map(|x| x.into_any());
+            let phase = |v: &Vec<Option<Terminal>>| {
+                strs(py, v.iter().map(|x| x.map_or("", Terminal::as_str))).map(|x| x.into_any())
+            };
+            let scenarios = (0..t.len()).map(|k| i64::try_from(k).unwrap_or(i64::MAX));
+            Ok(vec![
+                ("scenario", "i8", i64_bytes(py, scenarios).into_any()),
+                ("import_w", "f8", col(&t.import_w)),
+                ("import_limit", "str", limit(&t.import_limit)?),
+                ("import_element", "i8", id(&t.import_element)),
+                ("import_terminal", "str", phase(&t.import_terminal)?),
+                ("export_w", "f8", col(&t.export_w)),
+                ("export_limit", "str", limit(&t.export_limit)?),
+                ("export_element", "i8", id(&t.export_element)),
+                ("export_terminal", "str", phase(&t.export_terminal)?),
             ])
         }
 

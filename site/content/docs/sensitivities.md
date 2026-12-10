@@ -1,7 +1,7 @@
 +++
 title = "Sensitivities"
 description = "Voltage and loading sensitivities of distribution grids: how every phase voltage and branch loading responds to power at each node, from the power-flow Jacobian, in Rust and Python."
-weight = 49
+weight = 50
 +++
 
 **Sensitivities** describe how a grid responds to a little more power at one node: how much

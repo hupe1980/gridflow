@@ -5,6 +5,7 @@
     gridflow solve grid.json --batch update.json   # Power Grid Model batch update
     gridflow hosting-capacity grid.json --max-change 0.03
     gridflow contingencies grid.json --violated    # N-1: outages that break a limit
+    gridflow envelopes grid.json --batch day.json  # import and export envelopes per step
 
 Output is an aligned table on a terminal and CSV otherwise (``--format`` chooses); complex
 columns become ``_re`` and ``_im`` columns. A grid that cannot be loaded or solved prints
@@ -117,8 +118,8 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="gridflow",
         description="Power flow, state estimation, short circuit, hosting capacity, "
-        "contingencies and sensitivities for distribution grids. GRID is gridflow JSON or "
-        "Power Grid Model input JSON (detected).",
+        "contingencies, operating envelopes and sensitivities for distribution grids. "
+        "GRID is gridflow JSON or Power Grid Model input JSON (detected).",
     )
     p.add_argument("--version", action="version", version=f"gridflow {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -186,6 +187,19 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--u-max", type=float, default=1.1, help="per unit (default 1.1)")
     c.add_argument("--max-loading", type=float, default=1.0)
     c.add_argument("--violated", action="store_true", help="only rows that break a limit")
+    c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
+    c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
+
+    c = command("envelopes", "import and export envelopes per forecast step")
+    c.add_argument(
+        "--batch", metavar="UPDATE", help="Power Grid Model batch update JSON: the forecast steps"
+    )
+    c.add_argument("--nodes", type=_ids, help="comma-separated connection nodes (default: loads)")
+    c.add_argument("--cos-phi", type=float, default=1.0)
+    c.add_argument("--u-min", type=float, default=0.9, help="per unit (default 0.9)")
+    c.add_argument("--u-max", type=float, default=1.1, help="per unit (default 1.1)")
+    c.add_argument("--max-loading", type=float, default=1.0)
+    c.add_argument("--threads", type=int, help="worker threads (default: all)")
     c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
     c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
 
@@ -264,6 +278,18 @@ def _run(args: argparse.Namespace) -> Table | None:
             return n1
         keep = n1["violated"]
         return Table({name: n1[name][keep] for name in n1})
+    if args.command == "envelopes":
+        return grid.envelopes(
+            read_text(args.batch) if args.batch else None,
+            nodes=args.nodes,
+            cos_phi=args.cos_phi,
+            u_min_pu=args.u_min,
+            u_max_pu=args.u_max,
+            max_loading=args.max_loading,
+            symmetry=args.symmetry,
+            taps=args.taps,
+            threads=args.threads,
+        )
     s = grid.sensitivities(
         nodes=args.nodes, phase=args.phase, symmetry=args.symmetry, taps=args.taps
     )

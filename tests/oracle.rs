@@ -500,6 +500,69 @@ fn hosting_capacity_agrees_with_power_grid_model() {
     assert!(failed.is_empty(), "{} deviations:\n{}", failed.len(), failed.join("\n"));
 }
 
+/// Operating envelopes against a Power Grid Model bisection: per forecast step (every load
+/// scaled) the import and export envelope of every load node, with its binding limit; once
+/// with the loading limit and once with the voltage band alone.
+#[test]
+fn envelopes_agree_with_power_grid_model() {
+    use gridflow::{Batch, EnvelopeOptions, Profile};
+    let read = |name: &str| std::fs::read_to_string(dir().join(name)).unwrap();
+    let grid = Grid::from_pgm_json(&read("hc_mv_lv.input.json")).unwrap();
+    let expected: Value = serde_json::from_str(&read("doe_mv_lv.expected.json")).unwrap();
+    let studies = expected["studies"].as_array().unwrap();
+    let scales: Vec<f64> = studies[0]["steps"].as_array().unwrap().iter().map(|s| f(&s["scale"])).collect();
+    let mut batch = Batch::new(scales.len());
+    for load in &grid.model().loads {
+        let (gridflow::model::PowerSpec::Total(p), gridflow::model::PowerSpec::Total(q)) = (&load.p, &load.q)
+        else {
+            panic!("a total power")
+        };
+        batch = batch.load(
+            Profile::new(load.id)
+                .p_w(scales.iter().map(|k| p * k).collect())
+                .q_var(scales.iter().map(|k| q * k).collect()),
+        );
+    }
+    let nodes: Vec<gridflow::Id> = expected["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as gridflow::Id)
+        .collect();
+    let mut failed = Vec::new();
+    for study in studies {
+        let loading = study["loading"].as_bool().unwrap();
+        let options = EnvelopeOptions {
+            nodes: Some(nodes.clone()),
+            max_loading: if loading { 1.0 } else { 1e6 },
+            tolerance: 1e-7,
+            max_power_w: 5e6,
+            ..Default::default()
+        };
+        let t = grid.envelopes(Some(&batch), &options).unwrap();
+        for (k, step) in study["steps"].as_array().unwrap().iter().enumerate() {
+            for (side, p, limit, element) in [
+                ("import", t.import_w[k], t.import_limit[k], t.import_element[k]),
+                ("export", t.export_w[k], t.export_limit[k], t.export_element[k]),
+            ] {
+                let want = &step[side];
+                let (pw, element_w) = (f(&want["p_w"]), want["element"].as_u64().map(|e| e as gridflow::Id));
+                if (p - pw).abs() > 1e-5 * pw.max(1.0)
+                    || limit.as_str() != want["limit"]
+                    || element != element_w
+                {
+                    failed.push(format!(
+                        "loading {loading} step {k} {side}: {p:.1} W {} {element:?} vs {pw:.1} W {} {element_w:?}",
+                        limit.as_str(),
+                        want["limit"]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} deviations:\n{}", failed.len(), failed.join("\n"));
+}
+
 /// Sensitivities against central differences of Power Grid Model power flows: every phase
 /// voltage and branch loading per watt and var at every site, symmetric and asymmetric.
 #[test]

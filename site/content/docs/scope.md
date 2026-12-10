@@ -5,7 +5,8 @@ weight = 120
 +++
 
 gridflow computes steady-state power flow, state estimation, short-circuit currents,
-hosting capacity, contingencies and sensitivities of medium- and low-voltage grids.
+hosting capacity, operating envelopes, contingencies and sensitivities of medium- and
+low-voltage grids.
 
 ## Covered
 
@@ -19,14 +20,15 @@ hosting capacity, contingencies and sensitivities of medium- and low-voltage gri
 | State estimation | weighted least squares from voltage, power and current-magnitude measurements with pseudo-measurements for unmetered loads; symmetric and asymmetric; normalized residuals for bad data; single snapshots and time series |
 | Short circuit | IEC 60909 equivalent voltage source: maximum and minimum `I_k''`, `i_p` (method C) and `I_th` at every node for three-phase, two-phase, two-phase-to-earth, phase-to-earth and phase-to-neutral faults, worst phase; one fault in detail with the whole grid's currents |
 | Hosting capacity | per node the largest added generation or load, three- or single-phase at any power factor, within a phase-to-neutral voltage band, a voltage change against the base case and branch loading; binding limit, element and phase; exact to a stated tolerance; each node alone or every node at once (uniform penetration of a feeder) |
+| Operating envelopes | per forecast step the import and export power every connection can use at once (equal allocation) within the voltage band and branch loading; binding limit, element and phase; exact to a stated tolerance |
 | Contingencies | N-1: every line and transformer (or chosen branches, links included) out of service in turn, each an exact power flow on its own topology; lowest and highest phase voltage, highest loading, nodes and load lost, violated limits; non-converged outages reported, not failed |
 | Sensitivities | derivatives of every phase-to-neutral voltage and branch loading with respect to active and reactive power at every node, three- or single-phase, at the solved operating point, controls included |
 | Batches | load, generation, source-voltage and branch-status profiles, each switching state on its own topology; lockstep blocks over all cores; voltages, branch flows and loading, appliance powers and losses of every scenario; bitwise identical for any thread count |
-| Input | gridflow JSON (read and write), Power Grid Model input (sensors included) and batch updates |
+| Input | gridflow JSON (read and write), Power Grid Model input (sensors included) and batch updates, pandapower networks (Python) with a drop-in `runpp` |
 | Results | voltages per conductor, branch flows, currents and loading, conductor currents, appliance powers in total and per phase connection, curtailed power and limited controls, tap positions, losses, convergence history |
 | Python | NumPy tables, pandas and polars export, batches from arrays |
 | Command line | `gridflow` command for every calculation on a grid file, batches included; aligned table, CSV or JSON |
-| Verification | Power Grid Model and OpenDSS (four-wire feeders, inverter control) on the same grids, in the test suite |
+| Verification | Power Grid Model, pandapower (public feeders, every result column) and OpenDSS (four-wire feeders, inverter control) on the same grids, in the test suite |
 
 ## Not covered
 
@@ -37,8 +39,8 @@ hosting capacity, contingencies and sensitivities of medium- and low-voltage gri
 - In short-circuit calculation: inverter (full-converter) and motor contributions,
   decaying and breaking currents, capacitive earth-fault currents in isolated or resonant
   earthed networks.
-- In hosting capacity: unequal shares of a feeder (operating envelopes), time series and
-  limits of the unit itself.
+- In hosting capacity and operating envelopes: unequal shares per connection (optimal
+  allocation), reactive-power envelopes and limits of the unit itself.
 - In contingency analysis: N-2 and higher orders, outages of sources, loads and
   generators, remedial switching.
 - In state estimation: current angle measurements, topology estimation and dynamic

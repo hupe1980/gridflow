@@ -1,7 +1,7 @@
 +++
 title = "Hosting capacity"
 description = "Hosting capacity of distribution grids per node: the largest PV, heat pump or charging point that keeps voltages, voltage rise and loading within limits, from exact power flows, in Rust and Python."
-weight = 48
+weight = 47
 +++
 
 The **hosting capacity** of a node is the largest generation (a PV system) or load (a heat
@@ -104,5 +104,6 @@ The result is exact to the tolerance:
 A search that does not close is an error, never an estimate. The
 [methods](@/docs/methods.md#hosting-capacity) page has the details.
 
-Not covered: unequal shares of a feeder (operating envelopes), time series, and thermal
+Per step of a forecast, in both directions at once: [operating
+envelopes](@/docs/envelopes.md). Not covered: unequal shares per node, and thermal
 limits of the unit itself.

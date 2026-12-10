@@ -14,7 +14,8 @@ reported at once as a :class:`gridflow.Error`. Tap regulators choose their posit
 ``Grid.short_circuit`` and ``Grid.fault`` compute short-circuit currents (IEC 60909);
 ``Grid.hosting_capacity`` the largest generation or load per node; ``Grid.sensitivities`` how
 voltages and loadings respond to power at each node. Results
-are :class:`Table` objects whose columns are NumPy arrays.
+are :class:`Table` objects whose columns are NumPy arrays. ``Grid.from_pandapower`` reads a
+pandapower network; :mod:`gridflow.pandapower` also offers a drop-in ``runpp``.
 """
 
 from __future__ import annotations
@@ -504,6 +505,14 @@ class Grid:
         """Read Power Grid Model input JSON (format version 1.0)."""
         return cls(_native.Grid.from_pgm_json(text))
 
+    @classmethod
+    def from_pandapower(cls, net: Mapping[str, Any]) -> Grid:
+        """Read a pandapower network (any mapping of table names to pandas DataFrames); see
+        :mod:`gridflow.pandapower`. Node ids are bus indices."""
+        from .pandapower import from_net
+
+        return from_net(net)
+
     def to_json(self) -> str:
         """The grid as gridflow JSON."""
         return self._native.to_json()
@@ -704,6 +713,53 @@ class Grid:
                 u_min_pu,
                 u_max_pu,
                 max_loading,
+                symmetry,
+                taps,
+                threads,
+            )
+        )
+
+    def envelopes(
+        self,
+        batch: str | Mapping[str, _UpdateSpec] | None = None,
+        nodes: Iterable[int] | None = None,
+        cos_phi: float = 1.0,
+        u_min_pu: float = 0.9,
+        u_max_pu: float = 1.1,
+        max_loading: float = 1.0,
+        tolerance: float = 1e-3,
+        max_power_w: float = 1e8,
+        symmetry: Symmetry = "auto",
+        taps: Taps = "band",
+        threads: int | None = None,
+    ) -> Table:
+        """Dynamic operating envelopes: per scenario of a forecast ``batch`` (as for
+        :meth:`solve_batch`; ``None``: the grid as given) the largest power every connection
+        (every node with a load or generator, or ``nodes``) can draw (import) or feed in
+        (export) at once, the same at each, on top of the scenario, keeping every phase voltage
+        within ``u_min_pu``..``u_max_pu`` and every branch loading at most ``max_loading``.
+        One row per scenario with ``scenario``, ``import_w``, ``import_limit``,
+        ``import_element``, ``import_terminal`` and the same for ``export``; limits as for
+        :meth:`hosting_capacity`. A scenario that already breaks a limit has zero envelopes
+        with ``base_case``, one that does not converge zero with ``not_converged``.
+        """
+        pgm, count, native = None, 0, None
+        if isinstance(batch, str):
+            pgm = batch
+        elif batch is not None:
+            count, native = _arrays(batch)
+        return Table._from_native(
+            self._native.envelopes(
+                pgm,
+                count,
+                native,
+                None if nodes is None else [int(n) for n in nodes],
+                cos_phi,
+                u_min_pu,
+                u_max_pu,
+                max_loading,
+                tolerance,
+                max_power_w,
                 symmetry,
                 taps,
                 threads,

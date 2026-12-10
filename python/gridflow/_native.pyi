@@ -75,6 +75,22 @@ class Grid:
         taps: str,
         threads: int | None,
     ) -> _Columns: ...
+    def envelopes(
+        self,
+        pgm: str | None,
+        count: int,
+        updates: list[_Update] | None,
+        nodes: list[int] | None,
+        cos_phi: float,
+        u_min_pu: float,
+        u_max_pu: float,
+        max_loading: float,
+        tolerance: float,
+        max_power_w: float,
+        symmetry: str,
+        taps: str,
+        threads: int | None,
+    ) -> _Columns: ...
     def fault(
         self,
         node: int,

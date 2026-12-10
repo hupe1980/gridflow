@@ -75,6 +75,25 @@ impl Pattern {
         Ok(Pattern { n, entries: entries.len(), symbolic, argsort, perm, perm_inv })
     }
 
+    /// A pattern of `n × n` with the given entries, eliminated in `order` (a permutation of
+    /// `0..n`; `order[k]` is the `k`-th column) instead of a fresh minimum-degree order.
+    pub fn with_order(n: usize, entries: &[(usize, usize)], order: Vec<usize>) -> Result<Pattern, Singular> {
+        let pairs: Vec<Pair<usize, usize>> = entries.iter().map(|&(r, c)| Pair::new(r, c)).collect();
+        let (symbolic, argsort) =
+            SymbolicSparseColMat::try_new_from_indices(n, n, &pairs).map_err(|_| Singular)?;
+        let mut perm_inv = vec![usize::MAX; n];
+        for (k, &c) in order.iter().enumerate() {
+            match perm_inv.get_mut(c) {
+                Some(slot) if *slot == usize::MAX => *slot = k,
+                _ => return Err(Singular),
+            }
+        }
+        if order.len() != n {
+            return Err(Singular);
+        }
+        Ok(Pattern { n, entries: entries.len(), symbolic, argsort, perm: order, perm_inv })
+    }
+
     /// The numeric LU of the pattern filled with `values` (one per entry, in entry order).
     pub fn factor<T: ComplexField + Copy>(&self, values: &[T]) -> Result<Factor<T>, Singular> {
         if values.len() != self.entries {

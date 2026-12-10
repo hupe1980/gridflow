@@ -282,6 +282,23 @@ that binds at `P_hi`. These phases end every node's search within a fixed number
 rounds. Each round solves the nodes still searching as one batch; only node voltages and
 branch loadings are evaluated per scenario.
 
+## Operating envelopes
+
+An operating envelope is a flexible power per connection added to the known load of a
+time step, bounded by the voltage band and thermal ratings and recomputed each period (de
+Carvalho, Capitanescu, Rasic, Toubeau & Vallée 2026, *Allocation of Dynamic Operating
+Envelopes in Radial Distribution Networks*, CIRED 2026, Sec. II; Liu, Ochoa, Wong &
+Theunissen 2022, IEEE Trans. Smart Grid 13(6), for envelopes from an optimal power flow).
+gridflow allocates equally: the same `P` at every connection, import `P ≥ 0` drawn and
+export fed in, balanced over the connection's phases.
+
+Per step and direction the envelope is the hosting capacity of all connections together,
+with the step's forecast as the base: the same margin `m(P)` without the voltage-change
+term, the same bracketing search. Steps are searched in parts of 512; each round solves
+the active searches of a part, import and export, as one batch. A step whose forecast
+already has `m(0) < 0` gets zero with `base_case`; one whose power flow fails, zero with
+`not_converged`.
+
 ## Contingencies
 
 The (n−1) criterion: the grid stays within its operating limits after the loss of any

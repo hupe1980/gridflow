@@ -144,3 +144,14 @@ def test_contingencies(capsys: pytest.CaptureFixture[str]) -> None:
     tight = rows(run(capsys, "contingencies", grid, "--max-loading", "1e-6", "--violated"))
     assert tight and all(r["violated"] == "True" for r in tight)
     assert len(rows(run(capsys, "contingencies", grid, "--violated"))) <= len(out)
+
+
+def test_envelopes(capsys: pytest.CaptureFixture[str]) -> None:
+    grid = str(ORACLE / "mv_mesh.input.json")
+    given = rows(run(capsys, "envelopes", grid))
+    assert len(given) == 1 and {"import_w", "export_limit"} <= set(given[0])
+    # A switching forecast from a Power Grid Model batch update: one row per scenario.
+    update = ORACLE / "n1_mv_mesh.update.json"
+    steps = rows(run(capsys, "envelopes", grid, "--batch", str(update), "--cos-phi", "0.95"))
+    assert len(steps) == len(json.loads(update.read_text())["data"])
+    assert all(float(r["import_w"]) >= 0 for r in steps)

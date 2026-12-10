@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.0 (2026-12-10)
+
+Dynamic operating envelopes and pandapower networks.
+
+- `Grid::envelopes` (`EnvelopeOptions`, `EnvelopeTable`): per scenario of a forecast batch,
+  or the grid as given, the import and the export envelope: the largest power every
+  connection can draw or feed in at once, the same for each, on top of the forecast,
+  within the voltage band and branch loading, with the binding limit, element and phase.
+  A scenario that already breaks a limit has zero with `base_case`. Python:
+  `Grid.envelopes`; command line: `gridflow envelopes`.
+- pandapower networks: `Grid.from_pandapower` and `gridflow.pandapower.runpp`, which writes
+  pandapower's result tables; bus indices are node ids, `element_id` gives the others;
+  unsupported elements and values are refused by name. Verified against pandapower on the
+  Kerber, CIGRE and a meshed MV/LV network; benchmark rows.
+- Hosting capacity refuses a node given twice.
+- Switched and tap-changed networks reuse the grid's elimination order: N-1 about 5 %
+  faster.
+- Verification against Power Grid Model for envelopes, voltage and loading limits; a
+  benchmark row.
+
 ## 0.6.0 (2026-12-09)
 
 Switching and N-1 contingency analysis.

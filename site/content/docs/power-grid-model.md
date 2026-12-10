@@ -1,7 +1,7 @@
 +++
 title = "Power Grid Model input"
 description = "Grids and batch updates in the Power Grid Model JSON format load unchanged."
-weight = 50
+weight = 55
 +++
 
 gridflow reads the [Power Grid Model](https://lfenergy.org/projects/power-grid-model/)

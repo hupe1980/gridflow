@@ -287,6 +287,54 @@ impl Batch {
     pub fn branches(&self) -> &[BranchProfile] {
         &self.branches
     }
+
+    /// A batch of the given scenarios of this one, in that order (repeats allowed), without
+    /// measurement profiles. A profile whose length does not fit the scenario count is kept
+    /// as it is, so validation still reports it.
+    pub(crate) fn select(&self, scenarios: &[usize]) -> Batch {
+        let n = self.scenarios;
+        let pick = |v: &[f64]| -> Vec<f64> {
+            match v.len().checked_div(n) {
+                Some(w) if w > 0 && w * n == v.len() => {
+                    scenarios.iter().flat_map(|&k| v[k * w..(k + 1) * w].iter().copied()).collect()
+                }
+                _ => v.to_vec(),
+            }
+        };
+        let flags = |v: &[bool]| -> Vec<bool> {
+            if v.len() == n { scenarios.iter().map(|&k| v[k]).collect() } else { v.to_vec() }
+        };
+        let profile = |p: &Profile| Profile {
+            id: p.id,
+            status: p.status.as_deref().map(flags),
+            p_w: p.p_w.as_deref().map(pick),
+            q_var: p.q_var.as_deref().map(pick),
+        };
+        Batch {
+            scenarios: scenarios.len(),
+            loads: self.loads.iter().map(profile).collect(),
+            generators: self.generators.iter().map(profile).collect(),
+            sources: self
+                .sources
+                .iter()
+                .map(|p| SourceProfile {
+                    id: p.id,
+                    u_ref_pu: p.u_ref_pu.as_deref().map(pick),
+                    angle_rad: p.angle_rad.as_deref().map(pick),
+                })
+                .collect(),
+            branches: self
+                .branches
+                .iter()
+                .map(|p| BranchProfile {
+                    id: p.id,
+                    from_status: p.from_status.as_deref().map(flags),
+                    to_status: p.to_status.as_deref().map(flags),
+                })
+                .collect(),
+            measurements: Vec::new(),
+        }
+    }
 }
 
 /// A branch of the model: its list and position.

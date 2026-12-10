@@ -1,0 +1,156 @@
+{
+ "connections": [
+  7,
+  9,
+  11,
+  13,
+  15,
+  17,
+  19,
+  21,
+  23,
+  25
+ ],
+ "studies": [
+  {
+   "loading": true,
+   "steps": [
+    {
+     "scale": 0.2,
+     "import": {
+      "p_w": 28766.95114985284,
+      "limit": "loading",
+      "element": 8
+     },
+     "export": {
+      "p_w": 34697.47534460216,
+      "limit": "loading",
+      "element": 8
+     }
+    },
+    {
+     "scale": 1.0,
+     "import": {
+      "p_w": 24871.553995153597,
+      "limit": "loading",
+      "element": 8
+     },
+     "export": {
+      "p_w": 38439.95545693861,
+      "limit": "loading",
+      "element": 8
+     }
+    },
+    {
+     "scale": 2.0,
+     "import": {
+      "p_w": 19963.042911918412,
+      "limit": "loading",
+      "element": 8
+     },
+     "export": {
+      "p_w": 43080.68385083569,
+      "limit": "loading",
+      "element": 8
+     }
+    },
+    {
+     "scale": 3.0,
+     "import": {
+      "p_w": 15010.44022582033,
+      "limit": "loading",
+      "element": 8
+     },
+     "export": {
+      "p_w": 47679.429124284026,
+      "limit": "loading",
+      "element": 8
+     }
+    },
+    {
+     "scale": 6.0,
+     "import": {
+      "p_w": 0.0,
+      "limit": "base_case",
+      "element": 8
+     },
+     "export": {
+      "p_w": 0.0,
+      "limit": "base_case",
+      "element": 8
+     }
+    }
+   ]
+  },
+  {
+   "loading": false,
+   "steps": [
+    {
+     "scale": 0.2,
+     "import": {
+      "p_w": 39699.87864908288,
+      "limit": "voltage_low",
+      "element": 25
+     },
+     "export": {
+      "p_w": 34926.61542675027,
+      "limit": "voltage_high",
+      "element": 25
+     }
+    },
+    {
+     "scale": 1.0,
+     "import": {
+      "p_w": 35193.04924771441,
+      "limit": "voltage_low",
+      "element": 25
+     },
+     "export": {
+      "p_w": 39562.93631835728,
+      "limit": "voltage_high",
+      "element": 25
+     }
+    },
+    {
+     "scale": 2.0,
+     "import": {
+      "p_w": 29554.556025384732,
+      "limit": "voltage_low",
+      "element": 25
+     },
+     "export": {
+      "p_w": 45363.447339444334,
+      "limit": "voltage_high",
+      "element": 25
+     }
+    },
+    {
+     "scale": 3.0,
+     "import": {
+      "p_w": 23910.52700187451,
+      "limit": "voltage_low",
+      "element": 25
+     },
+     "export": {
+      "p_w": 51169.6758448044,
+      "limit": "voltage_high",
+      "element": 25
+     }
+    },
+    {
+     "scale": 6.0,
+     "import": {
+      "p_w": 6944.907944755259,
+      "limit": "voltage_low",
+      "element": 25
+     },
+     "export": {
+      "p_w": 68623.10584102776,
+      "limit": "voltage_high",
+      "element": 25
+     }
+    }
+   ]
+  }
+ ]
+}

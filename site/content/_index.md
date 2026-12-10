@@ -45,13 +45,13 @@ text = "Load, generation, source and switching profiles for thousands of scenari
 link = "@/docs/contingencies.md"
 
 [[extra.features]]
-title = "Power Grid Model input"
-text = "Reads Power Grid Model input and batch update files as they are, next to its own JSON format with units in every field name."
-link = "@/docs/power-grid-model.md"
+title = "Power Grid Model and pandapower"
+text = "Reads Power Grid Model input and batch update files and pandapower networks as they are, next to its own JSON format with units in every field name. A drop-in runpp writes pandapower's result tables."
+link = "@/docs/pandapower.md"
 
 [[extra.features]]
 title = "Verified on every change"
-text = "Power flow, switching, state estimation, tap regulation, short circuit, hosting capacity and sensitivities against Power Grid Model; four-wire feeders and inverter control against OpenDSS; analytic cases. A result is converged or an error that says why."
+text = "Power flow, switching, state estimation, tap regulation, short circuit, hosting capacity, envelopes and sensitivities against Power Grid Model; four-wire feeders and inverter control against OpenDSS; analytic cases. A result is converged or an error that says why."
 link = "@/docs/verification.md"
 
 [[extra.features]]
@@ -70,9 +70,9 @@ text = "IEC 60909 maximum and minimum currents at every node for every fault typ
 link = "@/docs/short-circuit.md"
 
 [[extra.features]]
-title = "Hosting capacity"
-text = "Per node the largest PV system, heat pump or charging point within the voltage band, the voltage rise of VDE-AR-N 4105 and the loading, single- or three-phase, exact to a tolerance from batched power flows."
-link = "@/docs/hosting-capacity.md"
+title = "Hosting capacity and envelopes"
+text = "Per node the largest PV system, heat pump or charging point within the voltage band, the voltage rise of VDE-AR-N 4105 and the loading. Per forecast step the import and export envelope of every flexible connection. Exact to a tolerance from batched power flows."
+link = "@/docs/envelopes.md"
 
 [[extra.features]]
 title = "Sensitivities and command line"
@@ -81,19 +81,23 @@ link = "@/docs/sensitivities.md"
 
 [[extra.faq]]
 q = "What is gridflow?"
-a = "gridflow is an open-source library for power flow, state estimation, short-circuit currents, hosting capacity, N-1 contingency analysis and sensitivities in distribution grids, written in Rust with a Python package and a command line. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
+a = "gridflow is an open-source library for power flow, state estimation, short-circuit currents, hosting capacity, dynamic operating envelopes, N-1 contingency analysis and sensitivities in distribution grids, written in Rust with a Python package and a command line. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
 
 [[extra.faq]]
 q = "What is it for?"
-a = "Grid studies that need many power flows: hosting capacity for photovoltaics (with Q(U) and P(U) inverter control), heat pumps and electric vehicles, time-series simulation of a year of smart-meter or synthetic profiles, voltage-band and loading checks in low-voltage planning, N-1 security and switching studies, and unbalance and neutral-current analysis."
+a = "Grid studies that need many power flows: hosting capacity for photovoltaics (with Q(U) and P(U) inverter control), heat pumps and electric vehicles, time-series simulation of a year of smart-meter or synthetic profiles, voltage-band and loading checks in low-voltage planning, operating envelopes for flexible connections, N-1 security and switching studies, and unbalance and neutral-current analysis."
 
 [[extra.faq]]
 q = "How does it relate to Power Grid Model?"
 a = "gridflow reads the Power Grid Model input and batch update format and is tested against Power Grid Model's results on the same grids. It adds four-wire grids with an explicit neutral and earthing. It is an independent implementation, not a binding or a port, and it is not affiliated with LF Energy."
 
 [[extra.faq]]
+q = "Can I use it with pandapower networks?"
+a = "Yes. gridflow.Grid.from_pandapower(net) loads a pandapower network (lines, transformers with taps, loads, static generators, storage, shunts, switches, external grids), with bus indices as node ids, and refuses by name what it cannot represent. gridflow.pandapower.runpp(net) stands in for pandapower.runpp and writes the same result tables, agreeing within 1e-10 pu; on the Kerber Vorstadtnetz it is 2.6 times as fast, and a year of hourly steps as one batch takes 22 ms against 95 s for a loop of pandapower power flows."
+
+[[extra.faq]]
 q = "How fast is it?"
-a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.76 s on one core and 0.13 s on fourteen, against 2.4 s and 0.25 s for Power Grid Model's faster method on the same machine. A single solve takes about 0.5 ms; a year of hourly state estimates takes 0.51 s, against 0.54 s for Power Grid Model's fastest estimator; every fault type at every node takes 7 ms, against 15 ms for Power Grid Model's three-phase faults alone; the hosting capacity of every node takes 0.11 s; N-1 of all 999 lines takes 59 ms, level with Power Grid Model. The verification page has the setup and the script to reproduce it."
+a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.76 s on one core and 0.13 s on fourteen, against 2.4 s and 0.25 s for Power Grid Model's faster method on the same machine. A single solve takes about 0.5 ms; a year of hourly state estimates takes 0.51 s, against 0.54 s for Power Grid Model's fastest estimator; every fault type at every node takes 7 ms, against 15 ms for Power Grid Model's three-phase faults alone; the hosting capacity of every node takes 0.11 s; the import and export envelopes of every hour of a year take 3.3 s; N-1 of all 999 lines takes 59 ms, level with Power Grid Model. The verification page has the setup and the script to reproduce it."
 
 [[extra.faq]]
 q = "How do I know the results are right?"
@@ -118,6 +122,10 @@ a = "Yes, after IEC 60909: maximum and minimum initial currents, peak and therma
 [[extra.faq]]
 q = "Does it calculate hosting capacity?"
 a = "Yes. Grid.hosting_capacity gives per node, or uniformly over a feeder, the largest generation or load within the voltage band, the voltage rise and the loading limits, and which limit binds. Each capacity holds in a converged power flow, exact to a stated tolerance and checked against Power Grid Model; every node of a 1000-node feeder takes about 0.11 s."
+
+[[extra.faq]]
+q = "Does it compute dynamic operating envelopes?"
+a = "Yes. Grid.envelopes gives, for every step of a forecast, the import and export power that every flexible connection (heat pump, wallbox, PV inverter, battery) can use at once on top of the forecast, the same for each, with every phase voltage in its band and every line and transformer within its rating, and which limit binds. Each envelope comes from exact unbalanced power flows of its step, checked against Power Grid Model; a year of hourly steps of a 1000-node feeder takes 3.3 s."
 
 [[extra.faq]]
 q = "Does it do N-1 contingency analysis?"

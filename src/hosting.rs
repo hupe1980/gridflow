@@ -182,17 +182,17 @@ const MAX_ROUNDS: usize = 256;
 
 /// The smallest margin per kind of limit: voltage high, voltage low, voltage change,
 /// loading (infinite where a kind has no constraint).
-type Margins = [f64; 4];
+pub(crate) type Margins = [f64; 4];
 
 /// The binding constraint of a state: its margin and what it is, and the smallest margin of
 /// each kind of limit.
 #[derive(Clone, Copy, Debug)]
-struct Binding {
-    margin: f64,
-    limit: Limit,
-    element: Option<Id>,
-    terminal: Option<Terminal>,
-    kinds: Margins,
+pub(crate) struct Binding {
+    pub(crate) margin: f64,
+    pub(crate) limit: Limit,
+    pub(crate) element: Option<Id>,
+    pub(crate) terminal: Option<Terminal>,
+    pub(crate) kinds: Margins,
 }
 
 impl Binding {
@@ -202,22 +202,22 @@ impl Binding {
     fn failed() -> Binding {
         Binding { kinds: [f64::NAN; 4], ..Binding::new(f64::NAN, Limit::NotConverged, None, None) }
     }
-    fn feasible(&self) -> bool {
+    pub(crate) fn feasible(&self) -> bool {
         self.margin >= 0.0
     }
 }
 
 /// The limits of a calculation, evaluated on states.
-struct Limits<'a> {
-    options: &'a HostingOptions,
+pub(crate) struct Limits<'a> {
+    pub(crate) options: &'a HostingOptions,
     /// Per phase row of the nodes table: node, terminal, row and the node's neutral row.
-    phases: Vec<(Id, Terminal, usize, Option<usize>)>,
+    pub(crate) phases: Vec<(Id, Terminal, usize, Option<usize>)>,
     /// Base voltage `U_n/√3` per row of the nodes table (V).
-    row_base: Vec<f64>,
+    pub(crate) row_base: Vec<f64>,
     /// Branch ids in the rows of the loadings.
-    branches: Vec<Id>,
+    pub(crate) branches: Vec<Id>,
     /// Base-case phase voltages (pu), in the order of `phases`.
-    base: Vec<f64>,
+    pub(crate) base: Vec<f64>,
 }
 
 impl Limits<'_> {
@@ -248,6 +248,10 @@ impl Limits<'_> {
             }
         };
         for (k, &(node, t, row, neutral)) in self.phases.iter().enumerate() {
+            // De-energized rows (a switched scenario) are exactly zero.
+            if voltage[row] == Complex64::new(0.0, 0.0) {
+                continue;
+            }
             let u = self.voltage(voltage, row, neutral);
             take(o.u_max_pu - u, Limit::VoltageHigh, node, Some(t));
             take(u - o.u_min_pu, Limit::VoltageLow, node, Some(t));
@@ -270,7 +274,11 @@ impl Limits<'_> {
 
 /// One search: a node, or every candidate node together.
 #[derive(Clone, Debug)]
-struct Search {
+pub(crate) struct Search {
+    /// The scenario of the base batch the search adds to.
+    pub(crate) scenario: usize,
+    /// -1 for generation (export), 1 for load (import).
+    pub(crate) sign: f64,
     nodes: Vec<Id>,
     /// The probe loads, one per node, all at the trial power.
     probes: Vec<Id>,
@@ -287,7 +295,7 @@ struct Search {
     /// Trials so far, before and inside the bracket.
     trials: u32,
     trial: f64,
-    done: Option<(f64, Binding)>,
+    pub(crate) done: Option<(f64, Binding)>,
 }
 
 /// The earliest zero of the margins, each kind linear through `(p0, m0)` and `(p1, m1)`,
@@ -302,8 +310,10 @@ fn crossing(p0: f64, m0: &Margins, p1: f64, m1: &Margins) -> f64 {
 }
 
 impl Search {
-    fn new(nodes: Vec<Id>, probes: Vec<Id>, m0: Margins, first: f64, cap: f64) -> Search {
+    pub(crate) fn new(nodes: Vec<Id>, probes: Vec<Id>, m0: Margins, first: f64, cap: f64) -> Search {
         Search {
+            scenario: 0,
+            sign: -1.0,
             nodes,
             probes,
             lo: 0.0,
@@ -461,42 +471,10 @@ pub(crate) fn hosting_capacity(grid: &Grid, options: &HostingOptions) -> Result<
     }
 
     let sign = if options.direction == Direction::Generation { -1.0 } else { 1.0 };
-    let tan_phi = (1.0 - options.cos_phi * options.cos_phi).max(0.0).sqrt() / options.cos_phi;
-    for _ in 0..MAX_ROUNDS {
-        let active: Vec<usize> = (0..searches.len()).filter(|&i| searches[i].done.is_none()).collect();
-        if active.is_empty() {
-            break;
-        }
-        let n = active.len();
-        let mut batch = Batch::new(n);
-        for (k, &i) in active.iter().enumerate() {
-            for &probe in &searches[i].probes {
-                let mut p = vec![0.0; n];
-                let mut q = vec![0.0; n];
-                p[k] = sign * searches[i].trial;
-                q[k] = searches[i].trial * tan_phi;
-                batch = batch.load(Profile::new(probe).p_w(p).q_var(q));
-            }
-        }
-        let solved = probe_grid.solve_batch(batch, &options.solve)?;
-        let bindings = bindings(&solved, &limits);
-        for (k, &i) in active.iter().enumerate() {
-            searches[i].update(bindings[k], options.tolerance, cap);
-        }
+    for s in &mut searches {
+        s.sign = sign;
     }
-    let open: Vec<String> = searches
-        .iter()
-        .filter(|s| s.done.is_none())
-        .flat_map(|s| s.nodes.iter().map(ToString::to_string))
-        .collect();
-    if !open.is_empty() {
-        return Err(Error::Unsupported {
-            what: format!(
-                "a hosting-capacity search that does not close within {MAX_ROUNDS} rounds (nodes {})",
-                open.join(", ")
-            ),
-        });
-    }
+    run(&probe_grid, &Batch::new(1), &mut searches, &limits)?;
     for s in &searches {
         let Some((p, b)) = s.done else { continue };
         for &node in &s.nodes {
@@ -508,6 +486,64 @@ pub(crate) fn hosting_capacity(grid: &Grid, options: &HostingOptions) -> Result<
         }
     }
     Ok(table)
+}
+
+/// Run searches to their end. A round solves one lockstep batch: per active search its
+/// scenario of `base` with every probe of the search at the trial power, signed, drawing
+/// `p·tan φ` reactive power.
+pub(crate) fn run(
+    grid: &Grid,
+    base: &Batch,
+    searches: &mut [Search],
+    limits: &Limits<'_>,
+) -> Result<(), Error> {
+    let options = limits.options;
+    let tan_phi = (1.0 - options.cos_phi * options.cos_phi).max(0.0).sqrt() / options.cos_phi;
+    for _ in 0..MAX_ROUNDS {
+        let active: Vec<usize> = (0..searches.len()).filter(|&i| searches[i].done.is_none()).collect();
+        if active.is_empty() {
+            return Ok(());
+        }
+        let n = active.len();
+        let scenarios: Vec<usize> = active.iter().map(|&i| searches[i].scenario).collect();
+        let mut batch = base.select(&scenarios);
+        // One profile per probe id, set in the scenarios of the searches that hold it.
+        let mut profiles: HashMap<Id, (Vec<f64>, Vec<f64>)> = HashMap::new();
+        for (k, &i) in active.iter().enumerate() {
+            let s = &searches[i];
+            for &probe in &s.probes {
+                let (p, q) = profiles.entry(probe).or_insert_with(|| (vec![0.0; n], vec![0.0; n]));
+                p[k] = s.sign * s.trial;
+                q[k] = s.trial * tan_phi;
+            }
+        }
+        let mut ids: Vec<Id> = profiles.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            if let Some((p, q)) = profiles.remove(&id) {
+                batch = batch.load(Profile::new(id).p_w(p).q_var(q));
+            }
+        }
+        let solved = grid.solve_batch(batch, &options.solve)?;
+        let bindings = bindings(&solved, limits);
+        for (k, &i) in active.iter().enumerate() {
+            searches[i].update(bindings[k], options.tolerance, options.max_power_w);
+        }
+    }
+    let open: Vec<String> = searches
+        .iter()
+        .filter(|s| s.done.is_none())
+        .flat_map(|s| s.nodes.iter().map(ToString::to_string))
+        .collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Unsupported {
+        what: format!(
+            "a hosting-capacity search that does not close within {MAX_ROUNDS} rounds (nodes {})",
+            open.join(", ")
+        ),
+    })
 }
 
 /// A copy of `model` without measurements and with a zero constant-power probe load per
@@ -534,7 +570,7 @@ pub(crate) fn probe_model(model: &Model, nodes: &[Id], phase: Option<Terminal>) 
 }
 
 /// The binding constraint of every scenario of a batch; a failed scenario is infeasible.
-fn bindings(solved: &BatchSolution, limits: &Limits<'_>) -> Vec<Binding> {
+pub(crate) fn bindings(solved: &BatchSolution, limits: &Limits<'_>) -> Vec<Binding> {
     let states = solved.map_states(|voltage, loading| limits.bind(voltage, loading));
     states.into_iter().map(|b| b.unwrap_or_else(Binding::failed)).collect()
 }
@@ -573,7 +609,7 @@ pub(crate) fn max_id(m: &Model) -> Id {
 }
 
 /// Every problem of the options, for a grid.
-fn problems(model: &Model, o: &HostingOptions) -> Vec<Problem> {
+pub(crate) fn problems(model: &Model, o: &HostingOptions) -> Vec<Problem> {
     let mut problems = Vec::new();
     let mut field = |name: &'static str, ok: bool, message: String, fix: &str| {
         if !ok {
@@ -642,7 +678,19 @@ pub(crate) fn site_problems(model: &Model, nodes: Option<&[Id]>, phase: Option<T
             "give a, b or c, or no phase for a three-phase connection",
         ));
     }
+    let mut seen = std::collections::HashSet::new();
     for &id in nodes.into_iter().flatten() {
+        if !seen.insert(id) {
+            problems.push(Problem::new(
+                ElementKind::Node,
+                Some(id),
+                None,
+                "duplicate",
+                format!("node {id} is given twice"),
+                "give each node once",
+            ));
+            continue;
+        }
         match model.nodes.iter().find(|n| n.id == id) {
             None => problems.push(Problem::new(
                 ElementKind::Node,

@@ -1,6 +1,7 @@
-//! Power flow, state estimation, short-circuit currents, hosting capacity, N-1
-//! contingencies and sensitivities for distribution grids in pure Rust: symmetric and
-//! unbalanced, radial and meshed, three- and four-wire, from medium to low voltage.
+//! Power flow, state estimation, short-circuit currents, hosting capacity, operating
+//! envelopes, N-1 contingencies and sensitivities for distribution grids in pure Rust:
+//! symmetric and unbalanced, radial and meshed, three- and four-wire, from medium to low
+//! voltage.
 //!
 //! ```
 //! use gridflow::{Grid, Options, Terminal};
@@ -20,16 +21,18 @@
 //! transformer's tap to hold a voltage band ([`Taps`]). [`Grid::estimate`] finds the state
 //! that best fits the grid's measurements; [`Grid::short_circuit`] and [`Grid::fault`] give
 //! IEC 60909 short-circuit currents; [`Grid::hosting_capacity`] the largest generation or load
-//! per node within voltage and loading limits; [`Grid::contingencies`] the grid with each
-//! branch out of service in turn; [`Grid::sensitivities`] how voltages and loadings respond to
-//! power at each node. A result either converged within the tolerance or is an [`Error`]
-//! that says why.
+//! per node within voltage and loading limits; [`Grid::envelopes`] the import and export
+//! power every flexible connection can use at once per forecast step;
+//! [`Grid::contingencies`] the grid with each branch out of service in turn;
+//! [`Grid::sensitivities`] how voltages and loadings respond to power at each node. A result
+//! either converged within the tolerance or is an [`Error`] that says why.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod batch;
 mod contingency;
 mod dense;
+mod envelope;
 mod error;
 mod estimate;
 mod hosting;
@@ -48,6 +51,7 @@ mod validate;
 
 pub use batch::BatchSolution;
 pub use contingency::{ContingencyOptions, ContingencyTable};
+pub use envelope::{EnvelopeOptions, EnvelopeTable};
 pub use error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
 pub use estimate::{Estimate, MeasurementTable, Quantity};
 pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
@@ -313,6 +317,39 @@ impl Grid {
     /// ```
     pub fn hosting_capacity(&self, options: &HostingOptions) -> Result<HostingTable, Error> {
         hosting::hosting_capacity(self, options)
+    }
+
+    /// Dynamic operating envelopes: per scenario of a forecast `batch` (`None`: the grid as
+    /// given), the largest power every connection can draw (import) or feed in (export) at
+    /// once, the same for each, on top of the scenario, with every phase voltage within the
+    /// band and every rated branch within its loading limit (see [`EnvelopeTable`]). Exact
+    /// power flows, inverter controls and tap regulators acting. A scenario that already
+    /// breaks a limit has zero envelopes with limit `base_case`; one that does not converge,
+    /// zero with `not_converged`.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for invalid options (every problem at once) or an invalid batch;
+    /// [`Error::Unsupported`] for a search that does not close (bounded by construction); the
+    /// errors of [`Grid::solve_batch`].
+    ///
+    /// ```
+    /// use gridflow::{Batch, EnvelopeOptions, Grid, Profile};
+    ///
+    /// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+    /// // Three forecast steps of the load at node 3.
+    /// let forecast = Batch::new(3).load(Profile::new(40).p_w(vec![60e3, 90e3, 120e3]));
+    /// let doe = grid.envelopes(Some(&forecast), &EnvelopeOptions::default())?;
+    /// for k in 0..doe.len() {
+    ///     println!("step {k}: import {:.1} kW, export {:.1} kW", doe.import_w[k] / 1e3, doe.export_w[k] / 1e3);
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn envelopes(
+        &self,
+        batch: Option<&Batch>,
+        options: &EnvelopeOptions,
+    ) -> Result<EnvelopeTable, Error> {
+        envelope::envelopes(self, batch, options)
     }
 
     /// Contingency analysis (N-1): the grid as given, then each branch out of service on

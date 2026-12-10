@@ -1,7 +1,7 @@
 +++
 title = "Short circuit"
 description = "Short-circuit currents after IEC 60909 for distribution grids: maximum and minimum, every fault type at every node, four-wire phase-to-neutral faults, peak and thermal currents, in Rust and Python."
-weight = 47
+weight = 46
 +++
 
 A **short-circuit calculation** finds the currents that flow when conductors are shorted

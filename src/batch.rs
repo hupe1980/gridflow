@@ -86,7 +86,8 @@ impl Grid {
         };
         let model = switched(&self.inner.model, s);
         let topology = Topology::new(&model);
-        let prep = Arc::new(Prepared::new(network::build(&model, &topology, mode_of(symmetry, &model))?));
+        let network = network::build(&model, &topology, mode_of(symmetry, &model))?;
+        let prep = Arc::new(Prepared::like(network, &*self.prepared(symmetry)?));
         let base = Case::base(&prep.network, &model);
         Ok(Net { model: Cow::Owned(model), topology: Cow::Owned(topology), prep, base: Cow::Owned(base) })
     }
@@ -103,7 +104,8 @@ impl Grid {
                 tap.pos = position;
             }
         }
-        let prep = Arc::new(Prepared::new(network::build(&model, &net.topology, mode_of(symmetry, &model))?));
+        let network = network::build(&model, &net.topology, mode_of(symmetry, &model))?;
+        let prep = Arc::new(Prepared::like(network, &net.prep));
         let base = Case::base(&prep.network, &model);
         Ok(Net { model: Cow::Owned(model), topology: net.topology.clone(), prep, base: Cow::Owned(base) })
     }

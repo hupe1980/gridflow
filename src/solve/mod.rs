@@ -222,6 +222,38 @@ impl Prepared {
         Prepared { network, pattern, factor, jacobian: OnceLock::new() }
     }
 
+    /// A network derived from `like`'s by switching or taps: eliminated in `like`'s order
+    /// restricted to the pins both share, the others last. Removing pins from an elimination
+    /// order adds no fill on a radial grid and little on a meshed one, and saves the
+    /// minimum-degree ordering per switching state. Pins are matched by owner in one pass
+    /// (switching keeps the relative order of the pins that remain).
+    pub fn like(network: Network, like: &Prepared) -> Prepared {
+        let Some(order) = like.pattern.as_ref().map(Pattern::order) else {
+            return Prepared::new(network);
+        };
+        let (base, new) = (&like.network.free_owner, &network.free_owner);
+        // The new pin of each base pin, if any.
+        let mut new_of_base = vec![usize::MAX; base.len()];
+        let mut j = 0;
+        for (i, owner) in new.iter().enumerate() {
+            while j < base.len() && base[j] != *owner {
+                j += 1;
+            }
+            if j == base.len() {
+                return Prepared::new(network);
+            }
+            new_of_base[j] = i;
+            j += 1;
+        }
+        let order: Vec<usize> = order.iter().map(|&p| new_of_base[p]).filter(|&i| i != usize::MAX).collect();
+        let pattern = Pattern::with_order(network.free_base.len(), &network.y_entries, order).ok();
+        let factor = pattern.as_ref().and_then(|p| p.factor(&network.y_values).ok());
+        if factor.is_none() {
+            return Prepared::new(network);
+        }
+        Prepared { network, pattern, factor, jacobian: OnceLock::new() }
+    }
+
     pub fn factor(&self) -> Option<&Factor<C>> {
         let _ = &self.pattern;
         self.factor.as_ref()

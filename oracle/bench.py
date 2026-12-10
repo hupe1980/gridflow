@@ -1,8 +1,11 @@
-"""Benchmark gridflow against Power Grid Model on the same grids, same machine.
+"""Benchmark gridflow against Power Grid Model on the same grids, same machine, and against
+pandapower on a public feeder.
 
-Run: uv run --project oracle python oracle/bench.py [--quick]
-Prints a table and writes site/data/bench.json. Both libraries solve the same Power Grid
-Model input (power flow, state estimation, short circuit, N-1); times are the median of repeated runs, construction of the model excluded.
+Run: uv run --project oracle python oracle/bench.py [--quick | --pandapower]
+Prints a table and writes site/data/bench.json (--pandapower: only its section). Power Grid
+Model and gridflow solve the same input (power flow, state estimation, short circuit, N-1);
+times are the median of repeated runs, construction of the model excluded. pandapower and
+gridflow's drop-in `runpp` solve the Kerber Vorstadtnetz, conversion included.
 """
 
 from __future__ import annotations
@@ -76,8 +79,61 @@ def median_time(run, repeat: int) -> float:
     return statistics.median(times)
 
 
+def pandapower_section(steps: int) -> dict:
+    """Kerber Vorstadtnetz (294 buses): one power flow with pandapower and with gridflow's
+    drop-in runpp, and a year of hourly load steps: pandapower's power flow per step (loads
+    updated in place, the fastest pandapower loop) against one gridflow batch."""
+    import warnings
+
+    warnings.filterwarnings("ignore")
+    import pandapower as pp
+    import pandapower.networks as pn
+
+    import gridflow.pandapower as gpp
+
+    net = pn.create_kerber_vorstadtnetz_kabel_1()
+    loads = net.load
+    rng = np.random.default_rng(3)
+    scale = rng.lognormal(0.0, 0.4, (steps, len(loads)))
+    p0, q0 = loads.p_mw.to_numpy(), loads.q_mvar.to_numpy()
+
+    def pandapower_year():
+        for k in range(steps):
+            net.load["p_mw"] = p0 * scale[k]
+            net.load["q_mvar"] = q0 * scale[k]
+            pp.runpp(net)
+        net.load["p_mw"], net.load["q_mvar"] = p0, q0
+
+    grid = gridflow.Grid.from_pandapower(net)
+    update = {"loads": {"id": gpp.element_id("load", loads.index), "p_w": p0 * 1e6 * scale,
+                        "q_var": q0 * 1e6 * scale}}
+    return {
+        "buses": len(net.bus),
+        "steps": steps,
+        "pandapower": pp.__version__,
+        "seconds": {
+            "runpp": {
+                "gridflow": median_time(lambda: gpp.runpp(net), 50),
+                "pandapower": median_time(lambda: pp.runpp(net), 50),
+            },
+            "year": {
+                "gridflow_1_thread": median_time(lambda: grid.solve_batch(update, symmetry="symmetric", threads=1), 3),
+                "gridflow": median_time(lambda: grid.solve_batch(update, symmetry="symmetric"), 3),
+                "pandapower": median_time(pandapower_year, 1),
+            },
+        },
+    }
+
+
 def main() -> None:
     quick = "--quick" in sys.argv
+    if "--pandapower" in sys.argv:
+        target = ROOT / "site" / "data" / "bench.json"
+        out = json.loads(target.read_text())
+        out["pandapower"] = pandapower_section(8760)
+        print(json.dumps(out["pandapower"], indent=2))
+        target.write_text(json.dumps(out, indent=2) + "\n")
+        return
     nodes, scenarios = 1000, (876 if quick else 8760)
     data = radial(nodes)
     text = json_serialize(data, dataset_type=DatasetType.input)
@@ -220,11 +276,19 @@ def main() -> None:
         "pgm_iterative_current": median_time(lambda: model.calculate_power_flow(symmetric=True, error_tolerance=1e-8, calculation_method=CalculationMethod.iterative_current, update_data={C.line: n1}, threading=0), 5),
     }
 
+    # Operating envelopes: per hour of the year the import and export envelope of every load
+    # node at once (two searches per hour over lockstep batches), loading limit as above.
+    results["envelopes"] = {
+        "gridflow": median_time(lambda: hc_grid.envelopes({"loads": {"id": ids, "p_w": p, "q_var": q}}, max_loading=1.5, symmetry="symmetric"), 1),
+    }
+
     # Sensitivities: voltage and loading derivatives for power at every node, one Jacobian.
     results["sensitivities"] = {"gridflow": median_time(lambda: hc_grid.sensitivities(), 5)}
 
+    pandapower = pandapower_section(876 if quick else 8760)
+
     machine = {"system": platform.system(), "machine": platform.machine(), "processor": platform.processor(), "cpus": os.cpu_count(), "python": platform.python_version()}
-    out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": __import__("power_grid_model").__version__ if hasattr(__import__("power_grid_model"), "__version__") else "1.13.253", "machine": machine, "seconds": results}
+    out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": __import__("power_grid_model").__version__ if hasattr(__import__("power_grid_model"), "__version__") else "1.13.253", "machine": machine, "seconds": results, "pandapower": pandapower}
     print(f"{nodes} nodes, {scenarios} scenarios, {machine['machine']} ({machine['cpus']} cpus)")
     for label, row in results.items():
         cells = "  ".join(f"{k} {v * 1e3:9.2f} ms" for k, v in row.items())

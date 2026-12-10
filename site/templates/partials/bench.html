@@ -26,9 +26,24 @@
     {%- if s.sensitivities %}
     <tr><td>Voltage and loading sensitivities to power at every node</td><td>{{ (s.sensitivities.gridflow * 1000) | round(precision=1) }} ms</td><td colspan="2">–</td></tr>
     {%- endif %}
+    {%- if s.envelopes %}
+    <tr><td>Operating envelopes, import and export, every load node, {{ b.scenarios }} hourly steps</td><td>{{ s.envelopes.gridflow | round(precision=2) }} s</td><td colspan="2">–</td></tr>
+    {%- endif %}
     {%- if s.hosting_capacity %}
     <tr><td>Hosting capacity of every node (generation)</td><td>{{ s.hosting_capacity.gridflow | round(precision=2) }} s</td><td colspan="2">–</td></tr>
     {%- endif %}
   </tbody>
 </table>
 <p class="note">{{ b.nodes }} nodes; gridflow {{ b.gridflow }}, Power Grid Model {{ b.power_grid_model }}; {{ b.machine.system }} {{ b.machine.machine }}, {{ b.machine.cpus }} cores, Python {{ b.machine.python }}.</p>
+{%- if b.pandapower %}
+{%- set pp = b.pandapower -%}
+<table>
+  <thead><tr><th>Kerber Vorstadtnetz, {{ pp.buses }} buses</th><th>gridflow</th><th>pandapower</th></tr></thead>
+  <tbody>
+    <tr><td>One power flow with result tables (<code>runpp</code>)</td><td>{{ (pp.seconds.runpp.gridflow * 1000) | round(precision=1) }} ms</td><td>{{ (pp.seconds.runpp.pandapower * 1000) | round(precision=1) }} ms</td></tr>
+    <tr><td>{{ pp.steps }} hourly load steps, 1 thread</td><td>{{ pp.seconds.year.gridflow_1_thread | round(precision=2) }} s</td><td rowspan="2">{{ pp.seconds.year.pandapower | round(precision=0) }} s (one <code>runpp</code> per step)</td></tr>
+    <tr><td>{{ pp.steps }} hourly load steps, {{ b.machine.cpus }} threads</td><td>{{ (pp.seconds.year.gridflow * 1000) | round(precision=0) }} ms</td></tr>
+  </tbody>
+</table>
+<p class="note">pandapower {{ pp.pandapower }} with numba; gridflow's <code>runpp</code> includes converting the network.</p>
+{%- endif %}

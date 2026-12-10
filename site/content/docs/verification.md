@@ -90,6 +90,22 @@ loading 1 (as current over rated current in both tools).
 The deviation is that of the branch currents: a loading-limited capacity moves one to one
 with the current.
 
+### Operating envelopes
+
+The same grid with a forecast of five steps, every load scaled by 0.2 to 6, every load
+node a connection. Power Grid Model bisects the import and the export envelope of each
+step, the same power at every connection: once with the loading limit, once with the
+voltage band alone. The binding limit and element agree at every step.
+
+| | Largest deviation |
+|---|---|
+| Envelope, 18 non-zero values | 8.9e-6 relative |
+| Binding limit and element | equal in every case, the overloaded step `base_case` in both |
+
+Each envelope is also checked against independent power flows of its step: feasible at
+the envelope, the reported limit broken just above it. For the grid as given it equals
+hosting capacity's `together` mode.
+
 ### Switching and contingencies
 
 Power Grid Model batches open every line, link and transformer of the meshed 20 kV grid
@@ -129,6 +145,30 @@ own power flow, three sites each, per watt and per var:
 
 They agree within 1e-5 of the column's largest entry. Where conductors of a branch carry
 equal currents, the loading has a kink, and the comparison is with the forward difference.
+
+## Against pandapower
+
+[pandapower](@/docs/pandapower.md) 3.5.6 solves five networks with its own power flow
+(pi transformer model): the public Kerber Landnetz and Vorstadtnetz, the CIGRE low- and
+medium-voltage benchmark networks with all their generators and storage, and a meshed
+medium- and low-voltage grid fed from two external grids, with taps, parallel and derated
+elements, switches of every kind, constant-impedance, constant-current, delta and
+asymmetric loads, generators, storage, shunts, and out-of-service and unsupplied parts.
+gridflow's `runpp` writes every column of every result table:
+
+| | Largest deviation |
+|---|---|
+| Voltage | 1.1e-10 pu |
+| Angle | 8.5e-9° |
+| Active and reactive power | 1.0e-9 of the largest flow |
+| Current | 4.4e-10 of the largest line current |
+| Loading | 3.2e-8 percentage points |
+
+Unsupplied and out-of-service elements have the same NaN and zero entries. pandapower
+averages the constant-impedance and constant-current shares of a bus over its elements and
+applies them to everything connected there, so a voltage-dependent load sharing a bus with
+other elements is solved differently from the power pandapower reports for it; gridflow
+takes every load as given, and the test grid keeps such loads on buses of their own.
 
 ## Against OpenDSS
 
@@ -175,6 +215,10 @@ every node as a batch.
 The hosting-capacity row is generation at every node to a tolerance of 1e-3, with the
 loading limit at 1.5 because the feeder head carries 109 % in the base case. Power Grid
 Model has no hosting-capacity calculation.
+
+The envelopes row computes the import and the export envelope of every hour of the year,
+every load node a connection, to a tolerance of 1e-3 and with the loading limit at 1.5:
+17 520 searches.
 
 The N-1 row takes each of the feeder's 999 lines out in turn. The feeder is radial, so
 every outage islands the nodes below it; gridflow's time includes the summary of every

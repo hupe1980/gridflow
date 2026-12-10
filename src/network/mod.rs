@@ -159,7 +159,7 @@ impl Topology {
 }
 
 /// Who a free pin belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Owner {
     /// A node terminal.
     Node(Id, Terminal),

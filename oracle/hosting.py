@@ -48,8 +48,9 @@ def grid() -> tuple[Builder, list[int]]:
     return b, [mv1, lv, *nodes[1:]]
 
 
-def margins(b: Builder, out: dict, scenarios: int) -> list[tuple[float, str, int]]:
-    """Per scenario the largest violation (positive: violated), its limit and element."""
+def margins(b: Builder, out: dict, scenarios: int, loading: bool = True) -> list[tuple[float, str, int]]:
+    """Per scenario the largest violation (positive: violated), its limit and element;
+    branch loading only with ``loading``."""
     rows = b.rows
     worst: list[tuple[float, str, int]] = [(-math.inf, "", -1)] * scenarios
     def take(k: int, value: float, limit: str, element: int) -> None:
@@ -61,6 +62,8 @@ def margins(b: Builder, out: dict, scenarios: int) -> list[tuple[float, str, int
             u = nodes["u_pu"][k, j]
             take(k, u - U_MAX, "voltage_high", int(node_id))
             take(k, U_MIN - u, "voltage_low", int(node_id))
+        if not loading:
+            continue
         for j, row in enumerate(rows["line"]):
             i = max(out[C.line]["i_from"][k, j], out[C.line]["i_to"][k, j])
             take(k, i / row["i_n"] - 1.0, "loading", row["id"])
