@@ -139,37 +139,35 @@ impl Dense {
 
     /// Eliminate the rows and columns `drop` by Schur complement (Kron reduction):
     /// `Y_kk − Y_kd · Y_dd⁻¹ · Y_dk` (Kron 1939; Dörfler & Bullo 2013, IEEE TCAS-I 60(1), §II).
-    /// A singular `Y_dd` (an open end carrying nothing) is regularised by a relative 1e-12 on
-    /// its diagonal. Returns the reduced matrix over the kept indices, in order.
+    /// Indices go one at a time, largest diagonal first. A row with nothing left but round-off
+    /// carries no current (an open end, the common mode of an open delta) and is dropped, so a
+    /// singular `Y_dd` is exact too. Returns the reduced matrix over the kept indices, in order.
     pub fn schur(&self, keep: &[usize], drop: &[usize]) -> Dense {
-        let pick = |rows: &[usize], cols: &[usize]| {
-            Dense::from_fn(rows.len(), cols.len(), |i, j| {
-                self.get(rows.get(i).copied().unwrap_or(0), cols.get(j).copied().unwrap_or(0))
-            })
-        };
-        let ykk = pick(keep, keep);
-        if drop.is_empty() {
-            return ykk;
-        }
-        let ykd = pick(keep, drop);
-        let ydk = pick(drop, keep);
-        let mut ydd = pick(drop, drop);
-        let inv = if let Some(inv) = ydd.inverse() {
-            inv
-        } else {
-            let eps = (self.max_abs() * 1e-12).max(1e-300);
-            for i in 0..drop.len() {
-                ydd.add(i, i, C::new(eps, 0.0));
+        let mut a = self.clone();
+        let mut left: Vec<usize> = drop.to_vec();
+        let size = |a: &Dense, i: usize| (0..a.cols).map(|j| a.get(i, j).norm()).fold(0.0, f64::max);
+        let original: Vec<f64> = (0..self.rows).map(|i| size(self, i)).collect();
+        while !left.is_empty() {
+            let (at, _) = left
+                .iter()
+                .map(|&i| a.get(i, i).norm())
+                .enumerate()
+                .fold((0, -1.0), |best, x| if x.1 > best.1 { x } else { best });
+            let i = left.swap_remove(at);
+            let d = a.get(i, i);
+            if d.norm() <= original.get(i).copied().unwrap_or(0.0) * 1e-12 {
+                continue;
             }
-            let Some(inv) = ydd.inverse() else { return ykk };
-            inv
-        };
-        let corr = ykd.mul(&inv.mul(&ydk));
-        let mut out = ykk;
-        for (x, c) in out.data.iter_mut().zip(corr.data) {
-            *x -= c;
+            for &r in left.iter().chain(keep) {
+                let factor = a.get(r, i) / d;
+                for &c in left.iter().chain(keep) {
+                    a.add(r, c, -factor * a.get(i, c));
+                }
+            }
         }
-        out
+        Dense::from_fn(keep.len(), keep.len(), |i, j| {
+            a.get(keep.get(i).copied().unwrap_or(0), keep.get(j).copied().unwrap_or(0))
+        })
     }
 }
 
@@ -192,6 +190,16 @@ mod tests {
         let y = C::new(2.0, -3.0);
         let series = Dense::from_fn(2, 2, |i, j| if i == j { y } else { -y });
         let r = series.schur(&[0], &[1]);
-        assert!(r.get(0, 0).norm() < 1e-12);
+        assert!(r.get(0, 0).norm() < 1e-15);
+        // An open delta: two ends of a closed mesh eliminated with its common mode undefined.
+        let delta = Dense::from_fn(4, 4, |i, j| match (i, j) {
+            (0, 0) => y,
+            (0, 1) | (1, 0) => -y,
+            (1, 1) => 3.0 * y,
+            _ if i == j => 2.0 * y,
+            _ if i > 0 && j > 0 => -y,
+            _ => C::new(0.0, 0.0),
+        });
+        assert!(delta.schur(&[0], &[1, 2, 3]).get(0, 0).norm() < 1e-14);
     }
 }

@@ -1,7 +1,10 @@
 +++
 title = "Power Grid Model input"
-description = "Grids and batch updates in the Power Grid Model JSON format load unchanged."
+description = "Grids and batch updates in the Power Grid Model JSON format load unchanged: which components and fields are read, and where conventions differ."
 weight = 55
+
+[extra]
+head_title = "Power Grid Model JSON input"
 +++
 
 gridflow reads the [Power Grid Model](https://lfenergy.org/projects/power-grid-model/)
@@ -40,10 +43,12 @@ default, and `"inf"` strings are accepted.
 | `sym_power_sensor`, `asym_power_sensor` | power measurements on a branch side or an appliance; `power_sigma` is the apparent-power deviation, split equally over P and Q; `p_sigma`, `q_sigma` override it |
 | `sym_current_sensor`, `asym_current_sensor` | current magnitude measurements (`i_angle_sigma` must be `inf`) |
 | `transformer_tap_regulator` | a [tap regulator](@/docs/regulation.md) (`control_side`, `u_set`, `u_band`, line-drop compensation, `status`) |
-| `fault` | read and ignored: [short circuit](@/docs/short-circuit.md) calculates every node and fault type; the page maps the fields |
+| `voltage_regulator` | [voltage control](@/docs/model.md#voltage-control) of its generator (`u_ref`, `q_min`, `q_max`, `status`); the generator's `q_specified` is ignored, as Power Grid Model does |
+| `fault` | read and ignored: [short circuit](@/docs/short-circuit.md) calculates every node and fault type; the page maps the fields; short-circuit data of loads and generators exist only in gridflow's own format |
 
 Batch updates (`"type": "update"`, `"is_batch": true`) change `status`, `p_specified` and
-`q_specified` of loads and generators, `u_ref` and `u_ref_angle` of sources and
+`q_specified` of loads and generators, `u_ref` of voltage regulators, `u_ref` and
+`u_ref_angle` of sources and
 `from_status` and `to_status` of lines, links and transformers, dense or sparse, with or
 without ids.
 
@@ -54,10 +59,11 @@ ratio. Line loading is the same in both.
 ## What is refused, by name
 
 Anything gridflow would compute differently is refused with an error that names it,
-never silently approximated: zigzag windings, tap-dependent short-circuit values
+never silently approximated: three-winding transformers, tap-dependent short-circuit values
 (`uk_min`, `uk_max`, `pk_min`, `pk_max`), a zero-sequence magnetising branch that differs
 from the positive sequence, switching a source in a batch, regulators of three-winding
-transformers, batch updates of regulators, power sensors on node injections or
+transformers, voltage regulators of loads, batch updates of tap regulators and of the status
+or limits of voltage regulators, power sensors on node injections or
 three-winding transformer sides, current angle measurements, other components, and attributes
 gridflow does not know.
 

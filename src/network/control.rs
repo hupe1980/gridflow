@@ -12,7 +12,7 @@
 //! Powers are per unit and consumed, as everywhere in the network: a generator producing `P`
 //! and `Q` has `s = −P − jQ`.
 
-use super::{Injection, Network, Pin, S_BASE};
+use super::{Injection, Network, Pin, S_BASE, hold};
 use crate::model::{Control as ModelControl, Excitation};
 use num_complex::Complex64 as C;
 
@@ -52,7 +52,7 @@ impl Control {
         injections: core::ops::Range<usize>,
         appliance: usize,
         per_phase: bool,
-    ) -> Control {
+    ) -> Option<Control> {
         let sn = sn.unwrap_or(0.0);
         let count = if per_phase { 3 } else { injections.len().max(1) };
         let sign = |e: Excitation| if e == Excitation::Over { 1.0 } else { -1.0 };
@@ -69,8 +69,10 @@ impl Control {
             },
             ModelControl::QU { points } => Kind::QU { points: points.clone() },
             ModelControl::PU { start_pu, end_pu } => Kind::PU { start: *start_pu, end: *end_pu },
+            // Held by the solver, see `network::hold`.
+            ModelControl::Voltage { .. } => return None,
         };
-        Control { kind, injections, appliance, share: sn / S_BASE / count as f64 }
+        Some(Control { kind, injections, appliance, share: sn / S_BASE / count as f64 })
     }
 
     /// Whether the control depends on the voltage.
@@ -113,7 +115,7 @@ fn reduction(start: f64, end: f64, u: f64) -> (f64, f64, bool) {
     }
 }
 
-fn across(inj: &Injection, v: &[C], fixed: &[C]) -> C {
+pub(super) fn across(inj: &Injection, v: &[C], fixed: &[C]) -> C {
     crate::solve::pin_voltage(inj.from, v, fixed) - crate::solve::pin_voltage(inj.to, v, fixed)
 }
 
@@ -146,16 +148,17 @@ pub(crate) fn apply_p_controls(net: &Network, s: &mut [C]) {
     }
 }
 
-/// Whether any control depends on the voltage.
+/// Whether any generator's power depends on the state.
 pub(crate) fn has_dynamic(net: &Network) -> bool {
-    net.controls.iter().any(Control::dynamic)
+    !net.holds.is_empty() || net.controls.iter().any(Control::dynamic)
 }
 
-/// The injection powers at voltages `v`: `s` with Q(U) and P(U) applied. `on` is the
-/// generator's switching state per appliance.
+/// The injection powers at the state `v`: `s` with Q(U), P(U) and the reactive powers of
+/// held voltages applied. `on` is the generator's switching state per appliance.
 pub(crate) fn effective(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], out: &mut Vec<C>) {
     out.clear();
     out.extend_from_slice(s);
+    hold::apply(net, on, v, out, |_, _| {});
     for c in net.controls.iter().filter(|c| c.dynamic()) {
         if !on.get(c.appliance).copied().unwrap_or(false) {
             continue;
@@ -181,7 +184,7 @@ pub(crate) fn effective(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C
 }
 
 /// Free pins a connection touches, with the sign of its across-voltage.
-fn signed_pins(inj: &Injection) -> impl Iterator<Item = (usize, f64)> {
+pub(super) fn signed_pins(inj: &Injection) -> impl Iterator<Item = (usize, f64)> {
     [(inj.from, 1.0), (inj.to, -1.0)].into_iter().filter_map(|(p, s)| match p {
         Pin::Free(i) => Some((i, s)),
         _ => None,
@@ -256,8 +259,8 @@ pub(crate) fn values(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], 
     }
 }
 
-/// Per appliance at the solved voltages: curtailed active power (W) and whether the control
-/// is at an end of its characteristic or reduces P. `scale` turns per-phase into total power.
+/// Per appliance at the solved state: curtailed active power (W) and whether the control is
+/// at a reactive limit or an end of its characteristic, or reduces P. `scale` turns per-phase into total power.
 pub(crate) fn state(
     net: &Network,
     s: &[C],
@@ -267,6 +270,13 @@ pub(crate) fn state(
     scale: f64,
 ) -> Vec<(f64, bool)> {
     let mut out = vec![(0.0, false); net.appliances.len()];
+    if !net.holds.is_empty() {
+        hold::apply(net, on, v, &mut s.to_vec(), |appliance, limited| {
+            if let Some(slot) = out.get_mut(appliance) {
+                slot.1 = limited;
+            }
+        });
+    }
     for c in &net.controls {
         let active = on.get(c.appliance).copied().unwrap_or(false);
         let Some(slot) = out.get_mut(c.appliance) else { continue };

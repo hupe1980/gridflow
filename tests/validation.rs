@@ -434,3 +434,76 @@ fn power_grid_model_regulator_updates_are_refused() {
     assert_eq!(e.kind(), "unsupported");
     assert!(e.to_string().contains("transformer_tap_regulator"), "{e}");
 }
+
+#[test]
+fn vector_groups_no_transformer_can_have_are_refused() {
+    let found = |from: &str, to: &str, clock: i32| {
+        let text = format!(
+            r#"{{"nodes": [{{"id": 1, "u_rated_v": 20000}}, {{"id": 2, "u_rated_v": 400}}],
+              "sources": [{{"id": 10, "node": 1}}],
+              "transformers": [{{"id": 20, "from": 1, "to": 2, "u1_v": 20000, "u2_v": 400, "sn_va": 100000,
+                "uk": 0.04, "winding_from": "{from}", "winding_to": "{to}", "clock": {clock}}}],
+              "loads": [{{"id": 40, "node": 2, "p_w": 1000}}]}}"#
+        );
+        match Grid::from_json(&text) {
+            Err(Error::Invalid(p)) => {
+                assert!(p.iter().all(|p| p.id == Some(20)), "{p:?}");
+                p.iter().map(|p| p.rule).collect::<Vec<_>>()
+            }
+            Err(e) => panic!("{e}"),
+            Ok(g) => g.solve(&Options::default()).map(|_| Vec::new()).unwrap(),
+        }
+    };
+    for (from, to, clock) in [("y", "zn", 6), ("d", "zn", 5), ("zn", "d", 1), ("z", "yn", 0)] {
+        assert_eq!(found(from, to, clock), ["clock_parity"], "{from}{to}{clock}");
+    }
+    assert_eq!(found("z", "zn", 0), ["two_zigzags"]);
+    for (from, to, clock) in
+        [("y", "zn", 5), ("yn", "zn", -1), ("d", "zn", 0), ("zn", "d", 6), ("zn", "y", 11)]
+    {
+        assert!(found(from, to, clock).is_empty(), "{from}{to}{clock}");
+    }
+}
+
+#[test]
+fn short_circuit_data_is_checked() {
+    let found = |unit: &str| {
+        let text = format!(
+            r#"{{"nodes": [{{"id": 1, "u_rated_v": 400, "terminals": ["a", "b", "c", "n"]}}],
+              "sources": [{{"id": 10, "node": 1}}],
+              "generators": [{{"id": 30, "node": 1, "p_w": 1000, {unit}}}]}}"#
+        );
+        match Grid::from_json(&text) {
+            Err(Error::Invalid(p)) => {
+                assert!(p.iter().all(|p| p.id == Some(30) && !p.fix.is_empty()), "{p:?}");
+                p.iter().map(|p| (p.field.unwrap_or(""), p.rule)).collect::<Vec<_>>()
+            }
+            Err(e) => panic!("{e}"),
+            Ok(_) => Vec::new(),
+        }
+    };
+    let converter = r#""short_circuit": {"type": "converter", "k": 1.2}"#;
+    let synchronous = r#""short_circuit": {"type": "synchronous", "xdss_pu": 0.15, "cos_phi": 0.8}"#;
+    let asynchronous = r#""short_circuit": {"type": "asynchronous", "lrc_pu": 5, "rx": 0.42}"#;
+    for valid in [converter, synchronous, asynchronous] {
+        assert_eq!(found(&format!(r#""sn_va": 5000, {valid}"#)), [], "{valid}");
+        assert_eq!(found(valid), [("sn_va", "missing")], "{valid}");
+    }
+    // A converter may sit on one phase, a machine may not.
+    let single = r#""sn_va": 5000, "phases": ["a"]"#;
+    assert_eq!(found(&format!("{single}, {converter}")), []);
+    for machine in [synchronous, asynchronous] {
+        assert!(found(&format!("{single}, {machine}")).iter().any(|p| p.1 == "bad_phases"), "{machine}");
+    }
+    for bad in [
+        r#"{"type": "converter", "k": -1}"#,
+        r#"{"type": "synchronous", "xdss_pu": 0, "cos_phi": 0.8}"#,
+        r#"{"type": "synchronous", "xdss_pu": 0.15, "cos_phi": 1.2}"#,
+        r#"{"type": "synchronous", "xdss_pu": 0.15, "cos_phi": 0.8, "u_rated_v": -400}"#,
+        r#"{"type": "asynchronous", "lrc_pu": 0, "rx": 0.42}"#,
+        r#"{"type": "asynchronous", "lrc_pu": 5, "rx": -0.1}"#,
+    ] {
+        let text = format!(r#""sn_va": 5000, "short_circuit": {bad}"#);
+        assert_eq!(found(&text), [("short_circuit", "out_of_range")], "{bad}");
+    }
+}

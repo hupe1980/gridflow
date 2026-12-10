@@ -1,7 +1,10 @@
 +++
 title = "Sensitivities"
-description = "Voltage and loading sensitivities of distribution grids: how every phase voltage and branch loading responds to power at each node, from the power-flow Jacobian, in Rust and Python."
+description = "How every phase voltage and branch loading responds to active and reactive power at each node, from one factorization of the power-flow Jacobian."
 weight = 50
+
+[extra]
+head_title = "Voltage sensitivities from the power-flow Jacobian"
 +++
 
 **Sensitivities** describe how a grid responds to a little more power at one node: how much
@@ -76,6 +79,8 @@ derive for unbalanced networks.
   voltages.
 - Inverter controls of the grid's generators (Q(U), cos φ(P), P(U)) respond through their
   derivatives in the Jacobian.
+- Generators that hold a voltage keep holding it, with the reactive power that takes; one at
+  a reactive limit keeps its reactive power.
 - Tap positions are held: a tap does not move for a small change.
 
 The result is a derivative, exact at the operating point and accurate for changes that are

@@ -46,14 +46,14 @@ def lines(b: Builder, rng: np.random.Generator, root: int, n: int, u: float, r: 
     return nodes
 
 
-def mv_lv() -> tuple[Builder, list[int]]:
+def mv_lv(**group: int) -> tuple[Builder, list[int]]:
     rng = np.random.default_rng(61)
     b = Builder()
     mv0, mv1 = b.node(10.5e3), b.node(10.5e3)
     b.add("source", node=mv0, status=1, u_ref=1.0, u_ref_angle=0.0, sk=250e6, rx_ratio=0.1, z01_ratio=1.0)
     b.line(mv0, mv1, 0.64, 0.76, r0=1.9, x0=2.6)
     lv = b.node(400.0)
-    transformer(b, mv1, lv, u2=400.0, i0=0.0, p0=0.0)
+    transformer(b, mv1, lv, u2=400.0, i0=0.0, p0=0.0, **group)
     nodes = lines(b, rng, lv, 10, 400.0, 0.206, 0.080, (0.03, 0.15))
     return b, [mv0, mv1, *nodes]
 
@@ -113,6 +113,8 @@ def case(name: str, b: Builder, sites: list[int], scalings: list[str]) -> None:
 def main() -> None:
     b, nodes = mv_lv()
     case("mv_lv", b, nodes, ["max"])  # c differs by level for minimum currents
+    b, nodes = mv_lv(winding_from=0, winding_to=4, clock=5)
+    case("yzn5", b, nodes, ["max"])
     b, nodes = lv()
     case("lv", b, nodes, ["max", "min"])
     b, nodes = mv_mesh()

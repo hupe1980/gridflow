@@ -1,7 +1,10 @@
 +++
 title = "Grid model"
-description = "The gridflow JSON format: nodes and their conductors, lines, links, transformers, sources, loads, generators and shunts."
+description = "The gridflow JSON format field by field: nodes and their conductors, lines, links, transformers, sources, loads, generators, controls and shunts."
 weight = 20
+
+[extra]
+head_title = "Grid model and JSON format"
 +++
 
 A grid is one JSON object with a list per element kind. Every element has an `id`, unique
@@ -36,10 +39,11 @@ impedance:
 `{}` (or `{"r_ohm": 0}`) is a solid connection. Neutral voltages, neutral currents and
 earth-return currents are results, not assumptions. A neutral with no path to earth or to a
 source is refused when solving (`floating_conductor`): its voltage would be undefined. A
-three-wire part of the grid fed only through `d` or `y` windings (an isolated network) is
-referenced to earth by a negligible symmetric capacitance (1 var per phase), standing in
-for its cables' capacitance: line-to-line values are exact and the phases sit near 1 pu to
-earth.
+three-wire part of the grid fed only through `d`, `y` or `z` windings, or through a star-star
+transformer without magnetising current from such a part (an isolated network), is referenced
+to earth by a negligible capacitance at its star point, about 1e-7 of the short-circuit power,
+standing in for its cables' capacitance: line-to-line values are exact and the phases sit near
+1 pu to earth.
 
 | Node field | Unit | Default | |
 |---|---|---|---|
@@ -111,15 +115,17 @@ A two-winding, three-phase transformer, given by nameplate values.
 | `uk` | – | required | short-circuit voltage (0.04 = 4 %) |
 | `pk_w` | W | 0 | short-circuit losses |
 | `i0`, `p0_w` | –, W | 0 | no-load current and losses |
-| `winding_from`, `winding_to` | | required | `y`, `yn` or `d` |
+| `winding_from`, `winding_to` | | required | `y`, `yn`, `d`, `z` or `zn` (zigzag, on one side at most) |
 | `clock` | | required | side 2 lags side 1 by 30° × clock |
 | `tap` | | none | `side`, `pos`, `min`, `max`, `nom`, `size_v` (volts per step); the tapped winding's voltage rises from `min` towards `max`, so `min` may lie above `max` |
-| `earthing_from`, `earthing_to` | Ω | solid | star-point earthing of a `yn` side whose node has no neutral |
+| `earthing_from`, `earthing_to` | Ω | solid | star-point earthing of a `yn` or `zn` side whose node has no neutral |
 | `from_status`, `to_status` | | `true` | |
 
-A `yn` winding at a four-wire node connects its star point to the node's neutral. Every
-standard vector group (Dyn5, Dyn11, Yyn0, Yd11, YNyn0, …) is supported, symmetric and
-asymmetric; the phase shift is exact in both. `loading` is the largest phase current of
+A `yn` or `zn` winding at a four-wire node connects its star point to the node's neutral.
+Every standard vector group (Dyn5, Yzn5, Dyn11, Yyn0, Yd11, YNyn0, Dzn0, …) is supported,
+symmetric and asymmetric; the phase shift is exact in both. A zigzag winding carries
+unbalanced load without passing its zero sequence to the other side; its zero-sequence
+impedance is [a tenth of the short-circuit impedance](@/docs/methods.md#zigzag-windings). `loading` is the largest phase current of
 either side over its rated current `sn_va/(√3·u_v)`, so unbalance is not averaged away.
 
 ## Sources
@@ -186,6 +192,45 @@ end points; they take 2 to 64 points with strictly increasing x. The control vol
 mean of the voltages across the generator's connections (phase to neutral for a wye with a
 neutral) over their nominal values, in a symmetric solve the positive sequence. Controls
 apply in every solve and every batch scenario. A profile's `p_w` is the available power.
+
+### Short-circuit contribution
+
+`short_circuit` says what a load or generator feeds into a fault: a converter's current, or a
+synchronous or asynchronous machine's impedance, relative to `sn_va`. Only a
+[short-circuit calculation](@/docs/short-circuit.md#inverters-generators-and-motors) uses it;
+that page lists the fields.
+
+```json
+{"id": 55, "node": 7, "p_w": 8000, "sn_va": 10000, "short_circuit": {"type": "converter", "k": 1.2}}
+```
+
+### Voltage control
+
+A generator with the `voltage` control holds the voltage at its connection and produces the
+reactive power that takes (a PV node): a synchronous machine, a compensator, a converter
+station. Its active power is `p_w`; `q_var` is left out.
+
+```json
+{"id": 54, "node": 3, "p_w": 200000, "control": {"mode": "voltage", "u_pu": 1.01, "q_min_var": -100000, "q_max_var": 150000}}
+```
+
+| Field | Unit | Default | |
+|---|---|---|---|
+| `u_pu` | pu | required | set point, over the nominal voltage of its connections |
+| `q_min_var`, `q_max_var` | var | no limit | total reactive power; absorbed is negative |
+
+- The voltage held is the same mean over the connections as for Q(U), with equal reactive
+  power on each connection. A symmetric solve holds the positive sequence.
+- At a limit the generator stays there with `limited` true, and the voltage settles below
+  `u_pu` at `q_max_var` or above it at `q_min_var`. In a result every generator either holds
+  its voltage within its limits or is at the limit that explains the difference.
+- Generators with the same connection at one node, or at nodes joined by closed links, share
+  the reactive power equally, each within its own limits. Their set points must be equal
+  (`conflicting_set_points`).
+- These grids are solved by [Newton](@/docs/methods.md#voltage-control); `Method::Auto`
+  chooses it, and `Method::FixedPoint` is refused.
+- A [batch](@/docs/batches.md) can change the set point per scenario (`u_pu`). State
+  estimation needs a measurement of the generator's reactive power.
 
 ## Shunts
 

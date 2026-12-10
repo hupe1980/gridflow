@@ -10,7 +10,7 @@ use crate::Limits;
 use crate::dense::Dense;
 use crate::error::{Error, escape};
 use crate::model::{
-    Connection, Impedance, Line, Link, Load, LoadModel, MatrixParameters, Measurement, Model, Node,
+    Connection, Control, Impedance, Line, Link, Load, LoadModel, MatrixParameters, Measurement, Model, Node,
     PowerSpec, Regulator, SequenceParameters, Shunt, Side, Source, Tap, Terminal, Transformer, Winding,
 };
 use crate::network::IdMap;
@@ -208,7 +208,8 @@ fn winding(row: &Row<'_>, name: &str) -> Result<Winding, Error> {
         0 => Ok(Winding::Y),
         1 => Ok(Winding::Yn),
         2 => Ok(Winding::D),
-        3 | 4 => Err(Error::Unsupported { what: format!("{}: zigzag windings", row.where_(name)) }),
+        3 => Ok(Winding::Z),
+        4 => Ok(Winding::Zn),
         v => Err(parse_error(format!("{} = {v} is not a winding type", row.where_(name)))),
     }
 }
@@ -223,7 +224,7 @@ fn load_model(row: &Row<'_>) -> Result<LoadModel, Error> {
 }
 
 /// Read a Power Grid Model input dataset.
-pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
+pub(crate) fn input(text: &str, limits: &Limits) -> Result<(Model, Vec<VoltageRegulator>), Error> {
     let doc = dataset(text, limits, "input")?;
     if doc.get("is_batch").and_then(Value::as_bool) == Some(true) {
         return Err(Error::Unsupported {
@@ -237,6 +238,8 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
     let mut model = Model::default();
     let mut asym_loads = Vec::new();
     let mut asym_gens = Vec::new();
+    let mut held: Vec<(i64, Control)> = Vec::new();
+    let mut regulators = Vec::new();
     for (component, rows) in rows(data, attributes, limits)? {
         for row in &rows {
             match component {
@@ -327,6 +330,7 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
                         model: load_model(row)?,
                         sn: None,
                         control: None,
+                        short_circuit: None,
                     };
                     if component == "sym_load" { model.loads.push(load) } else { model.generators.push(load) }
                 }
@@ -347,6 +351,7 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
                         model: load_model(row)?,
                         sn: None,
                         control: None,
+                        short_circuit: None,
                     };
                     if component == "asym_load" { asym_loads.push(load) } else { asym_gens.push(load) }
                 }
@@ -361,6 +366,23 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
                         g0: row.opt_f64("g0")?.map(Siemens),
                         b0: row.opt_f64("b0")?.map(Siemens),
                     });
+                }
+                "voltage_regulator" => {
+                    row.check_known(&["id", "regulated_object", "status", "u_ref", "q_min", "q_max"])?;
+                    let generator = row.int("regulated_object")?;
+                    let status = row.status("status")?;
+                    regulators.push(VoltageRegulator { id: row.int("id")?, generator, status });
+                    if status {
+                        let limit = |name| row.opt_f64(name).map(|q| q.filter(|q| q.is_finite()));
+                        held.push((
+                            generator,
+                            Control::Voltage {
+                                u_pu: row.f64("u_ref")?,
+                                q_min_var: limit("q_min")?,
+                                q_max_var: limit("q_max")?,
+                            },
+                        ));
+                    }
                 }
                 c if c.ends_with("_sensor") => sensor(row, &mut model.measurements)?,
                 "transformer_tap_regulator" => {
@@ -408,7 +430,33 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<Model, Error> {
     }
     model.loads.extend(asym_loads);
     model.generators.extend(asym_gens);
-    Ok(model)
+    hold(&mut model, held)?;
+    Ok((model, regulators))
+}
+
+/// A `voltage_regulator` of the input.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VoltageRegulator {
+    id: i64,
+    generator: i64,
+    status: bool,
+}
+
+/// Give the regulated generators their voltage control, which sets the reactive power.
+fn hold(model: &mut Model, held: Vec<(i64, Control)>) -> Result<(), Error> {
+    let at: IdMap<i64, usize> = model.generators.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
+    for (id, control) in held {
+        let Some(generator) = at.get(&id).and_then(|&i| model.generators.get_mut(i)) else {
+            return Err(Error::Unsupported {
+                what: format!("voltage_regulator of {id}, which is not a generator"),
+            });
+        };
+        if generator.control.replace(control).is_some() {
+            return Err(parse_error(format!("generator {id} has two voltage regulators")));
+        }
+        generator.q = PowerSpec::default();
+    }
+    Ok(())
 }
 
 /// A voltage, power or current sensor as measurements: a `sym_` sensor as one balanced or
@@ -708,7 +756,12 @@ type Statuses = Vec<Option<bool>>;
 
 /// Read a Power Grid Model batch update dataset for `model`. Rows without an id refer to the
 /// component at the same position in the input.
-pub(crate) fn update(text: &str, model: &Model, limits: &Limits) -> Result<Batch, Error> {
+pub(crate) fn update(
+    text: &str,
+    model: &Model,
+    regulators: &[VoltageRegulator],
+    limits: &Limits,
+) -> Result<Batch, Error> {
     let doc = dataset(text, limits, "update")?;
     let attributes = doc.get("attributes").and_then(Value::as_object);
     let scenarios: Vec<&Map<String, Value>> = match doc.get("data") {
@@ -780,7 +833,12 @@ pub(crate) fn update(text: &str, model: &Model, limits: &Limits) -> Result<Batch
                                 *x = Some(status != 0);
                             }
                         }
+                        // Power Grid Model ignores the reactive power of a regulated generator.
+                        let regulated = generator && regulators.iter().any(|r| r.status && r.generator == id);
                         for (name, column) in [("p_specified", &mut acc.p), ("q_specified", &mut acc.q)] {
+                            if regulated && name == "q_specified" {
+                                continue;
+                            }
                             let values: Option<Vec<f64>> = if width == 1 {
                                 row.opt_f64(name)?.map(|v| vec![v])
                             } else {
@@ -792,6 +850,36 @@ pub(crate) fn update(text: &str, model: &Model, limits: &Limits) -> Result<Batch
                                     *dst = v;
                                 }
                             }
+                        }
+                    }
+                    "voltage_regulator" => {
+                        row.check_known(&["id", "status", "u_ref", "q_min", "q_max"])?;
+                        let order: Vec<i64> = regulators.iter().map(|r| r.id).collect();
+                        let id = id(&order)?;
+                        let Some(regulator) = regulators.iter().find(|r| r.id == id) else {
+                            return Err(parse_error(format!("there is no voltage_regulator {id}")));
+                        };
+                        let switched =
+                            row.opt_int("status")?.is_some_and(|s| s != -128 && (s != 0) != regulator.status);
+                        let limit = |name| row.opt_f64(name).map(|q| q.is_some_and(|q| !q.is_nan()));
+                        if switched || limit("q_min")? || limit("q_max")? {
+                            return Err(Error::Unsupported {
+                                what: format!(
+                                    "{}: the status or limits of a voltage regulator in a batch",
+                                    row.where_("id")
+                                ),
+                            });
+                        }
+                        let Some(u) = row.opt_f64("u_ref")?.filter(|_| regulator.status) else { continue };
+                        let id = regulator.generator;
+                        let at = *generator_at.entry(id).or_insert_with(|| {
+                            appliances.push((true, Accumulator::new(id)));
+                            appliances.len() - 1
+                        });
+                        let Some((_, acc)) = appliances.get_mut(at) else { continue };
+                        acc.u.resize(count, f64::NAN);
+                        if let Some(x) = acc.u.get_mut(k) {
+                            *x = u;
                         }
                     }
                     "source" => {
@@ -858,6 +946,9 @@ pub(crate) fn update(text: &str, model: &Model, limits: &Limits) -> Result<Batch
         if !acc.q.is_empty() {
             profile.q_var = Some(acc.q);
         }
+        if !acc.u.is_empty() {
+            profile.u_pu = Some(acc.u);
+        }
         batch = if generator { batch.generator(profile) } else { batch.load(profile) };
     }
     for profile in source_profiles {
@@ -886,10 +977,12 @@ struct Accumulator {
     status: Vec<Option<bool>>,
     p: Vec<f64>,
     q: Vec<f64>,
+    /// Set points of the generator's voltage regulator.
+    u: Vec<f64>,
 }
 
 impl Accumulator {
     fn new(id: i64) -> Accumulator {
-        Accumulator { id, status: Vec::new(), p: Vec::new(), q: Vec::new() }
+        Accumulator { id, status: Vec::new(), p: Vec::new(), q: Vec::new(), u: Vec::new() }
     }
 }

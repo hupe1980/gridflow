@@ -4,7 +4,7 @@
 use crate::error::Problem;
 use crate::model::{
     Connection, Control, ElementKind as K, Id, Impedance, Line, Load, Measurement, Model, Node, PowerSpec,
-    Side, Terminal,
+    ShortCircuitModel, Side, Terminal,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -324,10 +324,26 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
             );
         }
         if (-12..=12).contains(&t.clock) {
-            let delta =
-                (t.winding_from == crate::model::Winding::D) != (t.winding_to == crate::model::Winding::D);
-            if delta != (t.clock.rem_euclid(2) == 1) {
-                c.push(k, Some(t.id), Some("clock"), "clock_parity", format!("clock {} does not fit the windings", t.clock), "use an odd clock when exactly one side is delta (Dyn5, Yd11) and an even one otherwise (Yy0, Dd0)");
+            // Delta and zigzag windings each turn the voltage by an odd multiple of 30°.
+            let odd = |w: crate::model::Winding| w == crate::model::Winding::D || w.zigzag();
+            if t.winding_from.zigzag() && t.winding_to.zigzag() {
+                c.push(
+                    k,
+                    Some(t.id),
+                    Some("winding_to"),
+                    "two_zigzags",
+                    "both windings are zigzag",
+                    "make one side star or delta (Yzn5, Dzn0)",
+                );
+            } else if (odd(t.winding_from) != odd(t.winding_to)) != (t.clock.rem_euclid(2) == 1) {
+                c.push(
+                    k,
+                    Some(t.id),
+                    Some("clock"),
+                    "clock_parity",
+                    format!("clock {} does not fit the windings", t.clock),
+                    "use an odd clock when exactly one side is delta or zigzag (Dyn5, Yd11, Yzn5) and an even one otherwise (Yy0, Dd0, Dzn0)",
+                );
             }
         } else {
             c.push(
@@ -387,7 +403,7 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
                 continue;
             }
             let neutral = node.is_some_and(|n| n.terminals.contains(&Terminal::N));
-            if winding != crate::model::Winding::Yn || neutral {
+            if !winding.earthed() || neutral {
                 c.push(
                     k,
                     Some(t.id),
@@ -397,15 +413,12 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
                         "the star point connects to the node's neutral, so this earthing is not used"
                             .to_string()
                     } else {
-                        format!(
-                            "a {} winding has no star point to earth",
-                            if winding == crate::model::Winding::D { "delta (d)" } else { "star (y)" }
-                        )
+                        format!("a winding {} has no star point to earth", winding.as_str())
                     },
                     if neutral {
                         "earth the neutral at the node (node earthing) instead"
                     } else {
-                        "remove the earthing, or make the winding yn"
+                        "remove the earthing, or make the winding yn or zn"
                     },
                 );
             }
@@ -433,6 +446,7 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
         c.positive(k, s.id, "z01_ratio", s.z01_ratio);
     }
 
+    set_points(&mut c, model);
     for (kind, list) in [(K::Load, &model.loads), (K::Generator, &model.generators)] {
         for l in list {
             appliance(&mut c, &nodes, kind, l);
@@ -984,10 +998,104 @@ fn appliance(c: &mut Check, nodes: &HashMap<Id, &Node>, kind: K, l: &Load) {
         }
     }
     control(c, kind, l);
+    short_circuit(c, kind, l, &phases);
+}
+
+/// The short-circuit data of a load or generator.
+fn short_circuit(c: &mut Check, kind: K, l: &Load, phases: &[Terminal]) {
+    let Some(model) = &l.short_circuit else { return };
+    if l.sn.is_none() {
+        c.push(
+            kind,
+            Some(l.id),
+            Some("sn_va"),
+            "missing",
+            "short-circuit data is relative to the rated power, which is not given",
+            "give sn_va",
+        );
+    }
+    let mut field = |name: &'static str, value: f64, ok: bool, rule: &str| {
+        if !(value.is_finite() && ok) {
+            c.push(
+                kind,
+                Some(l.id),
+                Some("short_circuit"),
+                "out_of_range",
+                format!("{name} {value} is out of range"),
+                rule,
+            );
+        }
+    };
+    let machine = match *model {
+        ShortCircuitModel::Converter { k } => {
+            field("k", k, k > 0.0, "give the short-circuit current over the rated current, e.g. 1.1");
+            None
+        }
+        ShortCircuitModel::Synchronous { xdss_pu, rx, cos_phi, u_rated } => {
+            field(
+                "xdss_pu",
+                xdss_pu,
+                xdss_pu > 0.0,
+                "give the subtransient reactance in per unit, e.g. 0.15",
+            );
+            field("rx", rx, rx >= 0.0, "give R/X as zero or more");
+            field(
+                "cos_phi",
+                cos_phi,
+                cos_phi > 0.0 && cos_phi <= 1.0,
+                "give the rated power factor in (0, 1]",
+            );
+            Some(u_rated)
+        }
+        ShortCircuitModel::Asynchronous { lrc_pu, rx, u_rated } => {
+            field("lrc_pu", lrc_pu, lrc_pu >= 1.0, "give the locked-rotor over the rated current, e.g. 5");
+            field("rx", rx, rx >= 0.0, "give R/X as zero or more, e.g. 0.42 for low-voltage motors");
+            Some(u_rated)
+        }
+    };
+    let Some(u_rated) = machine else { return };
+    if let Some(u) = u_rated {
+        field("u_rated_v", u.0, u.0 > 0.0, "give the machine's rated voltage in V, or leave it out");
+    }
+    if phases.len() != 3 {
+        c.push(
+            kind,
+            Some(l.id),
+            Some("phases"),
+            "bad_phases",
+            "a rotating machine's short-circuit data needs the three phases",
+            "connect the machine to a, b and c, or remove its short-circuit data",
+        );
+    }
 }
 
 /// Most points a control characteristic may have.
 pub(crate) const MAX_POINTS: usize = 64;
+
+/// Energized generators that hold different voltages at the same connection point.
+fn set_points(c: &mut Check, model: &Model) {
+    type Point<'a> = (Id, Connection, Option<&'a [Terminal]>);
+    let mut first: HashMap<Point<'_>, (Id, f64)> = HashMap::new();
+    for l in model.generators.iter().filter(|l| l.status) {
+        let Some(u) = l.held_voltage() else { continue };
+        let (id, set) = *first.entry((l.node, l.connection, l.phases.as_deref())).or_insert((l.id, u));
+        if set.total_cmp(&u).is_ne() && set.is_finite() && u.is_finite() {
+            c.problems.push(conflict(l.id, u, id, set));
+        }
+    }
+}
+
+/// Two generators at one connection point with different set points.
+pub(crate) fn conflict(id: Id, u: f64, other: Id, other_u: f64) -> Problem {
+    Problem::new(
+        K::Generator,
+        Some(id),
+        Some("control"),
+        "conflicting_set_points",
+        format!("holds {u} pu where generator {other} holds {other_u} pu"),
+        "give generators at one node the same u_pu",
+    )
+}
 
 /// A generator's control and rated power (EN 50549-1:2019, §4.7.2 and §4.7.3).
 fn control(c: &mut Check, kind: K, l: &Load) {
@@ -1030,7 +1138,7 @@ fn control(c: &mut Check, kind: K, l: &Load) {
             "remove q_var",
         );
     }
-    let needs_rating = !matches!(control, Control::CosPhi { .. });
+    let needs_rating = !matches!(control, Control::CosPhi { .. } | Control::Voltage { .. });
     if needs_rating && l.sn.is_none() {
         bad(
             "missing_rating",
@@ -1077,6 +1185,28 @@ fn control(c: &mut Check, kind: K, l: &Load) {
                         "give Q relative to sn_va, e.g. 0.436 for cos φ 0.9",
                     );
                 }
+            }
+        }
+        Control::Voltage { u_pu, q_min_var, q_max_var } => {
+            if !(u_pu.is_finite() && *u_pu > 0.0) {
+                bad(
+                    "not_positive",
+                    format!("u_pu {u_pu} is not a positive number"),
+                    "give the set point in per unit, e.g. 1.0",
+                );
+            }
+            if q_min_var.iter().chain(q_max_var).any(|q| !q.is_finite()) {
+                bad(
+                    "not_finite",
+                    "a reactive limit is not finite".to_string(),
+                    "give limits in var; leave one out for no limit",
+                );
+            } else if matches!((q_min_var, q_max_var), (Some(lo), Some(hi)) if lo > hi) {
+                bad(
+                    "out_of_range",
+                    "q_min_var is above q_max_var".to_string(),
+                    "swap the limits: absorbing is negative, producing positive",
+                );
             }
         }
         Control::PU { start_pu, end_pu } => {

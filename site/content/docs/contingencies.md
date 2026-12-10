@@ -1,7 +1,10 @@
 +++
 title = "Contingencies"
-description = "N-1 contingency analysis of distribution grids: every line and transformer out of service in turn, each an exact power flow on its own topology, with voltage, loading and lost load per outage, in Rust, Python and the command line."
+description = "N-1 contingency analysis: every line and transformer out of service in turn, each an exact power flow, with voltage, loading and lost load per outage."
 weight = 49
+
+[extra]
+head_title = "N-1 contingency analysis for distribution grids"
 +++
 
 A **contingency analysis** (N-1) checks that the grid stays within its limits when any one

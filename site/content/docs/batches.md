@@ -1,7 +1,10 @@
 +++
 title = "Batches"
-description = "Many scenarios of one grid: load and generation profiles, source voltages, switching states, time series."
+description = "Solve thousands of power flows of one grid at once: load and generation profiles, source voltages, switching states and time series, on all cores."
 weight = 40
+
+[extra]
+head_title = "Time-series power flow in batches"
 +++
 
 A batch solves one grid for many scenarios, such as a year of quarter-hours or a set of
@@ -36,6 +39,7 @@ for k in 0..result.len() {
 |---|---|---|
 | `status` | one per scenario | switched on or off |
 | `p_w`, `q_var` | one per scenario, or one per phase connection per scenario (scenario-major) | W, var |
+| `u_pu` | one per scenario | pu, the set point of a generator that [holds a voltage](@/docs/model.md#voltage-control) |
 | `SourceProfile::u_ref_pu` | one per scenario | pu |
 | `SourceProfile::angle_rad` | one per scenario | rad |
 | `BranchProfile::status`, `from_status`, `to_status` | one per scenario | closed or open; `status` sets both sides |
@@ -66,6 +70,7 @@ A scenario that failed is NaN throughout. Results are bitwise identical for any
 
 Pass a mapping of `loads`, `generators`, `sources` and `branches` to their ids and NumPy
 arrays shaped `(scenarios, ids)`, or `(scenarios, ids, phases)` for per-phase powers.
+Generators that hold a voltage also take `u_pu`.
 Branch statuses are 1 (closed), 0 (open) or NaN (the grid's):
 
 ```python
@@ -99,7 +104,7 @@ df.groupby("id")["loading"].max()         # the highest loading of each branch o
 A Power Grid Model update dataset (`"type": "update"`, `"is_batch": true`) reads directly:
 `Grid::batch_from_pgm_json` in Rust; in Python pass the JSON text to `solve_batch`. Updates
 of `sym_load`, `asym_load`, `sym_gen`, `asym_gen` (`status`, `p_specified`,
-`q_specified`), `source` (`u_ref`, `u_ref_angle`) and `line`, `asym_line`, `link`,
+`q_specified`), `voltage_regulator` (`u_ref`), `source` (`u_ref`, `u_ref_angle`) and `line`, `asym_line`, `link`,
 `transformer` (`from_status`, `to_status`) are read, dense or sparse; rows without an id
 refer to the component at the same position in the input.
 

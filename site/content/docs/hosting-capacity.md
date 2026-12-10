@@ -1,7 +1,10 @@
 +++
 title = "Hosting capacity"
-description = "Hosting capacity of distribution grids per node: the largest PV, heat pump or charging point that keeps voltages, voltage rise and loading within limits, from exact power flows, in Rust and Python."
+description = "The largest PV system, heat pump or charging point each node can take within voltage, voltage-rise and loading limits, from exact power flows."
 weight = 47
+
+[extra]
+head_title = "Hosting capacity of distribution grids"
 +++
 
 The **hosting capacity** of a node is the largest generation (a PV system) or load (a heat

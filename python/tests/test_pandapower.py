@@ -1,9 +1,10 @@
-"""pandapower networks against pandapower's own power flow (fixtures from
+"""pandapower networks against pandapower's own power flow and short circuits (fixtures from
 oracle/pandapower_nets.py), refusals, options and the id scheme."""
 
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +18,12 @@ pd = pytest.importorskip("pandas")
 
 DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "pandapower"
 NETS = sorted(p.stem for p in DATA.glob("*.json"))
+OPTIONS = {name: json.loads((DATA / f"{name}.json").read_text())["options"] for name in NETS}
 
 
 def fixture(name: str) -> tuple[dict[str, Any], dict[str, Any]]:
     doc = json.loads((DATA / f"{name}.json").read_text())
+    doc.pop("options")
     net = {k: pd.DataFrame(**v) for k, v in doc.items() if not k.startswith("res_")}
     want = {k: pd.DataFrame(**v) for k, v in doc.items() if k.startswith("res_")}
     return net, want
@@ -33,7 +36,7 @@ def values(df: Any, column: str) -> np.ndarray:
 @pytest.mark.parametrize("name", NETS)
 def test_runpp_agrees_with_pandapower(name: str) -> None:
     net, want = fixture(name)
-    gpp.runpp(net)
+    gpp.runpp(net, **OPTIONS[name])
     assert net["converged"] is True
     flow = np.nanmax(np.abs(values(want["res_ext_grid"], "p_mw")))
     current = np.nanmax(values(want["res_line"], "i_ka"))
@@ -59,7 +62,7 @@ def test_runpp_agrees_with_pandapower(name: str) -> None:
 
 def test_unrepresentable_elements_are_refused_at_once() -> None:
     net, _ = fixture("kerber_landnetz")
-    net["gen"] = pd.DataFrame({"bus": [3], "p_mw": [0.01], "vm_pu": [1.0], "in_service": [True]})
+    net["svc"] = pd.DataFrame({"bus": [3], "set_vm_pu": [1.0], "in_service": [True]})
     net["load"].loc[0, "const_z_p_percent"] = 50.0
     net["switch"] = pd.DataFrame(
         {"bus": [2], "element": [3], "et": ["b"], "closed": [True], "z_ohm": [0.1]}
@@ -69,7 +72,7 @@ def test_unrepresentable_elements_are_refused_at_once() -> None:
     assert err.value.kind == "invalid"
     found = {(p["element"], p["id"], p["rule"]) for p in err.value.problems}
     assert found == {
-        ("gen", 0, "unsupported_element"),
+        ("svc", 0, "unsupported_element"),
         ("load", 0, "mixed_zip"),
         ("switch", 0, "switch_impedance"),
     }
@@ -77,6 +80,7 @@ def test_unrepresentable_elements_are_refused_at_once() -> None:
 
 def test_out_of_service_unsupported_rows_are_accepted() -> None:
     net, _ = fixture("kerber_landnetz")
+    net["svc"] = pd.DataFrame({"bus": [3], "in_service": [False]})
     net["gen"] = pd.DataFrame({"bus": [3], "p_mw": [0.01], "in_service": [False]})
     gridflow.Grid.from_pandapower(net)
 
@@ -94,7 +98,7 @@ def test_indices_and_values_are_checked() -> None:
 def test_transformer_cases_are_refused() -> None:
     net, _ = fixture("meshed")
     trafo = net["trafo"]
-    trafo.loc[0, "vector_group"] = "Yzn5"
+    trafo.loc[0, "vector_group"] = "Yzn6"
     trafo.loc[1, "tap_changer_type"] = "Ideal"
     trafo.loc[2, "df"] = 0.9
     with pytest.raises(gridflow.Error) as err:
@@ -107,18 +111,20 @@ def test_a_refused_run_leaves_no_stale_results() -> None:
     net, _ = fixture("kerber_landnetz")
     gpp.runpp(net)
     assert len(net["res_bus"]) == len(net["bus"])
-    net["gen"] = pd.DataFrame({"bus": [3], "p_mw": [0.01], "in_service": [True]})
+    net["svc"] = pd.DataFrame({"bus": [3], "in_service": [True]})
     with pytest.raises(gridflow.Error):
         gpp.runpp(net)
     assert net["converged"] is False
     written = [t for t in net if str(t).startswith("res_")]
-    assert len(written) == 10 and all(len(net[t]) == 0 for t in written)
+    assert len(written) == 17 and all(len(net[t]) == 0 for t in written)
 
 
 def test_options() -> None:
     net, _ = fixture("meshed")
     with pytest.raises(ValueError, match="distributed"):
         gpp.runpp(net, distributed_slack=True)
+    with pytest.raises(ValueError, match="enforce_p_lims"):
+        gpp.runpp(net, enforce_p_lims=True)
     with pytest.raises(ValueError, match="trafo_loading"):
         gpp.runpp(net, trafo_loading="power")
     with pytest.raises(TypeError, match="voltage_depend_load"):
@@ -135,7 +141,7 @@ def test_id_scheme() -> None:
     assert gpp.element_id("load", 3) == 5_000_000_003
     assert list(gpp.element_id("line", [0, 2])) == [1_000_000_000, 1_000_000_002]
     with pytest.raises(ValueError, match="no gridflow id"):
-        gpp.element_id("gen", 0)
+        gpp.element_id("svc", 0)
     net, _ = fixture("kerber_landnetz")
     solution = gridflow.Grid.from_pandapower(net).solve()
     assert set(solution.nodes["node"]) == set(net["bus"].index)
@@ -184,3 +190,469 @@ def test_a_converted_grid_keeps_the_short_circuit_power() -> None:
     net["ext_grid"] = net["ext_grid"].assign(s_sc_max_mva=100.0, rx_max=0.2)
     source = json.loads(gridflow.Grid.from_pandapower(net).to_json())["sources"][0]
     assert source["sk_va"] == 1e8 and source["rx_ratio"] == 0.2
+
+
+SC = {p.stem: json.loads(p.read_text()) for p in sorted((DATA / "shortcircuit").glob("*.json"))}
+
+
+def sc_fixture(name: str, run: int = 0) -> tuple[dict[str, Any], dict[str, Any], Any]:
+    doc = SC[name]
+    net = {k: pd.DataFrame(**v) for k, v in doc.items() if k != "runs"}
+    case = doc["runs"][run]
+    for table in case.get("without", ()):
+        net[table]["in_service"] = False
+    return net, case["options"], pd.DataFrame(**case["res_bus_sc"]).astype(float)
+
+
+@pytest.mark.parametrize(
+    ("name", "run"), [(n, k) for n, d in SC.items() for k in range(len(d["runs"]))]
+)
+def test_calc_sc_agrees_with_pandapower(name: str, run: int) -> None:
+    net, options, want = sc_fixture(name, run)
+    gpp.calc_sc(net, **options)
+    got = net["res_bus_sc"]
+    assert list(got.index) == list(want.index) and list(got.columns) == list(want.columns)
+    assert np.array_equal(got.isna(), want.isna())
+    if name != "industry" and options.get("case", "max") == "max":
+        # The share of converters: pandapower adds that of a three-phase fault to a two-phase
+        # one, where positive-sequence currents give sqrt(3)/2 of it, and adds several as
+        # phasors of assumed angles, never above gridflow's sum of magnitudes.
+        three = options["fault"] == "3ph"
+        u = net["bus"]["vn_kv"]
+        source = 1.1 * u / (math.sqrt(3) if three else 2) / np.hypot(want["rk_ohm"], want["xk_ohm"])
+        theirs = (want["ikss_ka"] - source) * (1 if three else math.sqrt(3) / 2)
+        ours = got["ikss_ka"] - source
+        assert (ours >= theirs * (1 - 1e-9) - 1e-12).all()
+        assert (ours <= theirs * (1.001 if name == "cigre_mv" else 1.1) + 1e-12).all()
+        if name == "cigre_mv":
+            np.testing.assert_allclose(ours, theirs, rtol=1e-6, atol=1e-9)
+            peak = want["ip_ka"] - math.sqrt(2) * (want["ikss_ka"] - source) + math.sqrt(2) * ours
+            np.testing.assert_allclose(got["ip_ka"], peak, rtol=1e-6)
+        got, want = got[["rk_ohm", "xk_ohm"]], want[["rk_ohm", "xk_ohm"]]
+    np.testing.assert_allclose(got, want, rtol=1e-6)
+
+
+def test_calc_sc_writes_the_buses_asked_for() -> None:
+    net, _, want = sc_fixture("industry")
+    buses = [5, 2]
+    gpp.calc_sc(net, bus=buses)
+    got = net["res_bus_sc"]
+    assert list(got.index) == buses
+    assert list(got.columns) == ["ikss_ka", "skss_mw", "rk_ohm", "xk_ohm"]
+    np.testing.assert_allclose(got["ikss_ka"], want.loc[buses, "ikss_ka"], rtol=1e-6)
+    gpp.calc_sc(net, bus=2, topology="auto", check_connectivity=False, inverse_y=False)
+    assert list(net["res_bus_sc"].index) == [2]
+
+
+def test_calc_sc_refuses_what_it_does_not_model() -> None:
+    net, _, _ = sc_fixture("industry")
+    net["gen"] = net["gen"].assign(power_station_trafo=[0.0, np.nan, np.nan])
+    net["gen"].loc[1, "xdss_pu"] = np.nan
+    net["motor"].loc[0, "lrc_pu"] = 0.0
+    net["sgen"].loc[0, "generator_type"] = "async_doubly_fed"
+    net["trafo"] = net["trafo"].assign(power_station_unit=[False, True])
+    net["ext_grid"].loc[0, "rx_max"] = np.nan
+    net["ward"] = pd.DataFrame({"bus": [3], "pz_mw": [1.0], "in_service": [True]})
+    with pytest.raises(gridflow.Error) as err:
+        gpp.calc_sc(net)
+    found = {(p["element"], p["id"], p["field"]) for p in err.value.problems}
+    assert found == {
+        ("gen", 0, "power_station_trafo"),
+        ("gen", 1, "xdss_pu"),
+        ("motor", 0, "lrc_pu"),
+        ("sgen", 0, "generator_type"),
+        ("trafo", 1, "power_station_unit"),
+        ("ext_grid", 0, "rx_max"),
+        ("ward", 0, None),
+    }
+    assert len(net["res_bus_sc"]) == 0
+
+    net, _, _ = sc_fixture("cigre_mv")
+    net["sgen"].loc[0, "k"] = np.nan
+    net["line"].loc[4, "endtemp_degree"] = np.nan
+    with pytest.raises(gridflow.Error, match="sgen 0: k"):
+        gpp.calc_sc(net)
+    with pytest.raises(gridflow.Error, match="endtemp_degree"):
+        gpp.calc_sc(net, case="min")
+    net, _, _ = sc_fixture("industry")
+    net["ext_grid"]["in_service"] = False
+    with pytest.raises(gridflow.Error, match="gen 0 feeds a part"):
+        gpp.calc_sc(net)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"fault": "1ph"},
+        {"case": "mean"},
+        {"lv_tol_percent": 8},
+        {"topology": "radial"},
+        {"kappa_method": "B"},
+        {"branch_results": True},
+        {"return_all_currents": True},
+        {"use_pre_fault_voltage": True},
+        {"bus": [10**6]},
+    ],
+)
+def test_calc_sc_options_are_refused_by_name(options: dict[str, Any]) -> None:
+    net, _, _ = sc_fixture("cigre_mv")
+    gpp.calc_sc(net)
+    with pytest.raises(ValueError, match=next(iter(options)).split("_")[0]):
+        gpp.calc_sc(net, **options)
+    assert len(net["res_bus_sc"]) == 0
+    with pytest.raises(TypeError, match="unknown option"):
+        gpp.calc_sc(net, faults="3ph")
+
+
+def test_a_converted_grid_keeps_the_short_circuit_data() -> None:
+    net, _, _ = sc_fixture("industry")
+    grid = gridflow.Grid.from_pandapower(net)
+    model = json.loads(grid.to_json())
+    units = {e["id"]: e for e in (*model["loads"], *model["generators"]) if e.get("short_circuit")}
+    ids = [("gen", 0), ("gen", 1), ("motor", 0), ("motor", 1), ("sgen", 0)]
+    assert set(units) == {gpp.element_id(t, i) for t, i in ids}
+    assert units[gpp.element_id("gen", 0)]["short_circuit"]["type"] == "synchronous"
+    assert units[gpp.element_id("sgen", 0)]["sn_va"] == pytest.approx(6e4)
+    # Neither a power flow nor a grid without the data changes.
+    bare = {k: v for k, v in net.items() if k != "motor"}
+    bare["motor"] = net["motor"].drop(columns="lrc_pu")
+    a, b = (
+        grid.solve(symmetry="symmetric"),
+        gridflow.Grid.from_pandapower(bare).solve(symmetry="symmetric"),
+    )
+    assert np.array_equal(a.nodes["u_pu"], b.nodes["u_pu"])
+
+
+def timeseries_fixture() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    doc = json.loads((DATA / "timeseries" / "kerber_vorstadtnetz.json").read_text())
+    profiles = {k: pd.DataFrame(**v) for k, v in doc.pop("profiles").items()}
+    outputs = {k: pd.DataFrame(**v) for k, v in doc.pop("outputs").items()}
+    net = {k: pd.DataFrame(**v) for k, v in doc.items()}
+    return net, profiles, outputs
+
+
+def test_timeseries_agrees_with_pandapower() -> None:
+    net, profiles, want = timeseries_fixture()
+    got = gpp.run_timeseries(net, profiles, outputs=list(want))
+    assert got["converged"].all()
+    flow = np.nanmax(np.abs(want["res_ext_grid.p_mw"].to_numpy()))
+    current = np.nanmax(want["res_line.i_ka"].to_numpy())
+    for name, expected in want.items():
+        frame = got[name]
+        assert list(frame.index) == list(expected.index), name
+        assert list(frame.columns) == list(expected.columns), name
+        a, b = frame.to_numpy(dtype=float), expected.to_numpy(dtype=float)
+        column = name.split(".")[1]
+        if column.startswith("vm"):
+            tol = 1e-9
+        elif column.startswith("va"):
+            tol = 1e-7
+        elif column.endswith(("_mw", "_mvar")):
+            tol = 1e-8 * flow
+        elif column.endswith("_ka"):
+            tol = 1e-8 * current
+        else:
+            tol = 1e-6
+        assert np.nanmax(np.abs(a - b)) <= tol, name
+
+
+def test_timeseries_defaults_and_leaves_the_network_unchanged() -> None:
+    net, profiles, _ = timeseries_fixture()
+    gpp.runpp(net)
+    before = {k: net[k].copy() for k in ("load", "sgen", "ext_grid", "res_bus")}
+    got = gpp.run_timeseries(net, {**profiles, "gen.p_mw": pd.DataFrame(index=range(48))})
+    assert set(got) == {*gpp._DEFAULT_OUTPUTS, "converged"}
+    for k, frame in before.items():
+        pd.testing.assert_frame_equal(net[k], frame)
+
+
+def test_timeseries_refuses_bad_profiles_and_outputs() -> None:
+    net, profiles, _ = timeseries_fixture()
+    load = profiles["load.p_mw"]
+    bad: list[tuple[dict[Any, Any], str]] = [
+        ({("svc", "set_vm_pu"): load}, "no profile for svc.set_vm_pu"),
+        ({"load.p_mw": load.rename(columns={load.columns[0]: 9999})}, "no index 9999"),
+        ({"sgen.p_mw": profiles["sgen.p_mw"].where(profiles["sgen.p_mw"] < 0.01)}, "not finite"),
+        ({"load.p_mw": load, "sgen.p_mw": profiles["sgen.p_mw"].iloc[:10]}, "other steps"),
+        ({}, "no steps"),
+    ]
+    for given, message in bad:
+        with pytest.raises(ValueError, match=message):
+            gpp.run_timeseries(net, given)
+    with pytest.raises(ValueError, match=r"unknown output 'res_bus\.vm'"):
+        gpp.run_timeseries(net, profiles, outputs=["res_bus.vm"])
+
+
+def test_timeseries_divergence_raises_or_is_flagged() -> None:
+    net, _ = fixture("kerber_landnetz")
+    p = pd.DataFrame(np.tile(net["load"]["p_mw"].to_numpy(), (4, 1)), columns=net["load"].index)
+    p.iloc[2] *= 1e4
+    p.index = pd.Index([10, 11, 12, 13])
+    with pytest.raises(gridflow.Error, match="step 12"):
+        gpp.run_timeseries(net, {"load.p_mw": p})
+    got = gpp.run_timeseries(net, {"load.p_mw": p}, continue_on_divergence=True)
+    assert list(got["converged"]) == [True, True, False, True]
+    vm = got["res_bus.vm_pu"]
+    assert vm.loc[12].isna().all() and not vm.loc[[10, 11, 13]].isna().any().any()
+
+
+def test_timeseries_steps_across_chunks_equal_single_runs() -> None:
+    net, _ = fixture("kerber_landnetz")
+    steps = 2100
+    scale = np.linspace(0.2, 1.5, steps)[:, None]
+    p = pd.DataFrame(scale * net["load"]["p_mw"].to_numpy(), columns=net["load"].index)
+    got = gpp.run_timeseries(net, {"load.p_mw": p}, outputs="res_bus.vm_pu")
+    assert set(got) == {"res_bus.vm_pu", "converged"}
+    for k in (0, 2047, 2048, steps - 1):
+        single = {t: df.copy() for t, df in net.items()}
+        single["load"]["p_mw"] = p.iloc[k].to_numpy()
+        gpp.runpp(single)
+        np.testing.assert_allclose(
+            got["res_bus.vm_pu"].loc[k].to_numpy(), single["res_bus"]["vm_pu"], atol=1e-12
+        )
+
+
+def test_tap_applies_only_with_a_tap_changer_type() -> None:
+    def vm(tap_pos: float, kind: Any, column: bool = True) -> np.ndarray:
+        net, _ = fixture("kerber_landnetz")
+        trafo = net["trafo"]
+        trafo[["tap_side", "tap_neutral", "tap_min", "tap_max"]] = ["hv", 0, -5, 5]
+        trafo["tap_step_percent"] = 2.5
+        trafo["tap_pos"] = tap_pos
+        trafo["tap_changer_type"] = pd.Series([kind] * len(trafo), index=trafo.index, dtype=object)
+        if not column:
+            net["trafo"] = trafo.drop(columns="tap_changer_type")
+        gpp.runpp(net)
+        return np.asarray(net["res_bus"]["vm_pu"])
+
+    neutral = vm(0.0, "Ratio")
+    for blank in (None, math.nan, ""):
+        np.testing.assert_array_equal(vm(-2.0, blank), neutral)
+    tapped = vm(-2.0, "Ratio")
+    assert np.nanmax(np.abs(tapped - neutral)) > 1e-3
+    np.testing.assert_allclose(vm(-2.0, "Symmetrical"), tapped, atol=1e-12)
+    np.testing.assert_array_equal(vm(-2.0, None, column=False), tapped)
+
+
+def test_refusals_are_grouped_by_table_and_rule() -> None:
+    net, _ = fixture("kerber_landnetz")
+    net["svc"] = pd.DataFrame({"bus": [3, 4, 5], "in_service": [True] * 3})
+    with pytest.raises(gridflow.Error) as err:
+        gridflow.Grid.from_pandapower(net)
+    assert len(err.value.problems) == 3
+    assert "svc 0 cannot be represented in gridflow (and 2 more svc rows)" in str(err.value)
+
+
+def refused(net: dict[str, Any]) -> set[tuple[str, int, str]]:
+    with pytest.raises(gridflow.Error) as err:
+        gridflow.Grid.from_pandapower(net)
+    assert all(p["message"] and p["fix"] for p in err.value.problems)
+    return {(p["element"], p["id"], p["rule"]) for p in err.value.problems}
+
+
+def test_rows_that_cannot_be_represented_are_refused() -> None:
+    net, _ = fixture("industrial")
+    three, z, motor, ward = (net[t] for t in ("trafo3w", "impedance", "motor", "ward"))
+    for table in (three, z, motor, ward):
+        table["in_service"] = True
+    three.loc[0, "loss_side"] = "star"
+    three.loc[1, "shift_lv_degree"] = 0.0  # YN0yn0d5
+    three.loc[2, "vector_group"] = "Dyn5zn11"
+    three.loc[3, "vkr_hv_percent"] = 5.0
+    three.loc[4, "vk_mv_percent"] = float("nan")
+    z.loc[0, "rtf_pu"] = 0.02
+    z.loc[1, "to_bus"] = net["bus"].index[0]
+    z.loc[2, "bt_pu"] = 0.5
+    motor.loc[0, "cos_phi"] = 0.0
+    motor.loc[1, "efficiency_percent"] = float("nan")
+    ward.loc[0, "pz_mw"] = float("nan")
+    net["xward"] = pd.DataFrame({"bus": [3], "in_service": [True]}, index=[6])
+    assert refused(net) == {
+        ("trafo3w", 0, "loss_side"),
+        ("trafo3w", 1, "vector_group"),
+        ("trafo3w", 2, "vector_group"),
+        ("trafo3w", 3, "negative_resistance"),
+        ("trafo3w", 4, "not_finite"),
+        ("impedance", 0, "impedance"),
+        ("impedance", 1, "impedance"),
+        ("impedance", 2, "impedance"),
+        ("motor", 0, "motor"),
+        ("motor", 1, "not_finite"),
+        ("ward", 0, "not_finite"),
+        ("xward", 6, "not_finite"),
+    }
+    for table in (three, z, motor, ward, net["xward"]):
+        table["in_service"] = False
+    gridflow.Grid.from_pandapower(net)
+
+
+@pytest.mark.parametrize(
+    ("group", "shift", "ok"),
+    [
+        ("Dyn", 150.0, True),
+        ("Yzn5", 150.0, True),
+        ("YNzn", 330.0, True),
+        ("Dzn0", 0.0, True),
+        ("ZNd4", 120.0, True),
+        ("Dyn", 0.0, False),
+        ("Dyn", 10.0, False),
+        ("Dyn5", 330.0, False),
+        ("Yzn6", 180.0, False),
+        ("Zzn0", 0.0, False),
+        ("Iii0", 0.0, False),
+    ],
+)
+def test_vector_groups(group: str, shift: float, ok: bool) -> None:
+    net, _ = fixture("kerber_landnetz")
+    net["trafo"]["vector_group"] = group
+    net["trafo"]["shift_degree"] = shift
+    if not ok:
+        assert refused(net) == {("trafo", 0, "vector_group")}
+        return
+    gpp.runpp(net)
+    angle = net["res_trafo"]["va_hv_degree"] - net["res_trafo"]["va_lv_degree"]
+    assert abs((float(angle.iloc[0]) - shift + 180) % 360 - 180) < 5
+
+
+def test_load_types_are_descriptions_unless_delta() -> None:
+    net, want = fixture("kerber_landnetz")
+    net["load"]["type"] = "MV Load"
+    gpp.runpp(net)
+    assert np.allclose(net["res_bus"]["vm_pu"], want["res_bus"]["vm_pu"], atol=1e-9)
+
+
+def test_new_tables_in_a_timeseries() -> None:
+    net, want = fixture("industrial")
+    load = net["load"]
+    frame = pd.DataFrame(np.outer([1.0, 0.5], load["p_mw"]), columns=load.index)
+    default = gpp.run_timeseries(net, {("load", "p_mw"): frame})
+    assert "res_trafo3w.loading_percent" in default
+    names = ["res_trafo3w.p_hv_mw", "res_impedance.i_to_ka", "res_ward.p_mw", "res_motor.q_mvar"]
+    out = gpp.run_timeseries(net, {("load", "p_mw"): frame}, outputs=names)
+    for name in names:
+        table, column = name.split(".")
+        got, expected = out[name].iloc[0].to_numpy(), values(want[table], column)
+        assert np.allclose(got, expected, atol=1e-6), name
+
+
+def test_a_converted_three_winding_transformer_solves_unbalanced() -> None:
+    net, _ = fixture("industrial")
+    net["line"]["r0_ohm_per_km"], net["line"]["x0_ohm_per_km"] = 0.3, 1.2
+    net["line"]["c0_nf_per_km"] = 5.0
+    for n in ("rft0_pu", "xft0_pu", "rtf0_pu", "xtf0_pu"):
+        net["impedance"][n] = 0.1
+    net["load"] = net["load"][net["load"]["bus"].isin([3, 4])]
+    net["trafo"]["in_service"] = net["motor"]["in_service"] = net["ward"]["in_service"] = False
+    grid = gridflow.Grid.from_pandapower(net)
+    both = [grid.solve(symmetry=s, tolerance=1e-9).nodes for s in ("symmetric", "asymmetric")]
+    phase_a = np.asarray(both[1]["terminal"]) == "a"
+    keep = np.asarray(both[0]["node"]) < 10**9
+    a = np.abs(np.asarray(both[0]["voltage"]))[keep]
+    b = np.abs(np.asarray(both[1]["voltage"]))[phase_a][
+        np.asarray(both[1]["node"])[phase_a] < 10**9
+    ]
+    assert np.allclose(a, b, rtol=1e-7)
+
+
+def test_unknown_buses_are_refused() -> None:
+    for table, columns in (
+        ("trafo3w", ["hv_bus"]),
+        ("impedance", ["from_bus", "to_bus"]),
+        ("ward", ["bus"]),
+        ("motor", ["bus"]),
+    ):
+        net, _ = fixture("industrial")
+        net[table].loc[0, columns] = 99
+        with pytest.raises(gridflow.Error, match=r"unknown_node|not in the bus table"):
+            gridflow.Grid.from_pandapower(net)
+
+
+def test_limits_bind_only_when_enforced() -> None:
+    net, _ = fixture("transmission_limited")
+    gpp.runpp(net)
+    q, high = values(net["res_gen"], "q_mvar"), values(net["gen"], "max_q_mvar")
+    assert np.any(q > high + 1)
+    gpp.runpp(net, enforce_q_lims=True)
+    q, low = values(net["res_gen"], "q_mvar"), values(net["gen"], "min_q_mvar")
+    assert not np.any(q > high + 1e-6) and not np.any(q < low - 1e-6)
+    free = gridflow.Grid.from_pandapower(net).to_json()
+    kept = gridflow.Grid.from_pandapower(net, enforce_q_lims=True).to_json()
+    assert "q_max_var" in kept and "q_max_var" not in free
+
+
+def test_static_generators_are_clipped_with_the_limits() -> None:
+    net, _ = fixture("transmission")
+    net["sgen"] = pd.DataFrame(
+        {"bus": [1], "p_mw": [1.0], "q_mvar": [5.0], "scaling": [0.5], "in_service": [True]}
+    ).assign(min_q_mvar=-1.0, max_q_mvar=2.0)
+    gpp.runpp(net)
+    assert net["res_sgen"].loc[0, "q_mvar"] == pytest.approx(2.5)
+    gpp.runpp(net, enforce_q_lims=True)
+    assert net["res_sgen"].loc[0, "q_mvar"] == pytest.approx(1.0)
+
+
+def test_contradictory_generators_are_refused() -> None:
+    net, _ = fixture("transmission")
+    net["gen"].loc[2, "vm_pu"] = 1.02  # beside generator 1
+    net["gen"].loc[5, "vm_pu"] = 1.02  # behind a closed switch to generator 4
+    net["gen"].loc[6, "vm_pu"] = 1.0  # at the external grid
+    net["gen"]["reactive_capability_curve"] = [True] + [False] * (len(net["gen"]) - 1)
+    with pytest.raises(gridflow.Error) as err:
+        gpp.runpp(net, enforce_q_lims=True)
+    found = {(p["element"], p["id"], p["rule"]) for p in err.value.problems}
+    conflicts = {("gen", i, "conflicting_set_points") for i in (2, 5, 6)}
+    assert found == conflicts | {("gen", 0, "capability_curve")}
+
+
+@pytest.mark.parametrize("limits", [False, True])
+def test_generator_profiles_equal_single_runs(limits: bool) -> None:
+    net, _ = fixture("transmission_limited" if limits else "transmission")
+    steps = 12
+    t = np.arange(steps)
+    frames = {
+        ("gen", "p_mw"): pd.DataFrame({0: 80.0 + 5 * t, 4: 1.0 * t, 7: 1.0 * t}),
+        # Generators 1 to 3 share a bus; 7 is the slack generator of an island.
+        ("gen", "vm_pu"): pd.DataFrame(
+            {
+                i: w * np.sin(t) + 1.01
+                for i, w in ((0, 0.02), (1, 0.01), (2, 0.01), (3, 0.01), (7, 0.03))
+            }
+        ),
+    }
+    names = ["res_bus.vm_pu", "res_gen.q_mvar", "res_gen.p_mw", "res_ext_grid.q_mvar"]
+    names += ["res_dcline.q_to_mvar", "res_xward.q_mvar"]
+    net["dcline"].loc[:, ["vm_from_pu", "vm_to_pu"]] = [[1.015, 1.01], [1.0, 1.01], [1.1, 1.1]]
+    net["dcline"].loc[1, "in_service"] = False  # its end holds the bus of generator 0
+    got = gpp.run_timeseries(net, frames, outputs=names, enforce_q_lims=limits)
+    assert got["converged"].all()
+    for k in range(steps):
+        single = {name: df.copy() for name, df in net.items()}
+        for (table, column), frame in frames.items():
+            single[table].loc[frame.columns, column] = frame.iloc[k].to_numpy()
+        gpp.runpp(single, enforce_q_lims=limits)
+        for name in names:
+            table, column = name.split(".")
+            np.testing.assert_allclose(
+                got[name].loc[k].to_numpy(dtype=float), values(single[table], column), atol=1e-6
+            )
+
+
+def test_set_points_at_a_reference_take_no_profile() -> None:
+    net, _ = fixture("transmission")
+    for table, index in (("gen", 6), ("ext_grid", 0)):
+        with pytest.raises(ValueError, match=f"{table} {index} shares its bus"):
+            gpp.run_timeseries(net, {f"{table}.vm_pu": pd.DataFrame({index: [1.0, 1.01]})})
+
+
+def test_a_transformer_on_a_common_base_keeps_its_impedance_and_loading() -> None:
+    net, _ = fixture("transmission")
+    gpp.runpp(net)
+    want = {t: net[t].copy() for t in ("res_bus", "res_trafo")}
+    for column in ("sn_mva", "vk_percent", "vkr_percent"):
+        net["trafo"][column] *= 100.0
+    net["trafo"]["i0_percent"] /= 100.0
+    gpp.runpp(net)
+    np.testing.assert_allclose(net["res_bus"]["vm_pu"], want["res_bus"]["vm_pu"], atol=1e-9)
+    np.testing.assert_allclose(
+        net["res_trafo"]["loading_percent"] * 100, want["res_trafo"]["loading_percent"], rtol=1e-7
+    )

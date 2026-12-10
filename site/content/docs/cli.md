@@ -1,7 +1,10 @@
 +++
 title = "Command line"
-description = "The gridflow command: power flow, batches, state estimation, short circuit, hosting capacity, contingencies and sensitivities of a grid file from the shell, as a table, CSV or JSON."
+description = "The gridflow command runs every calculation on a grid file from the shell and prints a table, CSV or JSON."
 weight = 15
+
+[extra]
+head_title = "Power flow from the command line"
 +++
 
 The Python package installs a `gridflow` command. It runs every calculation on a grid file
@@ -29,7 +32,7 @@ The grid file is gridflow JSON or Power Grid Model input JSON; the format is det
 | `check GRID` | whether the grid is valid, or every problem with its fix | |
 | `solve GRID` | a result table of the power flow | `--table nodes\|branches\|conductors\|appliances\|connections\|regulators`, `--batch UPDATE`, `--symmetry`, `--method`, `--taps`, `--tolerance`, `--threads` |
 | `estimate GRID` | the measurements with their residuals, or a table of the estimated state | `--table`, `--pseudo-sigma`, `--symmetry`, `--tolerance` |
-| `short-circuit GRID` | `I_k''`, `i_p`, `I_th` per node and fault type | `--case max\|min`, `--nodes` |
+| `short-circuit GRID` | `I_k''`, `i_p`, `I_th` and the limiting impedance per node and fault type | `--case max\|min`, `--lv-tolerance 10\|6`, `--nodes` |
 | `hosting-capacity GRID` | the capacity per node and what limits it | `--direction`, `--phase`, `--cos-phi`, `--u-min`, `--u-max`, `--max-change`, `--max-loading`, `--nodes`, `--together`, `--taps` |
 | `envelopes GRID` | import and export envelope per forecast step and what limits each | `--batch UPDATE`, `--nodes`, `--cos-phi`, `--u-min`, `--u-max`, `--max-loading`, `--symmetry`, `--taps`, `--threads` |
 | `contingencies GRID` | one row per outage: voltages, loading, lost nodes and load, violated | `--branches`, `--u-min`, `--u-max`, `--max-loading`, `--violated`, `--symmetry`, `--taps` |

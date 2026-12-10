@@ -78,6 +78,7 @@ fn violations(
         model: LoadModel::Power,
         sn: None,
         control: None,
+        short_circuit: None,
     }));
     let sol = Grid::new(model).unwrap().solve(&o.solve).ok()?;
     let nodes = sol.nodes();

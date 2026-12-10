@@ -8,7 +8,7 @@ pub(crate) mod newton;
 use crate::error::{Attempt, Error, NotConverged, SolveMethod, StopReason};
 use crate::linalg::{Factor, Pattern};
 use crate::model::{Connection, Model, PowerSpec, Terminal};
-use crate::network::{Network, Owner, Pin};
+use crate::network::{Network, Owner, Pin, hold};
 use fixed_point::{Column, State};
 use num_complex::Complex64 as C;
 use std::sync::OnceLock;
@@ -69,10 +69,11 @@ fn needs_asymmetric(model: &Model) -> bool {
 /// Which numerical method to use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Method {
-    /// Fixed point (accelerated); Newton when it does not converge.
+    /// Fixed point (accelerated); Newton when it does not converge, or at once when a
+    /// generator holds a voltage.
     #[default]
     Auto,
-    /// Fixed point only.
+    /// Fixed point only. It cannot hold a voltage: refused with a generator that does.
     FixedPoint,
     /// Newton only.
     Newton,
@@ -285,6 +286,12 @@ pub(crate) struct Case {
     pub b: Vec<C>,
     /// Per appliance: switched on.
     pub status: Vec<bool>,
+    /// Set points of the generators that hold a voltage (per unit), see
+    /// [`crate::network::hold`].
+    pub set: Vec<f64>,
+    /// Given current drawn per injection (per unit) in place of its power: the units that
+    /// feed a short circuit.
+    pub drawn: Option<Vec<C>>,
 }
 
 impl Case {
@@ -296,6 +303,8 @@ impl Case {
             fixed: net.fixed.clone(),
             b: Vec::new(),
             status,
+            set: crate::network::hold::set_points(net),
+            drawn: None,
         };
         crate::network::control::apply_p_controls(net, &mut case.s);
         case.update_b(net);
@@ -366,6 +375,7 @@ pub(crate) fn inject(net: &Network, case: &Case, v: &[C], out: &mut [C]) {
 /// A converged state and how it was reached.
 #[derive(Clone, Debug)]
 pub(crate) struct Converged {
+    /// The free pin voltages, then the reactive power of every [`crate::network::hold::Hold`].
     pub v: Vec<C>,
     pub method: SolveMethod,
     pub iterations: u32,
@@ -396,6 +406,13 @@ pub(crate) fn attempt(
                 .filter_map(|c| net.appliances.get(c.appliance))
                 .filter(|a| a.node == node)
                 .map(|a| a.id)
+                .chain(
+                    net.holds
+                        .iter()
+                        .flat_map(|h| &h.members)
+                        .filter(|m| net.appliances.get(m.appliance).is_some_and(|a| a.node == node))
+                        .map(|m| m.id),
+                )
                 .collect()
         })
         .unwrap_or_default();
@@ -423,6 +440,24 @@ fn singular(options: &Options, method: SolveMethod) -> Error {
     }))
 }
 
+/// Whether only Newton can solve the network: a generator holds a voltage, an equation the
+/// fixed point does not have.
+///
+/// # Errors
+/// [`Error::Unsupported`] when the options ask for the fixed point.
+pub(crate) fn newton_only(net: &Network, options: &Options) -> Result<bool, Error> {
+    if net.holds.is_empty() {
+        return Ok(options.method == Method::Newton);
+    }
+    if options.method == Method::FixedPoint {
+        return Err(Error::Unsupported {
+            what: "the fixed point on a grid whose generators hold a voltage; use the automatic method or Newton"
+                .into(),
+        });
+    }
+    Ok(true)
+}
+
 /// Newton for one case, after `attempts` failed.
 pub(crate) fn newton_attempt(
     prep: &Prepared,
@@ -430,8 +465,41 @@ pub(crate) fn newton_attempt(
     options: &Options,
     mut attempts: Vec<Attempt>,
 ) -> Result<Converged, Error> {
-    let x0 = no_load(prep, case).unwrap_or_else(|| vec![C::new(1.0, 0.0); prep.size()]);
-    let out = newton::solve(prep, case, x0, options.tolerance, options.limit(SolveMethod::Newton));
+    let targets = hold::targets(&prep.network, &case.set, &case.status)?;
+    let net = &prep.network;
+    let mut x0 = if targets.is_empty() {
+        no_load(prep, case).unwrap_or_else(|| vec![C::new(1.0, 0.0); prep.size()])
+    } else {
+        // Turned with the first source, whose angle a scenario may set.
+        let turn = match (case.fixed.first(), net.fixed.first()) {
+            (Some(a), Some(b)) if (a * b.conj()).norm() > 0.0 => a * b.conj() / (a * b.conj()).norm(),
+            _ => C::new(1.0, 0.0),
+        };
+        net.flat.iter().map(|x| x * turn).collect()
+    };
+    let limit = options.limit(SolveMethod::Newton);
+    let mut iterations = 0;
+    let mut residuals = Vec::new();
+    if let Some(open) = hold::open(&targets) {
+        // The limits apply from the solution without them: where generators at their limits
+        // leave two solutions, Newton from there finds the one with the high voltage.
+        let mut free = x0.clone();
+        free.extend(hold::start(&open));
+        let out = newton::solve(prep, case, &open, free, options.tolerance, limit);
+        if out.state == State::Converged {
+            (x0, iterations, residuals) = (out.x, out.iterations, out.residuals);
+            if hold::within(&targets, &x0, prep.size()) {
+                return Ok(Converged { v: x0, method: SolveMethod::Newton, iterations, residuals });
+            }
+        }
+    }
+    if x0.len() == prep.size() {
+        x0.extend(hold::start(&targets));
+    }
+    let mut out = newton::solve(prep, case, &targets, x0, options.tolerance, limit);
+    out.iterations += iterations;
+    residuals.append(&mut out.residuals);
+    out.residuals = residuals;
     if out.state == State::Converged {
         return Ok(Converged {
             v: out.x,
@@ -441,7 +509,7 @@ pub(crate) fn newton_attempt(
         });
     }
     let last = out.residuals.last().copied().unwrap_or(f64::INFINITY);
-    attempts.push(attempt(&prep.network, SolveMethod::Newton, out.state, out.iterations, last, out.worst));
+    attempts.push(attempt(net, SolveMethod::Newton, out.state, out.iterations, last, out.worst));
     Err(Error::NotConverged(Box::new(NotConverged { tolerance: options.tolerance, attempts })))
 }
 
@@ -455,7 +523,7 @@ pub(crate) fn run(prep: &Prepared, case: &Case, options: &Options) -> Result<Con
             residuals: Vec::new(),
         });
     }
-    if options.method == Method::Newton {
+    if newton_only(&prep.network, options)? {
         if prep.factor().is_none() && prep.jacobian().is_none() {
             return Err(singular(options, SolveMethod::Newton));
         }

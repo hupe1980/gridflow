@@ -1,11 +1,13 @@
 """Benchmark gridflow against Power Grid Model on the same grids, same machine, and against
-pandapower on a public feeder.
+pandapower on a public feeder, a transmission test case and a SimBench network.
 
 Run: uv run --project oracle python oracle/bench.py [--quick | --pandapower]
-Prints a table and writes site/data/bench.json (--pandapower: only its section). Power Grid
-Model and gridflow solve the same input (power flow, state estimation, short circuit, N-1);
-times are the median of repeated runs, construction of the model excluded. pandapower and
-gridflow's drop-in `runpp` solve the Kerber Vorstadtnetz, conversion included.
+Prints a table and writes site/data/bench.json (--pandapower: only the sections
+against pandapower). Power Grid Model and gridflow solve the same input (power flow, state
+estimation, short circuit, N-1); times are the median of repeated runs, construction of the
+model excluded. pandapower and gridflow's drop-in `runpp` solve the Kerber Vorstadtnetz,
+conversion included, and the IEEE 118-bus case with generators holding voltages; both
+`run_timeseries` run a SimBench year of quarter hours.
 """
 
 from __future__ import annotations
@@ -82,17 +84,25 @@ def median_time(run, repeat: int) -> float:
 def pandapower_section(steps: int) -> dict:
     """Kerber Vorstadtnetz (294 buses): one power flow with pandapower and with gridflow's
     drop-in runpp, and a year of hourly load steps: pandapower's power flow per step (loads
-    updated in place, the fastest pandapower loop) against one gridflow batch."""
+    updated in place, the fastest pandapower loop) against one gridflow batch. And calc_sc of
+    both with a converter at every third load."""
     import warnings
 
     warnings.filterwarnings("ignore")
+    import copy
+
     import pandapower as pp
     import pandapower.networks as pn
+    from pandapower.shortcircuit import calc_sc
 
     import gridflow.pandapower as gpp
 
     net = pn.create_kerber_vorstadtnetz_kabel_1()
     loads = net.load
+    fed = copy.deepcopy(net)
+    fed.ext_grid["s_sc_max_mva"], fed.ext_grid["rx_max"] = 120.0, 0.35
+    for b in loads.bus.to_numpy()[::3]:
+        pp.create_sgen(fed, b, 0.01, sn_mva=0.01, k=1.1)
     rng = np.random.default_rng(3)
     scale = rng.lognormal(0.0, 0.4, (steps, len(loads)))
     p0, q0 = loads.p_mw.to_numpy(), loads.q_mvar.to_numpy()
@@ -109,12 +119,17 @@ def pandapower_section(steps: int) -> dict:
                         "q_var": q0 * 1e6 * scale}}
     return {
         "buses": len(net.bus),
+        "converters": len(fed.sgen),
         "steps": steps,
         "pandapower": pp.__version__,
         "seconds": {
             "runpp": {
                 "gridflow": median_time(lambda: gpp.runpp(net), 50),
                 "pandapower": median_time(lambda: pp.runpp(net), 50),
+            },
+            "calc_sc": {
+                "gridflow": median_time(lambda: gpp.calc_sc(fed, ip=True, ith=True), 50),
+                "pandapower": median_time(lambda: calc_sc(fed, ip=True, ith=True), 20),
             },
             "year": {
                 "gridflow_1_thread": median_time(lambda: grid.solve_batch(update, symmetry="symmetric", threads=1), 3),
@@ -125,13 +140,117 @@ def pandapower_section(steps: int) -> dict:
     }
 
 
+def generator_section(steps: int, pandapower_steps: int) -> dict:
+    """IEEE 118-bus case (53 generators holding a voltage): one power flow with pandapower and
+    with gridflow's drop-in runpp, without and with the generators' reactive limits, and a
+    year of hourly load steps with limits, pandapower's loop timed on fewer steps and scaled."""
+    import warnings
+
+    warnings.filterwarnings("ignore")
+    import pandapower as pp
+    import pandapower.networks as pn
+
+    import gridflow.pandapower as gpp
+
+    net = pn.case118()
+    loads = net.load
+    scale = np.random.default_rng(3).lognormal(0.0, 0.1, (steps, len(loads)))
+    p0, q0 = loads.p_mw.to_numpy().copy(), loads.q_mvar.to_numpy().copy()
+
+    def pandapower_steps_run():
+        for k in range(pandapower_steps):
+            net.load["p_mw"] = p0 * scale[k]
+            net.load["q_mvar"] = q0 * scale[k]
+            pp.runpp(net, enforce_q_lims=True)
+        net.load["p_mw"], net.load["q_mvar"] = p0, q0
+
+    grid = gridflow.Grid.from_pandapower(net, enforce_q_lims=True)
+    update = {"loads": {"id": gpp.element_id("load", loads.index), "p_w": p0 * 1e6 * scale,
+                        "q_var": q0 * 1e6 * scale}}
+
+    def year(**kw):
+        return grid.solve_batch(update, symmetry="symmetric", **kw)
+
+    assert year().ok.all()
+    return {
+        "buses": len(net.bus),
+        "generators": len(net.gen),
+        "steps": steps,
+        "pandapower_steps": pandapower_steps,
+        "seconds": {
+            "runpp": {
+                "gridflow": median_time(lambda: gpp.runpp(net), 50),
+                "pandapower": median_time(lambda: pp.runpp(net), 50),
+            },
+            "runpp_limits": {
+                "gridflow": median_time(lambda: gpp.runpp(net, enforce_q_lims=True), 50),
+                "pandapower": median_time(lambda: pp.runpp(net, enforce_q_lims=True), 50),
+            },
+            "year": {
+                "gridflow_1_thread": median_time(lambda: year(threads=1), 3),
+                "gridflow": median_time(year, 3),
+                "pandapower": median_time(pandapower_steps_run, 1) * steps / pandapower_steps,
+            },
+        },
+    }
+
+
+def simbench_section(week: int = 672) -> dict:
+    """SimBench 1-MV-semiurb, a quarter-hour year of its own profiles: gridflow's
+    run_timeseries against pandapower's run_timeseries (constant controllers, output writer
+    logging the same outputs), the latter timed on one week and scaled to the year.
+    SimBench data (ODbL) are loaded at run time."""
+    import warnings
+
+    warnings.filterwarnings("ignore")
+    import pandapower as pp
+    import simbench as sb
+    from pandapower.control import ConstControl
+    from pandapower.timeseries import DFData, OutputWriter, run_timeseries
+
+    import gridflow.pandapower as gpp
+
+    code = "1-MV-semiurb--0-sw"
+    net = sb.get_simbench_net(code)
+    profiles = sb.get_absolute_values(net, profiles_instead_of_study_cases=True)
+    profiles = {k: v for k, v in profiles.items() if len(v.columns)}
+    steps = len(next(iter(profiles.values())))
+    outputs = list(gpp._DEFAULT_OUTPUTS)
+
+    def pandapower_week():
+        n = sb.get_simbench_net(code)
+        for (table, column), frame in profiles.items():
+            ConstControl(n, table, column, element_index=frame.columns,
+                         data_source=DFData(frame.iloc[:week]), profile_name=frame.columns)
+        writer = OutputWriter(n, output_path=None, log_variables=[])
+        for name in outputs:
+            writer.log_variable(*name.split("."))
+        run_timeseries(n, time_steps=range(week), verbose=False)
+
+    return {
+        "network": code,
+        "buses": len(net.bus),
+        "loads": len(net.load),
+        "sgens": len(net.sgen),
+        "steps": steps,
+        "week": week,
+        "seconds": {
+            "gridflow_1_thread": median_time(lambda: gpp.run_timeseries(net, profiles, threads=1), 3),
+            "gridflow": median_time(lambda: gpp.run_timeseries(net, profiles), 3),
+            "pandapower": median_time(pandapower_week, 1) * steps / week,
+        },
+    }
+
+
 def main() -> None:
     quick = "--quick" in sys.argv
     if "--pandapower" in sys.argv:
         target = ROOT / "site" / "data" / "bench.json"
         out = json.loads(target.read_text())
         out["pandapower"] = pandapower_section(8760)
-        print(json.dumps(out["pandapower"], indent=2))
+        out["generators"] = generator_section(8760, 876)
+        out["simbench"] = simbench_section()
+        print(json.dumps({k: out[k] for k in ("pandapower", "generators", "simbench")}, indent=2))
         target.write_text(json.dumps(out, indent=2) + "\n")
         return
     nodes, scenarios = 1000, (876 if quick else 8760)
@@ -258,6 +377,18 @@ def main() -> None:
         "gridflow": median_time(lambda: sc_grid.short_circuit(), 5),
         "pgm": median_time(lambda: sc_model.calculate_short_circuit(update_data={C.fault: sc_update}, threading=0), 5),
     }
+    # The same with converters, which Power Grid Model leaves out of its short circuits.
+    fed = json.loads(sc_grid.to_json())
+    fed["generators"] = [
+        {"id": 10 * nodes + int(n), "node": int(n), "p_w": 0.0, "sn_va": 1e4,
+         "short_circuit": {"type": "converter", "k": 1.2}}
+        for n in np.random.default_rng(5).choice([n["id"] for n in fed["nodes"]], 300, replace=False)
+    ]
+    fed_grid = gridflow.Grid.from_json(json.dumps(fed))
+    results["short_circuit_converters"] = {
+        "gridflow_1_thread": median_time(lambda: fed_grid.short_circuit(threads=1), 5),
+        "gridflow": median_time(lambda: fed_grid.short_circuit(), 5),
+    }
 
     # Hosting capacity: generation at every node, each a search over lockstep batches. The
     # feeder head carries 109 % in the base case, so the loading limit is raised to 150 %.
@@ -286,9 +417,11 @@ def main() -> None:
     results["sensitivities"] = {"gridflow": median_time(lambda: hc_grid.sensitivities(), 5)}
 
     pandapower = pandapower_section(876 if quick else 8760)
+    generators = generator_section(876 if quick else 8760, 88 if quick else 876)
+    simbench = simbench_section(96 if quick else 672)
 
     machine = {"system": platform.system(), "machine": platform.machine(), "processor": platform.processor(), "cpus": os.cpu_count(), "python": platform.python_version()}
-    out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": __import__("power_grid_model").__version__ if hasattr(__import__("power_grid_model"), "__version__") else "1.13.253", "machine": machine, "seconds": results, "pandapower": pandapower}
+    out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": __import__("power_grid_model").__version__ if hasattr(__import__("power_grid_model"), "__version__") else "1.13.253", "machine": machine, "seconds": results, "pandapower": pandapower, "generators": generators, "simbench": simbench}
     print(f"{nodes} nodes, {scenarios} scenarios, {machine['machine']} ({machine['cpus']} cpus)")
     for label, row in results.items():
         cells = "  ".join(f"{k} {v * 1e3:9.2f} ms" for k, v in row.items())

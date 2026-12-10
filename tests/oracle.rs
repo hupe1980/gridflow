@@ -390,15 +390,20 @@ fn tap_regulation_in_a_batch_agrees_with_power_grid_model() {
 fn short_circuit_agrees_with_power_grid_model() {
     use gridflow::{Fault, FaultCase, FaultKind, ShortCircuitOptions};
     let mut failed = Vec::new();
-    for name in ["mv_lv", "lv", "mv_mesh"] {
+    for name in ["mv_lv", "yzn5", "lv", "mv_mesh"] {
         let read =
             |suffix: &str| std::fs::read_to_string(dir().join(format!("sc_{name}.{suffix}.json"))).unwrap();
         let grid = Grid::from_pgm_json(&read("input")).unwrap();
         let expected: Value = serde_json::from_str(&read("expected")).unwrap();
         for (key, case) in [("max", FaultCase::Max), ("min", FaultCase::Min)] {
             let Some(faults) = expected.get(key) else { continue };
-            let base =
-                ShortCircuitOptions { case, transformer_correction: false, ..ShortCircuitOptions::default() };
+            // Power Grid Model pairs 1.10 (max) with 0.95 (min) at low voltage.
+            let base = ShortCircuitOptions {
+                case,
+                lv_tolerance_percent: if case == FaultCase::Max { 10 } else { 6 },
+                transformer_correction: false,
+                ..ShortCircuitOptions::default()
+            };
             let table = grid.short_circuit(&base).unwrap();
             // Worst per node and kind over the phase choices of the bolted faults (1 nΩ).
             let mut worst = std::collections::HashMap::<(i64, &str), f64>::new();

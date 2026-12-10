@@ -8,19 +8,22 @@
 //! `∂I/∂ū = conj(S_n)/u_n^k·|u|^k/ū²·(k/2 − 1)` (Wirtinger calculus: Kreutz-Delgado 2009,
 //! arXiv:0906.4835, §4). Q(U) and P(U) generators add their derivatives the same way: the
 //! power depends on the mean voltage magnitude of all the generator's connections, which
-//! couples them (see `network::control`). Steps are damped by backtracking on ‖F‖₂ (Armijo, factor ½, at most
-//! 10 halvings; Dennis & Schnabel 1996, *Numerical Methods for Unconstrained Optimization and
-//! Nonlinear Equations*, §6.3).
+//! couples them (see `network::control`). Generators that hold a voltage border the system with
+//! one reactive power and one equation each (see `network::hold`). Steps are damped by
+//! backtracking on ‖F‖₂ (Armijo, factor ½, at most 10 halvings; Dennis & Schnabel 1996,
+//! *Numerical Methods for Unconstrained Optimization and Nonlinear Equations*, §6.3).
 
 use super::fixed_point::State;
 use super::{Case, Prepared, inject, pin_voltage};
 use crate::error::StopReason;
 use crate::linalg::Pattern;
+use crate::network::hold::{self, Target};
 use crate::network::{Injection, Pin, control};
 use faer::MatMut;
 use num_complex::Complex64 as C;
 
-/// The real Jacobian pattern: 2×2 blocks of `Y_LL` then of every load connection.
+/// The real Jacobian pattern: 2×2 blocks of `Y_LL`, then of every load connection and control,
+/// then the border of the held voltages.
 pub(crate) fn pattern(prep: &Prepared) -> Option<Pattern> {
     let net = &prep.network;
     let mut entries = Vec::with_capacity(4 * net.y_entries.len() + 16 * net.injections.len());
@@ -37,7 +40,13 @@ pub(crate) fn pattern(prep: &Prepared) -> Option<Pattern> {
     for (a, b) in coupled {
         entries.extend([(2 * a, 2 * b), (2 * a, 2 * b + 1), (2 * a + 1, 2 * b), (2 * a + 1, 2 * b + 1)]);
     }
-    Pattern::new(2 * net.free_base.len(), &entries).ok()
+    hold::pattern(net, &mut entries);
+    Pattern::new(size(prep), &entries).ok()
+}
+
+/// The number of real unknowns: two per free pin, one per held voltage.
+pub(crate) fn size(prep: &Prepared) -> usize {
+    2 * prep.size() + prep.network.holds.len()
 }
 
 /// The Jacobian blocks a load connection touches, with their sign, in a fixed order.
@@ -79,10 +88,11 @@ pub(crate) fn admittance_values(prep: &Prepared) -> Vec<f64> {
 }
 
 /// The Jacobian values at `x`, in the order of [`pattern`]: `Y_LL`, the load derivatives,
-/// then the control couplings.
+/// the control couplings, then the border of the held voltages.
 pub(crate) fn values_at(
     prep: &Prepared,
     case: &Case,
+    targets: &[Target],
     x: &[C],
     base_values: &[f64],
     effective: &mut Vec<C>,
@@ -107,10 +117,21 @@ pub(crate) fn values_at(
     }
     if dynamic {
         control::values(net, &case.s, &case.status, x, &case.fixed, values);
+        hold::values(net, targets, x, &case.fixed, values);
     }
 }
 
-fn mismatch(prep: &Prepared, case: &Case, v: &[C], inj: &mut [C], f: &mut [C]) -> f64 {
+/// The current balance `f` and the equations `phi` of the held voltages at the state `v`, and
+/// their norm.
+fn mismatch(
+    prep: &Prepared,
+    case: &Case,
+    targets: &[Target],
+    v: &[C],
+    inj: &mut [C],
+    f: &mut [C],
+    phi: &mut Vec<f64>,
+) -> f64 {
     let net = &prep.network;
     inject(net, case, v, inj);
     for (i, x) in f.iter_mut().enumerate() {
@@ -119,7 +140,20 @@ fn mismatch(prep: &Prepared, case: &Case, v: &[C], inj: &mut [C], f: &mut [C]) -
     for (&(r, c), &y) in net.y_entries.iter().zip(&net.y_values) {
         f[r] += y * v[c];
     }
-    f.iter().map(C::norm_sqr).sum::<f64>().sqrt()
+    phi.clear();
+    phi.extend(hold::equations(net, targets, v, &case.fixed));
+    (f.iter().map(C::norm_sqr).sum::<f64>() + phi.iter().map(|x| x * x).sum::<f64>()).sqrt()
+}
+
+/// `out = x + alpha·dx` for the state `x` of `n` voltages and the held reactive powers.
+fn step(x: &[C], dx: &[f64], alpha: f64, n: usize, out: &mut [C]) {
+    let (dv, dq) = dx.split_at(2 * n);
+    for ((o, x), d) in out.iter_mut().zip(x).zip(dv.chunks_exact(2)) {
+        *o = x + alpha * C::new(d[0], d[1]);
+    }
+    for ((o, x), d) in out.iter_mut().zip(x).skip(n).zip(dq) {
+        *o = x + alpha * d;
+    }
 }
 
 /// Outcome of a Newton attempt.
@@ -131,8 +165,16 @@ pub(crate) struct Outcome {
     pub worst: usize,
 }
 
-/// Newton from `x0` until the largest step is below `tolerance` (per unit).
-pub(crate) fn solve(prep: &Prepared, case: &Case, x0: Vec<C>, tolerance: f64, limit: u32) -> Outcome {
+/// Newton from `x0` (voltages, then held reactive powers) until the largest step is below
+/// `tolerance` (per unit).
+pub(crate) fn solve(
+    prep: &Prepared,
+    case: &Case,
+    targets: &[Target],
+    x0: Vec<C>,
+    tolerance: f64,
+    limit: u32,
+) -> Outcome {
     let net = &prep.network;
     let n = net.free_base.len();
     let mut out = Outcome { x: x0, iterations: 0, residuals: Vec::new(), state: State::Running, worst: 0 };
@@ -142,14 +184,16 @@ pub(crate) fn solve(prep: &Prepared, case: &Case, x0: Vec<C>, tolerance: f64, li
     };
     let mut inj = vec![C::new(0.0, 0.0); n];
     let mut f = vec![C::new(0.0, 0.0); n];
-    let mut trial = vec![C::new(0.0, 0.0); n];
+    let mut phi = Vec::new();
+    let mut trial = out.x.clone();
     let base_values = admittance_values(prep);
     let mut values = base_values.clone();
-    let mut rhs = vec![0.0f64; 2 * n];
+    let unknowns = size(prep);
+    let mut rhs = vec![0.0f64; unknowns];
     let mut effective = Vec::new();
-    let mut norm = mismatch(prep, case, &out.x, &mut inj, &mut f);
+    let mut norm = mismatch(prep, case, targets, &out.x, &mut inj, &mut f, &mut phi);
     while out.iterations < limit {
-        values_at(prep, case, &out.x, &base_values, &mut effective, &mut values);
+        values_at(prep, case, targets, &out.x, &base_values, &mut effective, &mut values);
         let Ok(factor) = pattern.factor(&values) else {
             out.state = State::Failed(StopReason::Singular);
             return out;
@@ -158,7 +202,10 @@ pub(crate) fn solve(prep: &Prepared, case: &Case, x0: Vec<C>, tolerance: f64, li
             rhs[2 * i] = -f[i].re;
             rhs[2 * i + 1] = -f[i].im;
         }
-        factor.solve(MatMut::from_column_major_slice_mut(&mut rhs, 2 * n, 1));
+        for (r, phi) in rhs[2 * n..].iter_mut().zip(&phi) {
+            *r = -phi;
+        }
+        factor.solve(MatMut::from_column_major_slice_mut(&mut rhs, unknowns, 1));
         if rhs.iter().any(|x| !x.is_finite()) {
             out.state = State::Failed(StopReason::Singular);
             out.iterations += 1;
@@ -174,24 +221,36 @@ pub(crate) fn solve(prep: &Prepared, case: &Case, x0: Vec<C>, tolerance: f64, li
                 out.worst = i;
             }
         }
+        // The held voltages: their step in reactive power, as the voltage it stands for.
+        let mut held: f64 = 0.0;
+        for (g, dq) in rhs[2 * n..].iter().enumerate() {
+            held = held.max(hold::as_voltage(targets, g, *dq));
+        }
+        full = full.max(held);
         if full <= tolerance {
-            // The full Newton step estimates the remaining error: converged.
-            for i in 0..n {
-                out.x[i] += C::new(rhs[2 * i], rhs[2 * i + 1]);
-            }
+            // The full Newton step estimates the remaining error: converged, once the held
+            // voltages meet their equations there too (the step may cross a limit).
+            step(&out.x, &rhs, 1.0, n, &mut trial);
+            let met = targets.is_empty() || {
+                norm = mismatch(prep, case, targets, &trial, &mut inj, &mut f, &mut phi);
+                phi.iter().enumerate().all(|(g, x)| hold::as_voltage(targets, g, *x) <= tolerance)
+            };
+            out.x.copy_from_slice(&trial);
             out.iterations += 1;
             out.residuals.push(full);
-            out.state = State::Converged;
-            return out;
+            if met {
+                hold::clamp(targets, &mut out.x, n);
+                out.state = State::Converged;
+                return out;
+            }
+            continue;
         }
         // Backtracking line search on ‖F‖₂.
         let mut alpha = 1.0;
         let mut trial_norm = f64::INFINITY;
         for _ in 0..=10 {
-            for i in 0..n {
-                trial[i] = out.x[i] + alpha * C::new(rhs[2 * i], rhs[2 * i + 1]);
-            }
-            trial_norm = mismatch(prep, case, &trial, &mut inj, &mut f);
+            step(&out.x, &rhs, alpha, n, &mut trial);
+            trial_norm = mismatch(prep, case, targets, &trial, &mut inj, &mut f, &mut phi);
             if trial_norm.is_finite() && trial_norm <= (1.0 - 1e-4 * alpha) * norm {
                 break;
             }

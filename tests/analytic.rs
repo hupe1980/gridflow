@@ -247,3 +247,110 @@ fn a_delta_fed_three_wire_network_is_solved() {
         assert!((u - 1.0).abs() < 1e-3, "{t}: {u}");
     }
 }
+
+/// A star-star transformer without magnetising branch passes the zero sequence on without
+/// earthing it: 220 kV fed through a delta and 380 kV behind a `YNyn0` float together, and both
+/// are referenced. The line between them carries no capacitance either, or only one without
+/// zero sequence. Balanced, so the symmetric solution holds phase by phase.
+#[test]
+fn a_network_isolated_across_a_star_star_transformer_is_solved() {
+    for (winding, c1) in [("yn", 0.0), ("yn", 9e-7), ("y", 0.0)] {
+        let text = format!(
+            r#"{{
+          "nodes": [{{"id": 1, "u_rated_v": 22000}}, {{"id": 2, "u_rated_v": 220000}},
+                    {{"id": 3, "u_rated_v": 380000}}, {{"id": 4, "u_rated_v": 380000}}],
+          "sources": [{{"id": 10, "node": 1, "sk_va": 3e9}}],
+          "transformers": [
+            {{"id": 20, "from": 2, "to": 1, "u1_v": 220000, "u2_v": 22000, "sn_va": 1e9, "uk": 0.13,
+             "pk_w": 0, "winding_from": "d", "winding_to": "yn", "clock": 11}},
+            {{"id": 21, "from": 3, "to": 2, "u1_v": 380000, "u2_v": 220000, "sn_va": 1e9, "uk": 0.13,
+             "pk_w": 0, "winding_from": "yn", "winding_to": "{winding}", "clock": 0}}],
+          "lines": [{{"id": 30, "from": 3, "to": 4, "sequence": {{"r1_ohm": 3, "x1_ohm": 30, "c1_f": {c1},
+             "r0_ohm": 9, "x0_ohm": 90, "c0_f": 0}}}}],
+          "loads": [{{"id": 40, "node": 4, "connection": "delta", "p_w": 3e8, "q_var": 5e7}}]
+        }}"#
+        );
+        let grid = Grid::from_json(&text).unwrap();
+        let solve = |symmetry| grid.solve(&Options { symmetry, ..Options::default() }).unwrap();
+        let (one, three) = (solve(Symmetry::Symmetric), solve(Symmetry::Asymmetric));
+        common::check(&grid, &three);
+        for node in 1..=4 {
+            let u = one.u_pu(node, Terminal::A).unwrap();
+            for t in Terminal::PHASES {
+                let v = three.u_pu(node, t).unwrap();
+                assert!((u - v).abs() < 1e-5, "{winding} node {node}{t}: {u} {v}");
+            }
+        }
+        let fault = grid.short_circuit(&gridflow::ShortCircuitOptions::default()).unwrap();
+        assert!(fault.ik.iter().all(|i| i.is_finite()), "{:?}", fault.ik);
+    }
+}
+
+/// 100 kVA 20/0.4 kV with a winding group and an earthing of the low-voltage star point,
+/// 10 kW from phase a to earth or neutral, and a shunt that gives the low side an earth path.
+fn zigzag(group: &str, terminals: &str, earthing: &str) -> Grid {
+    let (from, to, clock) = match group {
+        "Yzn5" => ("y", "zn", 5),
+        "YNzn11" => ("yn", "zn", 11),
+        "Dzn0" => ("d", "zn", 0),
+        "Yz5" => ("y", "z", 5),
+        _ => ("d", "yn", 5),
+    };
+    Grid::from_json(&format!(
+        r#"{{"nodes": [{{"id": 1, "u_rated_v": 20000}}, {{"id": 2, "u_rated_v": 400{terminals}}}],
+          "sources": [{{"id": 10, "node": 1, "sk_va": 1e12}}],
+          "transformers": [{{"id": 20, "from": 1, "to": 2, "u1_v": 20000, "u2_v": 400, "sn_va": 100000,
+            "uk": 0.04, "pk_w": 2000, "winding_from": "{from}", "winding_to": "{to}", "clock": {clock}{earthing}}}],
+          "shunts": [{{"id": 50, "node": 2, "g1_s": 0.1, "g0_s": 0.1}}],
+          "loads": [{{"id": 40, "node": 2, "phases": ["a"], "p_w": 10000, "model": "impedance"}}]}}"#
+    ))
+    .unwrap()
+}
+
+/// Zero sequence of the low side: voltage per phase to earth over current out of the winding.
+fn zero_sequence(grid: &Grid) -> (num_complex::Complex64, num_complex::Complex64) {
+    let options = Options { tolerance: 1e-12, ..Options::default().symmetry(Symmetry::Asymmetric) };
+    let sol = grid.solve(&options).unwrap();
+    common::check(grid, &sol);
+    let c = sol.conductors();
+    let mut out = (num_complex::Complex64::default(), num_complex::Complex64::default());
+    for t in Terminal::PHASES {
+        let row = (0..c.len()).find(|&k| c.id[k] == 20 && c.side[k] == Side::To && c.terminal[k] == t);
+        out.0 += sol.voltage(2, t).unwrap() / 3.0;
+        out.1 -= c.current[row.unwrap()] / 3.0;
+    }
+    out
+}
+
+/// A zigzag winding has a tenth of the short-circuit impedance in zero sequence, plus three
+/// times the impedance of its star point to earth, whatever the winding opposite.
+#[test]
+fn zigzag_zero_sequence_impedance() {
+    let z =
+        num_complex::Complex64::new(0.02, (0.04f64.powi(2) - 0.02f64.powi(2)).sqrt()) * 400.0 * 400.0 / 1e5;
+    for group in ["Yzn5", "YNzn11", "Dzn0"] {
+        for (earthing, ze) in [("", 0.0), (r#", "earthing_to": {"r_ohm": 0.05}"#, 0.05)] {
+            let (v0, i0) = zero_sequence(&zigzag(group, "", earthing));
+            let got = -v0 / i0;
+            let want = 0.1 * z + 3.0 * ze;
+            assert!((got - want).norm() < 1e-6 * want.norm(), "{group} {ze}: {got} vs {want}");
+        }
+    }
+}
+
+#[test]
+fn an_unearthed_zigzag_carries_no_zero_sequence_current() {
+    let (v0, i0) = zero_sequence(&zigzag("Yz5", "", ""));
+    assert!(i0.norm() < 1e-9 && v0.norm() > 1.0, "{v0} {i0}");
+}
+
+/// With a neutral conductor at the node, the star point carries the phase load's return.
+#[test]
+fn a_zigzag_star_point_connects_to_the_neutral() {
+    let grid = zigzag("Yzn5", r#", "terminals": ["a","b","c","n"], "earthing": {"n": {"r_ohm": 0.5}}"#, "");
+    let sol = grid.solve(&Options::default()).unwrap();
+    common::check(&grid, &sol);
+    let c = sol.conductors();
+    let n = (0..c.len()).find(|&k| c.id[k] == 20 && c.terminal[k] == Terminal::N).unwrap();
+    assert!(c.current[n].norm() > 30.0, "{}", c.current[n]);
+}

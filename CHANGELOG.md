@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.8.0 (2026-12-10)
+
+Short-circuit contributions of inverters and machines, voltage-controlled generators, zigzag
+transformers, and pandapower time series, short circuits and SimBench networks.
+
+### Short circuit
+
+- `Load::short_circuit` (`ShortCircuitModel`, `Load::feeding_faults`): loads and generators
+  feed faults as a converter, a synchronous or an asynchronous machine (IEC 60909-0:2016).
+  `Grid::fault` lists every unit with its power.
+- `ShortCircuitTable::rk`, `xk` and `FaultSolution::zk`: the impedance that limits the current.
+- `ShortCircuitOptions::lv_tolerance_percent` (10 or 6) sets `c_min`, `c_max` and `K_T`; Python
+  `lv_tolerance_percent`, command line `--lv-tolerance`.
+- Changed: the low-voltage `c_min` is 0.90, for the default tolerance of ±10 %. It was 0.95,
+  which overstated minimum currents by up to 5.6 %.
+- Changed: `K_T` takes `c_max` of the transformer's lower-voltage side.
+- Three-phase and two-phase faults need no zero-sequence line data.
+
+### Voltage-controlled generators
+
+- `Control::Voltage` (`"mode": "voltage"`, `u_pu`, `q_min_var`, `q_max_var`): a generator holds
+  the voltage at its connection within reactive limits (a PV node), in every solve, study and
+  batch; generators at one node share equally. Such grids are solved by Newton;
+  `Method::FixedPoint` is refused.
+- `Profile::u_pu` (Python: `u_pu` in `generators`): the set point per scenario of a batch.
+- Power Grid Model's `voltage_regulator` of generators, with `u_ref` in batch updates.
+
+### Transformers
+
+- Zigzag windings, `Winding::Z` and `Winding::Zn` (`"z"`, `"zn"`), in every calculation and input
+  format.
+
+### pandapower
+
+- `gridflow.pandapower.run_timeseries`: a time series from profiles keyed `(table, column)`, as
+  SimBench gives them, in place of pandapower's.
+- `gridflow.pandapower.calc_sc`: three-phase and two-phase faults, in place of pandapower's.
+- `gen`, `xward`, `dcline`, `trafo3w`, `impedance`, `ward` and `motor` are read, with their result
+  tables; `enforce_q_lims` in `runpp`, `run_timeseries` and `Grid.from_pandapower`; `t3` switches;
+  vector groups without a clock number; the short-circuit data of generators and motors.
+- `vk_percent` of 100 or more, a negative `i0_percent` and tap positions outside the given range
+  are read. A load's `type` is a description unless it is `delta`.
+- Changed: a tap acts only for tap changer type `Ratio` or `Symmetrical`, as in pandapower 3;
+  SimBench networks were a tap step off.
+- `runpp` on the Kerber Vorstadtnetz takes 2.8 ms instead of 3.5 ms.
+- A refusal names each table and rule once, with a count.
+
+### Fixed
+
+- Power flow and short circuit no longer find a network singular when a shunt without zero
+  sequence, a line with `c0_f` 0 or a star-star transformer without magnetising current is the
+  only link between an isolated part and earth.
+- Branches with an open side are exact in asymmetric calculations; an open delta or star winding
+  carried a round-off error of up to 2e-7 pu.
+- `runpp` gives an in-service branch switched open at both ends NaN results, and a transformer's
+  own voltage at a side opened by a switch, as pandapower does.
+
+### API
+
+- `Load` gains the field `short_circuit`; `Control` gains the variant `Voltage` and `Winding`
+  the variants `Z` and `Zn`. Struct literals and exhaustive matches need them.
+
 ## 0.7.0 (2026-12-10)
 
 Dynamic operating envelopes and pandapower networks.

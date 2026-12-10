@@ -564,6 +564,7 @@ pub(crate) fn probe_model(model: &Model, nodes: &[Id], phase: Option<Terminal>) 
             model: LoadModel::Power,
             sn: None,
             control: None,
+            short_circuit: None,
         });
     }
     (out, first_id)

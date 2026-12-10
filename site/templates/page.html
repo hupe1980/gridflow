@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 
-{% block head_title %}{{ page.title }} · {{ config.title }} docs{% endblock %}
+{% block head_title %}{{ page.extra.head_title | default(value=page.title) }} · {{ config.title }}{% endblock %}
 {% block head_description %}{{ page.description }}{% endblock %}
 {% block head_canonical %}{{ page.permalink }}{% endblock %}
 {% block head_og_type %}article{% endblock %}
-{% block head_og_title %}{{ page.title }} · {{ config.title }}{% endblock %}
+{% block head_og_title %}{{ page.extra.head_title | default(value=page.title) }} · {{ config.title }}{% endblock %}
 {% block head_og_description %}{{ page.description }}{% endblock %}
 {% block head_og_url %}{{ page.permalink }}{% endblock %}
-{% block head_tw_title %}{{ page.title }} · {{ config.title }}{% endblock %}
+{% block head_tw_title %}{{ page.extra.head_title | default(value=page.title) }} · {{ config.title }}{% endblock %}
 {% block head_tw_description %}{{ page.description }}{% endblock %}
 
 {% block structured_data %},

@@ -227,7 +227,7 @@ pub struct Attempt {
     pub residual: f64,
     /// The node and terminal with the largest change, when known.
     pub worst: Option<(Id, Terminal)>,
-    /// Generators at that node whose Q(U) or P(U) control depends on its voltage.
+    /// Generators at that node that hold its voltage or follow it by Q(U) or P(U).
     pub controls: Vec<Id>,
 }
 
@@ -273,14 +273,21 @@ impl fmt::Display for NotConverged {
                 )?;
             }
         }
+        let newton_tried = self.attempts.iter().any(|a| a.method == SolveMethod::Newton);
         if self.attempts.iter().any(|a| !a.controls.is_empty()) {
+            if newton_tried {
+                return write!(
+                    f,
+                    "\n  fix: check the set points, reactive limits and characteristics of the named \
+                     generators and the loads around them; a lighter scenario shows the voltage profile"
+                );
+            }
             return write!(
                 f,
                 "\n  fix: flatten the Q(U) or P(U) characteristic of the named generators (a steeper \
                  slope than the grid can follow does not settle), or use the Newton method"
             );
         }
-        let newton_tried = self.attempts.iter().any(|a| a.method == SolveMethod::Newton);
         let diverged = self.attempts.iter().any(|a| a.reason == StopReason::Divergence);
         if diverged && !newton_tried {
             return write!(

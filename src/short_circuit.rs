@@ -1,8 +1,8 @@
 //! Short-circuit currents by the equivalent voltage source method of IEC 60909-0:2016, in the
 //! phase frame.
 //!
-//! The grid becomes its short-circuit model: loads, generators, shunts, line capacitances
-//! and magnetising branches are neglected, network feeders act through `Z_Q = c·U_n²/S''_kQ`,
+//! The grid becomes its short-circuit model: loads, generators (but for the units below),
+//! shunts, line capacitances and magnetising branches are neglected, network feeders act through `Z_Q = c·U_n²/S''_kQ`,
 //! network transformers carry the correction factor `K_T = 0.95·c_max/(1 + 0.6·x_T)` for
 //! maximum currents, and line resistances are taken at the conductor temperature for minimum
 //! currents, `R = [1 + 0.004/K·(θ − 20 °C)]·R₂₀` (IEC 60909-0:2016). The only driving voltage
@@ -17,14 +17,33 @@
 //! equivalent-frequency method (method C): `R/X = (R_c/X_c)·(f_c/f)` with `Z_c` at
 //! `f_c = 0.4·f`. The thermal equivalent current is `I_th = I_k''·√(m + n)` with `n = 1` (far
 //! from generator) and `m = [e^(4·f·T_k·ln(κ−1)) − 1]/(2·f·T_k·ln(κ−1))`.
+//!
+//! Loads and generators with a [`ShortCircuitModel`] contribute:
+//! - A converter is a current source `k·I_r` of the positive-sequence system without internal
+//!   impedance (IEC 60909-0:2016, 3.25 to 3.27). It adds `Σ_j (Z_ij/Z_ii)·k·I_r,j` to the
+//!   fault current (Thurner & Braun 2018, arXiv:1802.01502, eq. 12 and 13), here through the
+//!   conductors' fault equations. Magnitudes are added: a fault current is linear in each
+//!   source current, so the sum is the largest current any angles of the converters give.
+//! - A synchronous machine acts through `K_G·(R_G + jX_d'')` with
+//!   `K_G = (U_n/U_rG)·c_max/(1 + x_d''·sin φ_rG)`, an asynchronous one through
+//!   `Z_M = U_rM²/(S_rM·I_LR/I_rM)` (IEC 60909-0:2016, 6.6 and 6.10). The star point is not
+//!   earthed: the impedance is that of the positive and negative sequence, and no
+//!   zero-sequence current flows. The peak factor takes the fictitious resistance
+//!   `R_Gf = 0.05`, `0.07` or `0.15·X_d''` of a synchronous machine (8.1).
+//! - Minimum currents leave converters and asynchronous machines out and take `K_G = 1`
+//!   (7.1).
+//!
+//! The peak current is `i_p = √2·(κ·I_source + I_converters)`: a converter limits its current
+//! to its amplitude (Gomes Guerreiro et al. 2023, IEEE Access 11, eq. 2).
 
 use crate::dense::Dense;
 use crate::error::{Error, Problem, SolveMethod};
 use crate::linalg::{SparseInverse, SparseScratch};
-use crate::model::{ElementKind, Id, Model, Terminal};
-use crate::network::{self, Mode, Network, Pin, S_BASE, Topology};
+use crate::model::{Connection, ElementKind, Id, Model, PowerSpec, ShortCircuitModel, Shunt, Terminal};
+use crate::network::{self, IdMap, Mode, Network, Pin, S_BASE, Topology};
 use crate::results::Solution;
 use crate::solve::{Case, Prepared, Symmetry};
+use crate::units::Siemens;
 use num_complex::Complex64 as C;
 
 /// Maximum or minimum short-circuit currents.
@@ -89,6 +108,11 @@ impl FaultKind {
     #[must_use]
     pub fn parse(name: &str) -> Option<FaultKind> {
         FaultKind::ALL.into_iter().find(|k| k.as_str() == name)
+    }
+
+    /// Whether the fault can carry zero-sequence current: through earth or the neutral.
+    pub(crate) const fn zero_sequence(self) -> bool {
+        self.earthed() || matches!(self, FaultKind::PhaseNeutral)
     }
 
     /// Whether the fault connects to earth.
@@ -178,9 +202,12 @@ pub struct ShortCircuitOptions {
     /// Faulted nodes (default `None`: every energized node).
     pub nodes: Option<Vec<Id>>,
     /// Voltage factor `c` for every node and feeder; `None` (default) takes it from the
-    /// standard's table by nominal voltage: up to 1 kV 1.10 (max) and 0.95 (min), above 1.10
-    /// and 1.00. A low-voltage system with a +6 % tolerance passes 1.05 for the maximum.
+    /// standard's table by nominal voltage: up to 1 kV by
+    /// [`ShortCircuitOptions::lv_tolerance_percent`], above 1.10 (max) and 1.00 (min).
     pub voltage_factor: Option<f64>,
+    /// Voltage tolerance of the low-voltage system in percent: 10 (default) for `c` = 1.10
+    /// (max) and 0.90 (min), or 6 for 1.05 and 0.95.
+    pub lv_tolerance_percent: u8,
     /// Apply the network-transformer correction factor `K_T` to maximum currents (default
     /// true).
     pub transformer_correction: bool,
@@ -205,6 +232,7 @@ impl Default for ShortCircuitOptions {
             kinds: FaultKind::ALL.to_vec(),
             nodes: None,
             voltage_factor: None,
+            lv_tolerance_percent: 10,
             transformer_correction: true,
             temperature_c: 20.0,
             duration_s: 1.0,
@@ -232,6 +260,10 @@ pub struct ShortCircuitTable {
     pub ip: Vec<f64>,
     /// Thermal equivalent short-circuit current `I_th` (A) for the fault duration.
     pub ith: Vec<f64>,
+    /// Resistance `R_k` (Ω) of the fault impedance ([`FaultSolution::zk`]).
+    pub rk: Vec<f64>,
+    /// Reactance `X_k` (Ω) of the fault impedance.
+    pub xk: Vec<f64>,
 }
 
 impl ShortCircuitTable {
@@ -287,12 +319,13 @@ pub struct FaultSolution {
     pub(crate) ik: f64,
     pub(crate) ip: f64,
     pub(crate) ith: f64,
+    pub(crate) zk: C,
 }
 
 impl FaultSolution {
     /// The node, branch, conductor and appliance tables during the fault (method
-    /// `short_circuit`). Loads and generators are not part of the short-circuit model; the
-    /// appliance table lists the sources.
+    /// `short_circuit`). The appliance table lists the sources and the loads and generators
+    /// that contribute, converters at the angles that give the reported current.
     #[must_use]
     pub fn solution(&self) -> &Solution {
         &self.solution
@@ -317,23 +350,39 @@ impl FaultSolution {
     pub fn ith(&self) -> f64 {
         self.ith
     }
+    /// The impedance `Z_k` (Ω) that limits the reported current, the fault impedance
+    /// included and converters left out: `c·U_n/√3` over the current of an earth, three-phase
+    /// or phase-to-neutral fault, half the voltage between the conductors over the current of
+    /// a two-phase one. On a transposed grid this is `Z_1` (three-phase, two-phase) and
+    /// `(2·Z_1 + Z_0)/3` (phase to earth).
+    #[must_use]
+    pub fn zk(&self) -> C {
+        self.zk
+    }
 }
 
 /// The equivalent frequency over the system frequency for the peak factor (method C).
 const EQUIVALENT_FREQUENCY: f64 = 0.4;
 
-/// The voltage factor of the standard's table by nominal voltage.
-fn table_c(u_rated: f64, case: FaultCase) -> f64 {
-    match (case, u_rated <= 1000.0) {
-        (FaultCase::Max, _) => 1.10,
-        (FaultCase::Min, true) => 0.95,
-        (FaultCase::Min, false) => 1.00,
+/// The voltage factor of the standard's table by nominal voltage and low-voltage tolerance
+/// (IEC 60909-0:2016, table 1).
+fn table_c(u_rated: f64, case: FaultCase, lv_tolerance_percent: u8) -> f64 {
+    match (case, u_rated <= 1000.0, lv_tolerance_percent) {
+        (FaultCase::Max, true, 6) => 1.05,
+        (FaultCase::Max, _, _) => 1.10,
+        (FaultCase::Min, true, 6) => 0.95,
+        (FaultCase::Min, true, _) => 0.90,
+        (FaultCase::Min, false, _) => 1.00,
     }
 }
 
 impl ShortCircuitOptions {
     fn c(&self, u_rated: f64) -> f64 {
-        self.voltage_factor.unwrap_or_else(|| table_c(u_rated, self.case))
+        self.c_of(u_rated, self.case)
+    }
+
+    fn c_of(&self, u_rated: f64, case: FaultCase) -> f64 {
+        self.voltage_factor.unwrap_or_else(|| table_c(u_rated, case, self.lv_tolerance_percent))
     }
 
     /// Every problem of the options, for a grid.
@@ -362,9 +411,15 @@ impl ShortCircuitOptions {
                 "voltage_factor",
                 c.is_finite() && (0.8..=1.2).contains(&c),
                 format!("voltage factor {c} is outside 0.8 to 1.2"),
-                "give c from the voltage-factor table of IEC 60909-0, e.g. 1.05 or 1.10 for maximum, 0.95 or 1.00 for minimum",
+                "give c from the voltage-factor table of IEC 60909-0, e.g. 1.05 or 1.10 for maximum, 0.90 or 1.00 for minimum",
             );
         }
+        field(
+            "lv_tolerance_percent",
+            matches!(self.lv_tolerance_percent, 6 | 10),
+            format!("low-voltage tolerance {} % is neither 6 nor 10", self.lv_tolerance_percent),
+            "give 10 for a tolerance of ±10 %, 6 for ±6 %",
+        );
         field(
             "temperature_c",
             self.temperature_c.is_finite() && self.temperature_c >= -273.15,
@@ -401,11 +456,26 @@ impl ShortCircuitOptions {
     }
 
     /// The short-circuit model of a grid, with every reactance scaled by `scale` (1, or the
-    /// equivalent frequency ratio).
-    fn model(&self, model: &Model, scale: f64) -> Model {
+    /// equivalent frequency ratio). The units that contribute stay as elements without power.
+    /// Without `zero`, for faults that carry no zero-sequence current, a line without
+    /// zero-sequence impedance takes its positive-sequence one, which no result depends on.
+    fn model(&self, model: &Model, scale: f64, zero: bool) -> Model {
         let mut m = model.clone();
-        m.loads.clear();
-        m.generators.clear();
+        for l in m.loads.iter_mut().chain(&mut m.generators) {
+            l.p = PowerSpec::Total(0.0);
+            l.q = PowerSpec::Total(0.0);
+            l.control = None;
+            if !matches!(l.short_circuit, Some(ShortCircuitModel::Converter { .. })) {
+                l.connection = Connection::Wye;
+            }
+        }
+        let min = self.case == FaultCase::Min;
+        let feeds = |l: &crate::model::Load| {
+            l.status
+                && l.short_circuit.is_some_and(|s| !min || matches!(s, ShortCircuitModel::Synchronous { .. }))
+        };
+        m.loads.retain(feeds);
+        m.generators.retain(feeds);
         m.shunts.clear();
         m.measurements.clear();
         m.regulators.clear();
@@ -414,6 +484,9 @@ impl ShortCircuitOptions {
         let u_of = |id: Id| model.nodes.iter().find(|n| n.id == id).map_or(400.0, |n| n.u_rated.0);
         for l in &mut m.lines {
             if let Some(s) = l.sequence.as_mut() {
+                if !zero && (s.r0.is_none() || s.x0.is_none()) {
+                    (s.r0, s.x0) = (Some(s.r1), Some(s.x1));
+                }
                 s.r1.0 *= warm;
                 s.x1.0 *= scale;
                 if let Some(r0) = s.r0.as_mut() {
@@ -431,14 +504,13 @@ impl ShortCircuitOptions {
                 p.c_f = None;
             }
         }
-        let c_max = self.voltage_factor.unwrap_or(1.10);
         for t in &mut m.transformers {
             t.i0 = 0.0;
             t.p0.0 = 0.0;
             let r = t.pk.0 / t.sn.0;
             let mut x = (t.uk * t.uk - r * r).max(0.0).sqrt();
             if max && self.transformer_correction {
-                let k = 0.95 * c_max / (1.0 + 0.6 * x);
+                let k = 0.95 * self.c(t.u1.0.min(t.u2.0)) / (1.0 + 0.6 * x);
                 t.pk.0 *= k;
                 x *= k;
             }
@@ -467,24 +539,90 @@ impl ShortCircuitOptions {
     }
 }
 
+/// A unit that contributes to the fault current.
+struct Unit {
+    /// Its injections (one per phase connection) in the network.
+    connections: core::ops::Range<usize>,
+    /// Its current source per connection (per unit), or its admittance (per unit).
+    feed: Feed,
+}
+
+enum Feed {
+    Source(Vec<C>),
+    Machine(C),
+}
+
+/// The machines of a short-circuit model as positive- and negative-sequence admittances to
+/// the no-load voltage, every reactance scaled by `scale`.
+fn machines(options: &ShortCircuitOptions, m: &Model, scale: f64) -> Vec<Shunt> {
+    let rated: IdMap<Id, f64> = m.nodes.iter().map(|n| (n.id, n.u_rated.0)).collect();
+    let units = m.loads.iter().chain(&m.generators);
+    units
+        .filter_map(|l| {
+            let u_n = *rated.get(&l.node)?;
+            let s = l.sn?.0;
+            let (r, x) = match l.short_circuit? {
+                ShortCircuitModel::Converter { .. } => return None,
+                ShortCircuitModel::Synchronous { xdss_pu, rx, cos_phi, u_rated } => {
+                    let u = u_rated.map_or(u_n, |u| u.0);
+                    let k = if options.case == FaultCase::Max {
+                        let sin_phi = (1.0 - cos_phi * cos_phi).max(0.0).sqrt();
+                        u_n / u * options.c(u_n) / (1.0 + xdss_pu * sin_phi)
+                    } else {
+                        1.0
+                    };
+                    // The peak factor's model (scaled reactances) takes the fictitious R_Gf.
+                    let rx = match (scale < 1.0, u <= 1000.0, s < 100e6) {
+                        (false, _, _) => rx,
+                        (true, true, _) => 0.15,
+                        (true, false, true) => 0.07,
+                        (true, false, false) => 0.05,
+                    };
+                    let x = k * xdss_pu * u * u / s;
+                    (rx * x, x)
+                }
+                ShortCircuitModel::Asynchronous { lrc_pu, rx, u_rated } => {
+                    let u = u_rated.map_or(u_n, |u| u.0);
+                    let x = u * u / (s * lrc_pu) / (1.0 + rx * rx).sqrt();
+                    (rx * x, x)
+                }
+            };
+            let y = C::new(r, x * scale).inv();
+            Some(Shunt {
+                id: l.id,
+                node: l.node,
+                status: true,
+                g1: Siemens(y.re),
+                b1: Siemens(y.im),
+                g0: Some(Siemens(0.0)),
+                b0: Some(Siemens(0.0)),
+            })
+        })
+        .collect()
+}
+
 /// A short-circuit model assembled and factorised, with its no-load state.
 struct Engine {
     model: Model,
     topology: Topology,
+    /// The grid without machines: its state without a fault is the no-load state.
     prep: Prepared,
+    /// The grid with its machines' admittances, where it has any.
+    loaded: Option<Prepared>,
     case: Case,
     v0: Vec<C>,
     inverse: SparseInverse,
+    units: Vec<Unit>,
 }
 
 impl Engine {
-    fn new(model: Model) -> Result<Engine, Error> {
+    fn new(model: Model, shunts: Vec<Shunt>) -> Result<Engine, Error> {
         let topology = Topology::new(&model);
         let net = network::build(&model, &topology, Mode::Asymmetric)?;
         let prep = Prepared::new(net);
         let case = Case::base(&prep.network, &model);
         let mut v0 = case.b.clone();
-        let factor = prep.factor().ok_or_else(|| {
+        let singular = || {
             Error::invalid(Problem::new(
                 ElementKind::Grid,
                 None,
@@ -493,25 +631,81 @@ impl Engine {
                 "the short-circuit model of the grid is singular",
                 "connect every energized part of the grid to a source through closed branches",
             ))
-        })?;
-        factor.solve_vec(&mut v0);
-        let inverse = factor.sparse_inverse();
-        Ok(Engine { model, topology, prep, case, v0, inverse })
+        };
+        prep.factor().ok_or_else(singular)?.solve_vec(&mut v0);
+        let units = units(&model, &prep.network, &case, &v0, &shunts);
+        let loaded = if shunts.is_empty() {
+            None
+        } else {
+            let model = Model { shunts, ..model.clone() };
+            Some(Prepared::new(network::build(&model, &topology, Mode::Asymmetric)?))
+        };
+        let inverse = loaded.as_ref().unwrap_or(&prep).factor().ok_or_else(singular)?.sparse_inverse();
+        Ok(Engine { model, topology, prep, loaded, case, v0, inverse, units })
     }
 
     fn net(&self) -> &Network {
         &self.prep.network
     }
 
-    /// Solve for one column of `Y⁻¹` into `x`.
-    fn column(&self, pin: usize, x: &mut Vec<C>) {
-        x.clear();
-        x.resize(self.prep.size(), C::new(0.0, 0.0));
-        x[pin] = C::new(1.0, 0.0);
-        if let Some(f) = self.prep.factor() {
+    /// Voltages of free pins from the currents into them, with every source and machine EMF
+    /// shorted: `x ← Y⁻¹·x`.
+    fn solve(&self, x: &mut [C]) {
+        if let Some(f) = self.loaded.as_ref().unwrap_or(&self.prep).factor() {
             f.solve_vec(x);
         }
     }
+
+    /// The converters and their currents per connection (per unit).
+    fn converters(&self) -> impl Iterator<Item = (&Unit, &[C])> {
+        self.units.iter().filter_map(|u| match &u.feed {
+            Feed::Source(i) => Some((u, i.as_slice())),
+            Feed::Machine(_) => None,
+        })
+    }
+}
+
+/// The contributing units of a network. A converter's currents are the positive-sequence set
+/// in phase with its no-load voltage; a unit on fewer than three phases takes the direction of
+/// each connection's own voltage.
+fn units(model: &Model, net: &Network, case: &Case, v0: &[C], shunts: &[Shunt]) -> Vec<Unit> {
+    let a = C::from_polar(1.0, 2.0 * core::f64::consts::FRAC_PI_3);
+    let data: std::collections::HashMap<Id, &crate::model::Load> =
+        model.loads.iter().chain(&model.generators).map(|l| (l.id, l)).collect();
+    let machines: std::collections::HashMap<Id, &Shunt> = shunts.iter().map(|s| (s.id, s)).collect();
+    let volt = |p| crate::solve::pin_voltage(p, v0, &case.fixed);
+    let mut out = Vec::new();
+    for unit in net.appliances.iter().filter(|u| u.energized && !u.injections.is_empty()) {
+        let Some((l, sn)) = data.get(&unit.id).and_then(|l| Some((l, l.sn?.0))) else { continue };
+        let Some(injections) = net.injections.get(unit.injections.clone()) else { continue };
+        let feed = match l.short_circuit {
+            Some(ShortCircuitModel::Converter { k }) => {
+                let turn = |at: Terminal| a.powu(at.phase_index().unwrap_or(0) as u32);
+                let across: Vec<C> = injections.iter().map(|j| volt(j.from) - volt(j.to)).collect();
+                let set: C = injections.iter().zip(&across).map(|(j, u)| u * turn(j.at.0)).sum();
+                let direction = |u: C| if u.norm() > 0.0 { u / u.norm() } else { C::new(0.0, 0.0) };
+                let n = injections.len() as f64;
+                Feed::Source(
+                    injections
+                        .iter()
+                        .zip(&across)
+                        .map(|(j, &u)| {
+                            let u = if injections.len() == 3 { set * turn(j.at.0).conj() } else { u };
+                            direction(u) * (k * sn / (n * S_BASE * j.vn))
+                        })
+                        .collect(),
+                )
+            }
+            Some(_) => {
+                let Some(shunt) = machines.get(&unit.id) else { continue };
+                let base = model.nodes.iter().find(|n| n.id == unit.node).map_or(1.0, |n| n.u_rated.0);
+                Feed::Machine(C::new(shunt.g1.0, shunt.b1.0) * (base * base / 3.0 / S_BASE))
+            }
+            None => continue,
+        };
+        out.push(Unit { connections: unit.injections.clone(), feed });
+    }
+    out
 }
 
 /// The conductors of a node as the network sees them.
@@ -551,19 +745,30 @@ fn thevenin(engine: &Engine, site: &Site, scratch: &mut SparseScratch) -> Dense 
     z
 }
 
-/// The full columns of `Y⁻¹` of a site's conductors (empty for a fixed conductor).
-fn columns(engine: &Engine, site: &Site) -> Vec<Vec<C>> {
+/// Per converter, the voltages (per unit) its currents cause at a site's conductors with the
+/// sources shorted. `Y` is symmetric in the phase frame, so one solve per conductor serves
+/// every converter.
+fn raised(engine: &Engine, site: &Site) -> Vec<Vec<C>> {
+    let mut out: Vec<Vec<C>> =
+        engine.converters().map(|_| vec![C::new(0.0, 0.0); site.terminals.len()]).collect();
+    if out.is_empty() {
+        return out;
+    }
+    let net = engine.net();
     let mut x = Vec::new();
-    site.terminals
-        .iter()
-        .map(|&(_, pin)| match pin {
-            Pin::Free(p) => {
-                engine.column(p, &mut x);
-                x.clone()
-            }
-            _ => Vec::new(),
-        })
-        .collect()
+    for (k, &(_, pin)) in site.terminals.iter().enumerate() {
+        let Pin::Free(p) = pin else { continue };
+        x.clear();
+        x.resize(engine.prep.size(), C::new(0.0, 0.0));
+        x[p] = C::new(1.0, 0.0);
+        engine.solve(&mut x);
+        let z = |pin: Pin| if let Pin::Free(i) = pin { x[i] } else { C::new(0.0, 0.0) };
+        for (w, (unit, currents)) in out.iter_mut().zip(engine.converters()) {
+            let connections = net.injections.get(unit.connections.clone()).unwrap_or_default();
+            w[k] = connections.iter().zip(currents).map(|(c, i)| (z(c.from) - z(c.to)) * i).sum();
+        }
+    }
+    out
 }
 
 /// The pre-fault voltages of a site's conductors: the no-load state scaled to `c` (per unit).
@@ -584,13 +789,13 @@ fn prefault(engine: &Engine, site: &Site, c: f64) -> Option<Vec<C>> {
         .then(|| site.terminals.iter().map(|&(_, p)| volt(p) * (c / mean)).collect())
 }
 
-/// Currents into the fault (per unit) of the conductors `idx` of a Thevenin matrix `z`:
-/// `(Z_TT + Z_c)·I + V_s = E_T`, with `V_s = Z_e·ΣI` when earthed, else `ΣI = 0`. The fault
+/// The matrix `G` of a fault at the conductors `idx` of a Thevenin matrix `z`, whose currents
+/// into the fault are `I = G·E_T` (per unit): `(Z_TT + Z_c)·I + V_s = E_T`, with `V_s = Z_e·ΣI` when earthed, else `ΣI = 0`. The fault
 /// impedance `Z_f` lies where the textbook fault models put it (Grainger & Stevenson 1994,
 /// *Power System Analysis*, unsymmetrical faults): an earth fault joins its conductors and
 /// earths them through `Z_e = Z_f`; two conductors meet through `Z_f` (`Z_c = Z_f/2` each);
 /// three or more meet at a star point through `Z_c = Z_f` each.
-fn fault_currents(z: &Dense, e: &[C], idx: &[usize], zf: C, earth: bool) -> Option<Vec<C>> {
+fn fault_matrix(z: &Dense, idx: &[usize], zf: C, earth: bool) -> Option<Dense> {
     let m = idx.len();
     let (zc, ze) = match (earth, m) {
         (true, _) => (C::new(0.0, 0.0), zf),
@@ -608,16 +813,35 @@ fn fault_currents(z: &Dense, e: &[C], idx: &[usize], zf: C, earth: bool) -> Opti
         a.set(m, r, if earth { -ze } else { one });
     }
     a.set(m, m, if earth { one } else { C::new(0.0, 0.0) });
-    let inv = a.inverse()?;
+    a.inverse()
+}
+
+/// `I = G·E_T`.
+fn fault_currents(g: &Dense, e: &[C], idx: &[usize]) -> Option<Vec<C>> {
     let currents: Vec<C> =
-        (0..m).map(|r| idx.iter().enumerate().map(|(s, &i)| inv.get(r, s) * e[i]).sum()).collect();
+        (0..idx.len()).map(|r| idx.iter().enumerate().map(|(s, &i)| g.get(r, s) * e[i]).sum()).collect();
     currents.iter().all(|c| c.re.is_finite() && c.im.is_finite()).then_some(currents)
 }
 
-/// `κ` from the fault loop impedance at the equivalent frequency (method C).
-fn kappa(e_loop: C, i_c: C) -> f64 {
-    let z = e_loop / i_c;
-    let rx = if z.im > 0.0 { z.re / z.im * EQUIVALENT_FREQUENCY } else { f64::INFINITY };
+/// The voltage that drives faulted conductor `k`: to earth in an earth fault, to the other
+/// conductor in a phase-to-neutral one, else to the star point of the faulted conductors.
+fn driving(site: &Site, e: &[C], fault: &Evaluated, earth: bool) -> C {
+    let at = e[fault.idx[fault.reported]];
+    let neutral = fault.idx.iter().find(|&&i| site.terminals[i].0 == Terminal::N);
+    let mean = || fault.idx.iter().map(|&i| e[i]).sum::<C>() / fault.idx.len() as f64;
+    match (earth, neutral) {
+        (true, _) => at,
+        (false, Some(&n)) if fault.idx.len() == 2 => at - e[n],
+        (false, _) => at - mean(),
+    }
+}
+
+/// `κ` from the fault impedance at the equivalent frequency (method C). The magnitude of the
+/// reactance counts, so a capacitive impedance (an equivalent branch with negative reactance)
+/// does not lower the peak.
+fn kappa(z: C) -> f64 {
+    let x = z.im.abs();
+    let rx = if x > 0.0 { z.re / x * EQUIVALENT_FREQUENCY } else { f64::INFINITY };
     1.02 + 0.98 * (-3.0 * rx).exp()
 }
 
@@ -634,15 +858,35 @@ struct Evaluated {
     terminals: TerminalSet,
     /// Index into the site's conductors per faulted conductor.
     idx: Vec<usize>,
+    matrix: Dense,
+    /// Currents that the voltage sources and machines drive (per unit).
     currents: Vec<C>,
     /// The reported conductor (position in `idx`) and its current magnitude (A).
     reported: usize,
     ik: f64,
+    /// The part of `ik` that converters add.
+    converters: f64,
+}
+
+/// What is reported of an evaluated fault (A, Ω).
+struct Reported {
+    terminals: TerminalSet,
+    ik: f64,
+    ip: f64,
+    ith: f64,
+    zk: C,
+}
+
+/// What feeds a fault at a site: its Thevenin matrix, the pre-fault voltages and what each
+/// converter adds to them ([`raised`]).
+struct Infeed {
+    z: Dense,
+    e: Vec<C>,
+    raised: Vec<Vec<C>>,
 }
 
 fn evaluate(
-    z: &Dense,
-    e: &[C],
+    infeed: &Infeed,
     site: &Site,
     set: TerminalSet,
     earth: bool,
@@ -654,25 +898,34 @@ fn evaluate(
     if idx.len() != set.len() {
         return Ok(None);
     }
-    let currents = fault_currents(z, e, &idx, zf, earth).ok_or_else(|| no_path(site.node))?;
+    let Infeed { z, e, raised } = infeed;
+    let matrix = fault_matrix(z, &idx, zf, earth).ok_or_else(|| no_path(site.node))?;
+    let currents = fault_currents(&matrix, e, &idx).ok_or_else(|| no_path(site.node))?;
     let unit = S_BASE / site.base;
     let phase = |k: usize| site.terminals[idx[k]].0.phase_index().is_some();
-    let mut best: Option<(usize, f64)> = None;
+    let mut best: Option<(usize, f64, f64)> = None;
     for (k, i) in currents.iter().enumerate() {
         if !phase(k) {
             continue;
         }
-        let a = i.norm() * unit;
-        let better = best.is_none_or(|(_, b)| beats(a, b, case));
+        let added = raised.iter().map(|w| transferred(&matrix, k, w, &idx).norm()).sum::<f64>() * unit;
+        let a = i.norm() * unit + added;
+        let better = best.is_none_or(|(_, b, _)| beats(a, b, case));
         if better {
-            best = Some((k, a));
+            best = Some((k, a, added));
         }
     }
-    let Some((reported, ik)) = best else { return Ok(None) };
+    let Some((reported, ik, converters)) = best else { return Ok(None) };
     if !(ik.is_finite() && ik > 0.0) {
         return Err(no_path(site.node));
     }
-    Ok(Some(Evaluated { terminals: set, idx, currents, reported, ik }))
+    Ok(Some(Evaluated { terminals: set, idx, matrix, currents, reported, ik, converters }))
+}
+
+/// The current of faulted conductor `k` that the voltages `w` at the site drive: a row of
+/// `G·w`.
+fn transferred(g: &Dense, k: usize, w: &[C], idx: &[usize]) -> C {
+    idx.iter().enumerate().map(|(s, &i)| g.get(k, s) * w[i]).sum()
 }
 
 /// Whether current `a` is worse than `b` for the case; currents within rounding (1e-9
@@ -704,15 +957,25 @@ pub(crate) struct ShortCircuit<'a> {
 }
 
 impl<'a> ShortCircuit<'a> {
-    pub(crate) fn new(model: &Model, options: &'a ShortCircuitOptions) -> Result<ShortCircuit<'a>, Error> {
+    /// `zero`: whether a fault can carry zero-sequence current.
+    pub(crate) fn new(
+        model: &Model,
+        options: &'a ShortCircuitOptions,
+        zero: bool,
+    ) -> Result<ShortCircuit<'a>, Error> {
         let problems = options.problems(model);
         if !problems.is_empty() {
             return Err(Error::Invalid(problems));
         }
+        let engine = |scale| {
+            let m = options.model(model, scale, zero);
+            let shunts = machines(options, &m, scale);
+            Engine::new(m, shunts)
+        };
         Ok(ShortCircuit {
             options,
-            main: Engine::new(options.model(model, 1.0))?,
-            equivalent: Engine::new(options.model(model, EQUIVALENT_FREQUENCY))?,
+            main: engine(1.0)?,
+            equivalent: engine(EQUIVALENT_FREQUENCY)?,
             frequency: model.frequency_hz,
         })
     }
@@ -721,28 +984,26 @@ impl<'a> ShortCircuit<'a> {
         C::new(self.options.fault_r_ohm, self.options.fault_x_ohm) * S_BASE / (base * base)
     }
 
-    /// `i_p` and `I_th` of an evaluated fault.
-    fn peak(
+    /// The reported quantities of an evaluated fault.
+    fn reported(
         &self,
         site: &Site,
         z_c: &Dense,
         e: &[C],
         fault: &Evaluated,
         earth: bool,
-    ) -> Result<(f64, f64), Error> {
+    ) -> Result<Reported, Error> {
         let zf = self.zf(site.base);
         let zf = C::new(zf.re, zf.im * EQUIVALENT_FREQUENCY);
-        let i_c = fault_currents(z_c, e, &fault.idx, zf, earth).ok_or_else(|| no_path(site.node))?;
-        let star = if earth {
-            C::new(0.0, 0.0)
-        } else {
-            fault.idx.iter().map(|&i| e[i]).sum::<C>() / fault.idx.len() as f64
-        };
-        let k = fault.reported;
-        let kappa = kappa(e[fault.idx[k]] - star, i_c[k]);
-        let ip = kappa * 2f64.sqrt() * fault.ik;
+        let i_c = fault_matrix(z_c, &fault.idx, zf, earth)
+            .and_then(|g| fault_currents(&g, e, &fault.idx))
+            .ok_or_else(|| no_path(site.node))?;
+        let (k, u) = (fault.reported, driving(site, e, fault, earth));
+        let kappa = kappa(u / i_c[k]);
+        let ip = 2f64.sqrt() * (kappa * (fault.ik - fault.converters) + fault.converters);
         let ith = fault.ik * thermal(kappa, self.frequency, self.options.duration_s);
-        Ok((ip, ith))
+        let zk = u / fault.currents[k] * (site.base * site.base / S_BASE);
+        Ok(Reported { terminals: fault.terminals, ik: fault.ik, ip, ith, zk })
     }
 
     /// The table over the requested nodes.
@@ -758,36 +1019,37 @@ impl<'a> ShortCircuit<'a> {
         });
         let mut table = ShortCircuitTable::default();
         for rows in rows {
-            for (node, kind, terminals, ik, ip, ith) in rows? {
+            for (node, kind, r) in rows? {
                 table.node.push(node);
                 table.kind.push(kind);
-                table.terminals.push(terminals);
-                table.ik.push(ik);
-                table.ip.push(ip);
-                table.ith.push(ith);
+                table.terminals.push(r.terminals);
+                table.ik.push(r.ik);
+                table.ip.push(r.ip);
+                table.ith.push(r.ith);
+                table.rk.push(r.zk.re);
+                table.xk.push(r.zk.im);
             }
         }
         Ok(table)
     }
 
-    #[allow(clippy::type_complexity)]
     fn node_rows(
         &self,
         net: &Network,
         node: Id,
         scratch: &mut SparseScratch,
-    ) -> Result<Vec<(Id, FaultKind, TerminalSet, f64, f64, f64)>, Error> {
+    ) -> Result<Vec<(Id, FaultKind, Reported)>, Error> {
         let Some(site) = site(net, node) else { return Ok(Vec::new()) };
         let c = self.options.c(site.base * 3f64.sqrt());
         let e = prefault(&self.main, &site, c).ok_or_else(|| no_path(node))?;
-        let z = thevenin(&self.main, &site, scratch);
         let z_c = thevenin(&self.equivalent, &site, scratch);
+        let infeed = Infeed { z: thevenin(&self.main, &site, scratch), raised: raised(&self.main, &site), e };
         let zf = self.zf(site.base);
         let mut rows = Vec::new();
         for &kind in &self.options.kinds {
             let mut best: Option<Evaluated> = None;
             for set in kind.choices() {
-                let Some(f) = evaluate(&z, &e, &site, set, kind.earthed(), zf, self.options.case)? else {
+                let Some(f) = evaluate(&infeed, &site, set, kind.earthed(), zf, self.options.case)? else {
                     continue;
                 };
                 let better = best.as_ref().is_none_or(|b| beats(f.ik, b.ik, self.options.case));
@@ -796,8 +1058,7 @@ impl<'a> ShortCircuit<'a> {
                 }
             }
             if let Some(f) = best {
-                let (ip, ith) = self.peak(&site, &z_c, &e, &f, kind.earthed())?;
-                rows.push((node, kind, f.terminals, f.ik, ip, ith));
+                rows.push((node, kind, self.reported(&site, &z_c, &infeed.e, &f, kind.earthed())?));
             }
         }
         Ok(rows)
@@ -859,16 +1120,45 @@ impl<'a> ShortCircuit<'a> {
         let c = self.options.c(site.base * 3f64.sqrt());
         let e = prefault(&self.main, &site, c).ok_or_else(|| no_path(fault.node))?;
         let mut scratch = SparseScratch::default();
-        let z = thevenin(&self.main, &site, &mut scratch);
         let z_c = thevenin(&self.equivalent, &site, &mut scratch);
-        let columns = columns(&self.main, &site);
-        let evaluated =
-            evaluate(&z, &e, &site, fault.terminals, fault.earth, self.zf(site.base), FaultCase::Max)?
-                .ok_or_else(|| no_path(fault.node))?;
-        let (ip, ith) = self.peak(&site, &z_c, &e, &evaluated, fault.earth)?;
+        let infeed =
+            Infeed { z: thevenin(&self.main, &site, &mut scratch), raised: raised(&self.main, &site), e };
+        let (set, zf) = (fault.terminals, self.zf(site.base));
+        let evaluated = evaluate(&infeed, &site, set, fault.earth, zf, FaultCase::Max)?
+            .ok_or_else(|| no_path(fault.node))?;
+        let reported = self.reported(&site, &z_c, &infeed.e, &evaluated, fault.earth)?;
 
-        // The state: the scaled no-load voltages plus the change the fault currents cause.
-        let scale = e
+        // Every converter at the angle that adds its full share to the reported current.
+        let unit_vector = |c: C| if c.norm() > 0.0 { c / c.norm() } else { C::new(1.0, 0.0) };
+        let towards = unit_vector(evaluated.currents[evaluated.reported]);
+        let mut e_total = infeed.e.clone();
+        let mut into = vec![C::new(0.0, 0.0); self.main.prep.size()];
+        let mut inject = |pin: Pin, i: C| {
+            if let Pin::Free(p) = pin {
+                into[p] += i;
+            }
+        };
+        let mut drawn = vec![C::new(0.0, 0.0); net.injections.len()];
+        for (w, (unit, currents)) in infeed.raised.iter().zip(self.main.converters()) {
+            let share = transferred(&evaluated.matrix, evaluated.reported, w, &evaluated.idx);
+            let turn = towards / unit_vector(share);
+            e_total.iter_mut().zip(w).for_each(|(e, w)| *e += w * turn);
+            for (k, i) in unit.connections.clone().zip(currents) {
+                let Some(c) = net.injections.get(k) else { continue };
+                inject(c.from, i * turn);
+                inject(c.to, -i * turn);
+                drawn[k] = -i * turn;
+            }
+        }
+        let currents =
+            fault_currents(&evaluated.matrix, &e_total, &evaluated.idx).ok_or_else(|| no_path(fault.node))?;
+        for (&i, &current) in evaluated.idx.iter().zip(&currents) {
+            inject(site.terminals[i].1, -current);
+        }
+
+        // The state: the scaled no-load voltages plus the change these currents cause.
+        let scale = infeed
+            .e
             .iter()
             .zip(&site.terminals)
             .find_map(|(&ev, &(_, p))| match p {
@@ -876,15 +1166,21 @@ impl<'a> ShortCircuit<'a> {
                 _ => None,
             })
             .unwrap_or(1.0);
-        let mut v: Vec<C> = self.main.v0.iter().map(|&v| v * scale).collect();
-        for (&i, current) in evaluated.idx.iter().zip(&evaluated.currents) {
-            if let Some(col) = columns.get(i).filter(|c| !c.is_empty()) {
-                for (vk, zk) in v.iter_mut().zip(col) {
-                    *vk -= zk * current;
-                }
+        self.main.solve(&mut into);
+        let change = into;
+        let v: Vec<C> = self.main.v0.iter().zip(&change).map(|(&v, d)| v * scale + d).collect();
+        let shift = |pin: Pin| if let Pin::Free(i) = pin { change[i] } else { C::new(0.0, 0.0) };
+        // A machine draws `y·(V − E)`, with its star point free.
+        for unit in &self.main.units {
+            let Feed::Machine(y) = unit.feed else { continue };
+            let Some(connections) = net.injections.get(unit.connections.clone()) else { continue };
+            let star = connections.iter().map(|c| shift(c.from)).sum::<C>() / connections.len() as f64;
+            for (k, c) in unit.connections.clone().zip(connections) {
+                drawn[k] = y * (shift(c.from) - star);
             }
         }
         let mut case = self.main.case.clone();
+        case.drawn = Some(drawn);
         case.fixed.iter_mut().for_each(|f| *f *= scale);
         let t = crate::results::tables(net, model, &self.main.topology, &case, &v);
         let unit = S_BASE / site.base;
@@ -906,12 +1202,13 @@ impl<'a> ShortCircuit<'a> {
             currents: evaluated
                 .idx
                 .iter()
-                .zip(&evaluated.currents)
+                .zip(&currents)
                 .map(|(&i, &current)| (site.terminals[i].0, current * unit))
                 .collect(),
-            ik: evaluated.ik,
-            ip,
-            ith,
+            ik: reported.ik,
+            ip: reported.ip,
+            ith: reported.ith,
+            zk: reported.zk,
         })
     }
 }

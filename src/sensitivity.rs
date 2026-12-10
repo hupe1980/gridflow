@@ -11,12 +11,13 @@
 //!
 //! The added power is a constant-power load, wye to the node's neutral (to earth without
 //! one), on one phase or spread evenly over the node's phases, as in hosting capacity.
-//! Inverter controls respond through their derivatives in `J`; tap positions are held.
+//! Inverter controls respond through their derivatives in `J`, held voltages stay held while
+//! their generator is within its limits; tap positions are held.
 
 use crate::error::{Error, Problem};
 use crate::hosting::{phase_rows, site_problems};
 use crate::model::{ElementKind, Id, Terminal};
-use crate::network::{Pin, S_BASE};
+use crate::network::{Pin, S_BASE, hold};
 use crate::results::loading_slopes;
 use crate::solve::{Options, Symmetry, newton, pin_voltage};
 use crate::{Complex64 as C, Grid, Solution};
@@ -175,6 +176,7 @@ pub(crate) fn sensitivities(grid: &Grid, options: &SensitivityOptions) -> Result
 
     // The Jacobian at the solution, factorized once.
     let n = prep.size();
+    let unknowns = newton::size(prep);
     let singular = || Error::Unsupported {
         what:
             "sensitivities at an operating point whose Jacobian is singular (at the voltage-collapse point)"
@@ -185,7 +187,16 @@ pub(crate) fn sensitivities(grid: &Grid, options: &SensitivityOptions) -> Result
     } else {
         let pattern = prep.jacobian().ok_or_else(singular)?;
         let mut values = Vec::new();
-        newton::values_at(prep, case, x, &newton::admittance_values(prep), &mut Vec::new(), &mut values);
+        let targets = hold::targets(net, &case.set, &case.status)?;
+        newton::values_at(
+            prep,
+            case,
+            &targets,
+            x,
+            &newton::admittance_values(prep),
+            &mut Vec::new(),
+            &mut values,
+        );
         Some(pattern.factor(&values).map_err(|_| singular())?)
     };
 
@@ -219,12 +230,12 @@ pub(crate) fn sensitivities(grid: &Grid, options: &SensitivityOptions) -> Result
                 .chunks(SITES)
                 .flat_map(|chunk| {
                     let cols = 2 * chunk.len();
-                    let mut rhs = vec![0.0f64; 2 * n * cols];
+                    let mut rhs = vec![0.0f64; unknowns * cols];
                     for (k, &s) in chunk.iter().enumerate() {
                         for &(from, to, i) in &probes[s] {
                             // Per watt: `i`; per var: `conj(j)·i = −j·i`.
                             for (c, di) in [(2 * k, i), (2 * k + 1, C::new(i.im, -i.re))] {
-                                let col = &mut rhs[c * 2 * n..(c + 1) * 2 * n];
+                                let col = &mut rhs[c * unknowns..(c + 1) * unknowns];
                                 if let Pin::Free(a) = from {
                                     col[2 * a] -= di.re;
                                     col[2 * a + 1] -= di.im;
@@ -237,7 +248,7 @@ pub(crate) fn sensitivities(grid: &Grid, options: &SensitivityOptions) -> Result
                         }
                     }
                     if let Some(f) = &factor {
-                        f.solve(MatMut::from_column_major_slice_mut(&mut rhs, 2 * n, cols));
+                        f.solve(MatMut::from_column_major_slice_mut(&mut rhs, unknowns, cols));
                     }
                     if rhs.iter().any(|v| !v.is_finite()) {
                         return vec![None; chunk.len()];
@@ -249,7 +260,7 @@ pub(crate) fn sensitivities(grid: &Grid, options: &SensitivityOptions) -> Result
                         .map(|(k, _)| {
                             let mut out: Columns = Default::default();
                             for (which, c) in [(0, 2 * k), (1, 2 * k + 1)] {
-                                let col = &rhs[c * 2 * n..(c + 1) * 2 * n];
+                                let col = &rhs[c * unknowns..(c + 1) * unknowns];
                                 for (i, d) in dv.iter_mut().enumerate() {
                                     *d = C::new(col[2 * i], col[2 * i + 1]);
                                 }

@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 
-{% block head_title %}{{ section.title }} · {{ config.title }}{% endblock %}
+{% block head_title %}{{ section.extra.head_title | default(value=section.title) }} · {{ config.title }}{% endblock %}
 {% block head_description %}{{ section.description }}{% endblock %}
 {% block head_canonical %}{{ section.permalink }}{% endblock %}
-{% block head_og_title %}{{ section.title }} · {{ config.title }}{% endblock %}
+{% block head_og_title %}{{ section.extra.head_title | default(value=section.title) }} · {{ config.title }}{% endblock %}
 {% block head_og_description %}{{ section.description }}{% endblock %}
 {% block head_og_url %}{{ section.permalink }}{% endblock %}
-{% block head_tw_title %}{{ section.title }} · {{ config.title }}{% endblock %}
+{% block head_tw_title %}{{ section.extra.head_title | default(value=section.title) }} · {{ config.title }}{% endblock %}
 {% block head_tw_description %}{{ section.description }}{% endblock %}
 
 {% block structured_data %},

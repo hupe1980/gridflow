@@ -7,7 +7,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title>{% block head_title %}{{ config.title }}: power flow and state estimation for distribution grids{% endblock %}</title>
+<title>{% block head_title %}{{ config.title }}: power flow for distribution grids in Rust and Python{% endblock %}</title>
 <meta name="description" content="{% block head_description %}{{ config.description }}{% endblock %}">
 <link rel="canonical" href="{% block head_canonical %}{{ config.base_url }}/{% endblock %}">
 <meta name="color-scheme" content="light dark">
@@ -20,7 +20,7 @@
     platforms ignore SVG. -#}
 <meta property="og:type" content="{% block head_og_type %}website{% endblock %}">
 <meta property="og:site_name" content="{{ config.title }}">
-<meta property="og:title" content="{% block head_og_title %}{{ config.title }}: power flow and state estimation for distribution grids in Rust and Python{% endblock %}">
+<meta property="og:title" content="{% block head_og_title %}{{ config.title }}: power flow for distribution grids in Rust and Python{% endblock %}">
 <meta property="og:description" content="{% block head_og_description %}{{ config.description }}{% endblock %}">
 <meta property="og:url" content="{% block head_og_url %}{{ config.base_url }}/{% endblock %}">
 <meta property="og:locale" content="en_US">
@@ -29,7 +29,7 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="gridflow: power flow, state estimation, short circuit, hosting capacity, operating envelopes, N-1 and sensitivities for distribution grids">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="{% block head_tw_title %}{{ config.title }}: power flow and state estimation for distribution grids in Rust and Python{% endblock %}">
+<meta name="twitter:title" content="{% block head_tw_title %}{{ config.title }}: power flow for distribution grids in Rust and Python{% endblock %}">
 <meta name="twitter:image" content="{{ get_url(path='og.png') }}">
 <meta name="twitter:description" content="{% block head_tw_description %}{{ config.description }}{% endblock %}">
 
@@ -68,8 +68,8 @@
       "downloadUrl": [{{ config.extra.crates_io | json_encode | safe }}, {{ config.extra.pypi | json_encode | safe }}],
       "softwareHelp": {{ get_url(path='@/docs/_index.md') | json_encode | safe }},
       "sameAs": [{{ config.extra.repository | json_encode | safe }}, {{ config.extra.docs_rs | json_encode | safe }}],
-      "keywords": "power flow, load flow, distribution grid, low voltage, medium voltage, three-phase unbalanced, four-wire, neutral, time series, hosting capacity, dynamic operating envelopes, DOE, flexible exports, § 14a EnWG, N-1, contingency analysis, switching, voltage sensitivity, sensitivity matrix, inverter control, Q(U), P(U), EN 50549, VDE-AR-N 4105, VDE-AR-N 4110, EN 50160, voltage rise, on-load tap changer, OLTC, regulated distribution transformer, state estimation, smart meter, bad data detection, weighted least squares, short circuit, IEC 60909, fault current, protection, pandapower, runpp, Power Grid Model, OpenDSS, command line, CLI, Rust, Python",
-      "featureList": ["Power flow: symmetric and three-phase unbalanced, three- and four-wire, radial and meshed", "Time-series batches on all cores", "State estimation by weighted least squares with bad-data detection", "IEC 60909 short circuit", "Hosting capacity per node", "Dynamic operating envelopes per forecast step", "N-1 contingency analysis on each outage's own topology", "Voltage and loading sensitivities", "Q(U), P(U) and cos φ(P) inverter control", "On-load tap changers", "Power Grid Model input", "pandapower networks and a drop-in runpp", "Command line"]
+      "keywords": "power flow, load flow, distribution grid, low voltage, medium voltage, three-phase unbalanced, four-wire, neutral, time series, hosting capacity, dynamic operating envelopes, DOE, flexible exports, § 14a EnWG, N-1, contingency analysis, switching, voltage sensitivity, sensitivity matrix, inverter control, Q(U), P(U), EN 50549, VDE-AR-N 4105, VDE-AR-N 4110, EN 50160, voltage rise, on-load tap changer, OLTC, regulated distribution transformer, state estimation, smart meter, bad data detection, weighted least squares, short circuit, IEC 60909, fault current, protection, pandapower, runpp, run_timeseries, SimBench, Power Grid Model, OpenDSS, command line, CLI, Rust, Python",
+      "featureList": ["Power flow: symmetric and three-phase unbalanced, three- and four-wire, radial and meshed", "Time-series batches on all cores", "State estimation by weighted least squares with bad-data detection", "IEC 60909 short circuit with inverter and machine contributions", "Hosting capacity per node", "Dynamic operating envelopes per forecast step", "N-1 contingency analysis on each outage's own topology", "Voltage and loading sensitivities", "Q(U), P(U) and cos φ(P) inverter control", "Generators that hold a voltage within reactive limits (PV nodes)", "On-load tap changers", "Power Grid Model input", "pandapower and SimBench networks, a drop-in runpp, run_timeseries and calc_sc", "Command line"]
     },
     {
       "@type": "SoftwareSourceCode",

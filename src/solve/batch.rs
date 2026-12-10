@@ -37,6 +37,9 @@ pub struct Profile {
     pub p_w: Option<Vec<f64>>,
     /// Reactive power (var), shaped like `p_w`.
     pub q_var: Option<Vec<f64>>,
+    /// Voltage set point (per unit) of a generator that holds a voltage: one value per
+    /// scenario.
+    pub u_pu: Option<Vec<f64>>,
 }
 
 impl Profile {
@@ -64,6 +67,13 @@ impl Profile {
     #[must_use]
     pub fn q_var(mut self, values: Vec<f64>) -> Profile {
         self.q_var = Some(values);
+        self
+    }
+
+    /// Set the voltage set point (per unit) per scenario of a generator that holds a voltage.
+    #[must_use]
+    pub fn u_pu(mut self, values: Vec<f64>) -> Profile {
+        self.u_pu = Some(values);
         self
     }
 }
@@ -309,6 +319,7 @@ impl Batch {
             status: p.status.as_deref().map(flags),
             p_w: p.p_w.as_deref().map(pick),
             q_var: p.q_var.as_deref().map(pick),
+            u_pu: p.u_pu.as_deref().map(pick),
         };
         Batch {
             scenarios: scenarios.len(),
@@ -410,6 +421,8 @@ struct Slot {
     p: Vec<f64>,
     q: Vec<f64>,
     status: bool,
+    /// Its set point in the grid, when it holds a voltage.
+    set: Option<f64>,
 }
 
 /// A source profile resolved against the network.
@@ -496,7 +509,12 @@ impl Plan {
                 let phases = phase_count(l, model, &nodes);
                 let sets_q = matches!(
                     l.control,
-                    Some(Control::CosPhi { .. } | Control::CosPhiP { .. } | Control::QU { .. })
+                    Some(
+                        Control::CosPhi { .. }
+                            | Control::CosPhiP { .. }
+                            | Control::QU { .. }
+                            | Control::Voltage { .. }
+                    )
                 );
                 if sets_q && profile.q_var.is_some() {
                     problems.push(problem(
@@ -505,6 +523,30 @@ impl Plan {
                         format!("{kind} {id} sets its reactive power by its control"),
                         "drop q_var from this profile",
                     ));
+                }
+                if let Some(u) = &profile.u_pu {
+                    if !generator || l.held_voltage().is_none() {
+                        problems.push(problem(
+                            "u_pu",
+                            "unused",
+                            format!("{kind} {id} does not hold a voltage"),
+                            "give the generator a voltage control in the grid, or drop u_pu",
+                        ));
+                    } else if u.len() != n {
+                        problems.push(problem(
+                            "u_pu",
+                            "wrong_length",
+                            format!("{} values for {n} scenarios", u.len()),
+                            "give one set point per scenario",
+                        ));
+                    } else if u.iter().any(|&u| u <= 0.0 || u.is_infinite()) {
+                        problems.push(problem(
+                            "u_pu",
+                            "not_positive",
+                            "a set point is not a positive number".into(),
+                            "give set points in per unit, e.g. 1.0; NaN keeps the grid's value",
+                        ));
+                    }
                 }
                 if profile.status.as_ref().is_some_and(|s| s.len() != n) {
                     problems.push(problem(
@@ -547,6 +589,7 @@ impl Plan {
                     p: appliance::split(&l.p, phases),
                     q: appliance::split(&l.q, phases),
                     status: l.status,
+                    set: l.held_voltage(),
                 });
             }
         }
@@ -784,6 +827,7 @@ impl Plan {
             for (k, case) in range.clone().zip(cases.iter_mut()) {
                 self.apply_slot(slot, injections.clone(), k, case);
             }
+            self.apply_set_points(slot, prep, range.clone(), &mut cases);
         }
         for (k, case) in range.zip(cases.iter_mut()) {
             if !self.slots.is_empty() {
@@ -831,6 +875,26 @@ impl Plan {
             }
         }
         changed
+    }
+
+    /// Apply the voltage set points of one generator profile to the cases of `range`.
+    fn apply_set_points(
+        &self,
+        slot: &Slot,
+        prep: &Prepared,
+        range: core::ops::Range<usize>,
+        cases: &mut [Case],
+    ) {
+        let profile = self.batch.generators.get(slot.profile).filter(|_| slot.generator);
+        let (Some(grid), Some(values)) = (slot.set, profile.and_then(|p| p.u_pu.as_ref())) else { return };
+        let member =
+            prep.network.holds.iter().flat_map(|h| &h.members).find(|m| m.appliance == slot.appliance);
+        let Some(member) = member else { return };
+        for (k, case) in range.zip(cases) {
+            if let Some(x) = case.set.get_mut(member.slot) {
+                *x = values.get(k).copied().filter(|u| !u.is_nan()).unwrap_or(grid);
+            }
+        }
     }
 
     /// Apply one load or generator profile to the case of scenario `k`.
@@ -973,8 +1037,10 @@ fn block(prep: &Prepared, cases: &[Case], options: &Options) -> Vec<Result<Conve
             })
             .collect();
     }
-    if options.method == Method::Newton {
-        return cases.iter().map(|c| newton_attempt(prep, c, options, Vec::new())).collect();
+    match super::newton_only(&prep.network, options) {
+        Err(e) => return cases.iter().map(|_| Err(e.clone())).collect(),
+        Ok(true) => return cases.iter().map(|c| newton_attempt(prep, c, options, Vec::new())).collect(),
+        Ok(false) => {}
     }
     let Some(factor) = prep.factor() else {
         return cases.iter().map(|c| super::run(prep, c, options)).collect();

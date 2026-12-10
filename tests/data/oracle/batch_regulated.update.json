@@ -1,0 +1,888 @@
+{
+  "version": "1.0",
+  "type": "update",
+  "is_batch": true,
+  "attributes": {},
+  "data": [
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 20984042.224090785, "q_specified": 8393616.8896363135},
+        {"id": 25, "status": 1, "p_specified": 26468612.689608756, "q_specified": 10587445.075843504},
+        {"id": 26, "status": 1, "p_specified": 8851269.4328304324, "q_specified": 3540507.7731321729},
+        {"id": 27, "status": 1, "p_specified": 3979349.2543688733, "q_specified": 1591739.7017475495},
+        {"id": 28, "status": 1, "p_specified": 9576673.6470787879, "q_specified": 3830669.4588315152},
+        {"id": 29, "status": 0, "p_specified": 7286956.622527455, "q_specified": 2914782.6490109819},
+        {"id": 30, "status": 0, "p_specified": 29464213.876606904, "q_specified": 11785685.55064276},
+        {"id": 31, "status": 1, "p_specified": 7500898.0539719332, "q_specified": 3000359.2215887737},
+        {"id": 32, "status": 1, "p_specified": 11972899.054834785, "q_specified": 4789159.6219339147}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0265435736079616}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0218789047046797},
+        {"id": 36, "u_ref": 1.0025699370686534},
+        {"id": 38, "u_ref": 0.99939837783564978},
+        {"id": 40, "u_ref": 0.99939837783564978}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 28095772.861255951, "q_specified": 11238309.144502381},
+        {"id": 25, "status": 1, "p_specified": 25520193.012802273, "q_specified": 10208077.20512091},
+        {"id": 26, "status": 1, "p_specified": 17922690.528797258, "q_specified": 7169076.2115189042},
+        {"id": 27, "status": 1, "p_specified": 14797771.71194477, "q_specified": 5919108.684777908},
+        {"id": 28, "status": 1, "p_specified": 14536542.465811716, "q_specified": 5814616.9863246875},
+        {"id": 29, "status": 1, "p_specified": 4062687.010289209, "q_specified": 1625074.8041156835},
+        {"id": 30, "status": 1, "p_specified": 35291633.79969693, "q_specified": 14116653.519878769},
+        {"id": 31, "status": 1, "p_specified": 8183088.5704019684, "q_specified": 3273235.428160788},
+        {"id": 32, "status": 1, "p_specified": 7476685.1086499877, "q_specified": 2990674.0434599952}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.97633021190534608}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0082294871704387},
+        {"id": 36, "u_ref": 1.0333369935308421},
+        {"id": 38, "u_ref": 1.0185374189364349},
+        {"id": 40, "u_ref": 1.0185374189364349}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 17007494.804828405, "q_specified": 6802997.9219313627},
+        {"id": 25, "status": 1, "p_specified": 30026749.290095184, "q_specified": 12010699.716038072},
+        {"id": 26, "status": 1, "p_specified": 8607701.6724950578, "q_specified": 3443080.6689980235},
+        {"id": 27, "status": 1, "p_specified": 22292508.501316838, "q_specified": 8917003.4005267359},
+        {"id": 28, "status": 1, "p_specified": 8179078.4325966919, "q_specified": 3271631.373038677},
+        {"id": 29, "status": 1, "p_specified": 27981687.601278752, "q_specified": 11192675.040511502},
+        {"id": 30, "status": 1, "p_specified": 31018611.951685958, "q_specified": 12407444.780674383},
+        {"id": 31, "status": 1, "p_specified": 14230274.512011312, "q_specified": 5692109.8048045253},
+        {"id": 32, "status": 1, "p_specified": 10067144.945292756, "q_specified": 4026857.9781171032}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.98408582768231367}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0270891646525542},
+        {"id": 36, "u_ref": 1.0058459398700013},
+        {"id": 38, "u_ref": 0.99740739619904728},
+        {"id": 40, "u_ref": 0.99740739619904728}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 18348347.236041084, "q_specified": 7339338.8944164347},
+        {"id": 25, "status": 1, "p_specified": 10806571.445776628, "q_specified": 4322628.5783106517},
+        {"id": 26, "status": 1, "p_specified": 17129752.123201843, "q_specified": 6851900.8492807383},
+        {"id": 27, "status": 1, "p_specified": 8509781.4915445503, "q_specified": 3403912.5966178207},
+        {"id": 28, "status": 1, "p_specified": 10930662.365874821, "q_specified": 4372264.9463499291},
+        {"id": 29, "status": 1, "p_specified": 5499891.3348648585, "q_specified": 2199956.5339459432},
+        {"id": 30, "status": 1, "p_specified": 13327086.46637832, "q_specified": 5330834.5865513273},
+        {"id": 31, "status": 1, "p_specified": 7697002.6967896316, "q_specified": 3078801.0787158529},
+        {"id": 32, "status": 1, "p_specified": 6285423.3036746439, "q_specified": 2514169.3214698578}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.97263949863967791}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.03696857014356},
+        {"id": 36, "u_ref": 1.01610590822269},
+        {"id": 38, "u_ref": 1.0305954619110369},
+        {"id": 40, "u_ref": 1.0305954619110369}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 10124178.838721752, "q_specified": 4049671.535488701},
+        {"id": 25, "status": 1, "p_specified": 9515935.5703941677, "q_specified": 3806374.228157667},
+        {"id": 26, "status": 1, "p_specified": 3317352.7865828895, "q_specified": 1326941.114633156},
+        {"id": 27, "status": 1, "p_specified": 10297933.761661498, "q_specified": 4119173.5046645999},
+        {"id": 28, "status": 1, "p_specified": 8191384.3976210877, "q_specified": 3276553.7590484354},
+        {"id": 29, "status": 0, "p_specified": 14120251.616025265, "q_specified": 5648100.6464101067},
+        {"id": 30, "status": 1, "p_specified": 35645220.100035369, "q_specified": 14258088.040014148},
+        {"id": 31, "status": 1, "p_specified": 3560315.1200459143, "q_specified": 1424126.0480183659},
+        {"id": 32, "status": 1, "p_specified": 15305223.980880149, "q_specified": 6122089.5923520597}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.97587403598615841}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 0.99261953800984626},
+        {"id": 36, "u_ref": 1.0078822300591386},
+        {"id": 38, "u_ref": 1.026193611794427},
+        {"id": 40, "u_ref": 1.026193611794427}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 12345166.56838592, "q_specified": 4938066.6273543676},
+        {"id": 25, "status": 1, "p_specified": 4661188.0228001354, "q_specified": 1864475.2091200543},
+        {"id": 26, "status": 1, "p_specified": 16636744.61669999, "q_specified": 6654697.8466799967},
+        {"id": 27, "status": 1, "p_specified": 11975900.90058898, "q_specified": 4790360.3602355924},
+        {"id": 28, "status": 1, "p_specified": 15000072.491234014, "q_specified": 6000028.9964936068},
+        {"id": 29, "status": 1, "p_specified": 23122827.329324339, "q_specified": 9249130.9317297358},
+        {"id": 30, "status": 1, "p_specified": 34594723.13063328, "q_specified": 13837889.252253311},
+        {"id": 31, "status": 1, "p_specified": 10890754.60058655, "q_specified": 4356301.8402346205},
+        {"id": 32, "status": 1, "p_specified": 9627777.8046307862, "q_specified": 3851111.121852315}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.98480569143736729}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0113790540345584},
+        {"id": 36, "u_ref": 0.99642323438894831},
+        {"id": 38, "u_ref": 1.01821087065487},
+        {"id": 40, "u_ref": 1.01821087065487}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 25043350.48070012, "q_specified": 10017340.192280049},
+        {"id": 25, "status": 1, "p_specified": 15351436.795758057, "q_specified": 6140574.7183032231},
+        {"id": 26, "status": 1, "p_specified": 18422748.857527897, "q_specified": 7369099.5430111596},
+        {"id": 27, "status": 1, "p_specified": 22389940.290102348, "q_specified": 8955976.1160409395},
+        {"id": 28, "status": 1, "p_specified": 6661730.8387180474, "q_specified": 2664692.3354872195},
+        {"id": 29, "status": 1, "p_specified": 21880148.793504328, "q_specified": 8752059.5174017306},
+        {"id": 30, "status": 1, "p_specified": 32710715.949549861, "q_specified": 13084286.379819945},
+        {"id": 31, "status": 1, "p_specified": 17526156.645074278, "q_specified": 7010462.6580297118},
+        {"id": 32, "status": 1, "p_specified": 11982130.977752356, "q_specified": 4792852.3911009422}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0454451761652357}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0399823561860089},
+        {"id": 36, "u_ref": 1.030018015704383},
+        {"id": 38, "u_ref": 0.99285255137787576},
+        {"id": 40, "u_ref": 0.99285255137787576}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 8627890.5483537912, "q_specified": 3451156.219341517},
+        {"id": 25, "status": 1, "p_specified": 11073875.982474823, "q_specified": 4429550.3929899298},
+        {"id": 26, "status": 1, "p_specified": 9528292.5026817843, "q_specified": 3811317.0010727136},
+        {"id": 27, "status": 1, "p_specified": 4542594.0676257964, "q_specified": 1817037.6270503185},
+        {"id": 28, "status": 1, "p_specified": 11205030.202741407, "q_specified": 4482012.0810965635},
+        {"id": 29, "status": 1, "p_specified": 5033856.7341325227, "q_specified": 2013542.6936530091},
+        {"id": 30, "status": 1, "p_specified": 20784716.745417926, "q_specified": 8313886.6981671695},
+        {"id": 31, "status": 1, "p_specified": 17527970.027557768, "q_specified": 7011188.011023107},
+        {"id": 32, "status": 1, "p_specified": 10900441.913801318, "q_specified": 4360176.765520527}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0015919001256717}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0249971018428499},
+        {"id": 36, "u_ref": 0.99744317307956043},
+        {"id": 38, "u_ref": 1.0313330379058712},
+        {"id": 40, "u_ref": 1.0313330379058712}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 8874617.7625466641, "q_specified": 3549847.105018666},
+        {"id": 25, "status": 1, "p_specified": 15226561.097917335, "q_specified": 6090624.4391669342},
+        {"id": 26, "status": 1, "p_specified": 7341264.2311900631, "q_specified": 2936505.6924760253},
+        {"id": 27, "status": 1, "p_specified": 7312715.7762746979, "q_specified": 2925086.3105098796},
+        {"id": 28, "status": 1, "p_specified": 5411662.891066853, "q_specified": 2164665.1564267413},
+        {"id": 29, "status": 1, "p_specified": 11322586.509903319, "q_specified": 4529034.603961328},
+        {"id": 30, "status": 1, "p_specified": 20522217.973707538, "q_specified": 8208887.1894830149},
+        {"id": 31, "status": 1, "p_specified": 6543395.4975753166, "q_specified": 2617358.1990301269},
+        {"id": 32, "status": 1, "p_specified": 15603255.416135689, "q_specified": 6241302.1664542761}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0183937729828032}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0355988261773159},
+        {"id": 36, "u_ref": 1.0380774747533739},
+        {"id": 38, "u_ref": 1.0228493245464951},
+        {"id": 40, "u_ref": 1.0228493245464951}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 0, "p_specified": 25117390.562537055, "q_specified": 10046956.225014823},
+        {"id": 25, "status": 1, "p_specified": 4611943.6301346952, "q_specified": 1844777.4520538782},
+        {"id": 26, "status": 1, "p_specified": 11046976.937626757, "q_specified": 4418790.7750507025},
+        {"id": 27, "status": 1, "p_specified": 16101014.210499721, "q_specified": 6440405.6841998883},
+        {"id": 28, "status": 1, "p_specified": 8281690.8732654629, "q_specified": 3312676.3493061853},
+        {"id": 29, "status": 1, "p_specified": 20260149.005830634, "q_specified": 8104059.6023322539},
+        {"id": 30, "status": 1, "p_specified": 11903195.111312231, "q_specified": 4761278.0445248922},
+        {"id": 31, "status": 1, "p_specified": 16560707.675900027, "q_specified": 6624283.0703600124},
+        {"id": 32, "status": 1, "p_specified": 22728982.869572025, "q_specified": 9091593.1478288118}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.9766150522605993}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0267164930752146},
+        {"id": 36, "u_ref": 1.0003929360723856},
+        {"id": 38, "u_ref": 1.0166913744699384},
+        {"id": 40, "u_ref": 1.0166913744699384}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 24403543.834223181, "q_specified": 9761417.5336892717},
+        {"id": 25, "status": 1, "p_specified": 20083613.030638542, "q_specified": 8033445.2122554174},
+        {"id": 26, "status": 1, "p_specified": 17728054.93900311, "q_specified": 7091221.9756012447},
+        {"id": 27, "status": 1, "p_specified": 17295038.433769472, "q_specified": 6918015.3735077893},
+        {"id": 28, "status": 1, "p_specified": 13517721.396894306, "q_specified": 5407088.5587577233},
+        {"id": 29, "status": 1, "p_specified": 16180801.990530789, "q_specified": 6472320.7962123165},
+        {"id": 30, "status": 1, "p_specified": 14536507.495102543, "q_specified": 5814602.998041017},
+        {"id": 31, "status": 1, "p_specified": 10766492.088301744, "q_specified": 4306596.8353206981},
+        {"id": 32, "status": 1, "p_specified": 12742543.118381986, "q_specified": 5097017.2473527957}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.97100511993582017}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0395463461072065},
+        {"id": 36, "u_ref": 1.0112228115599371},
+        {"id": 38, "u_ref": 1.0042270837573908},
+        {"id": 40, "u_ref": 1.0042270837573908}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 8852815.6932526585, "q_specified": 3541126.2773010638},
+        {"id": 25, "status": 1, "p_specified": 22524441.181808215, "q_specified": 9009776.4727232847},
+        {"id": 26, "status": 1, "p_specified": 15870787.818696517, "q_specified": 6348315.1274786079},
+        {"id": 27, "status": 1, "p_specified": 8625661.3870235365, "q_specified": 3450264.5548094148},
+        {"id": 28, "status": 1, "p_specified": 4109051.8804978942, "q_specified": 1643620.7521991578},
+        {"id": 29, "status": 1, "p_specified": 18253710.060512416, "q_specified": 7301484.0242049666},
+        {"id": 30, "status": 1, "p_specified": 20584097.943224352, "q_specified": 8233639.1772897402},
+        {"id": 31, "status": 1, "p_specified": 13330981.220446451, "q_specified": 5332392.488178581},
+        {"id": 32, "status": 1, "p_specified": 17703168.593614414, "q_specified": 7081267.4374457672}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.98942677641779175}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0169070725420017},
+        {"id": 36, "u_ref": 1.0299807578635827},
+        {"id": 38, "u_ref": 1.0100661628695722},
+        {"id": 40, "u_ref": 1.0100661628695722}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 4072240.0673689861, "q_specified": 1628896.0269475945},
+        {"id": 25, "status": 1, "p_specified": 9755397.7340881452, "q_specified": 3902159.0936352578},
+        {"id": 26, "status": 1, "p_specified": 18335306.272426568, "q_specified": 7334122.5089706285},
+        {"id": 27, "status": 1, "p_specified": 17282778.352132648, "q_specified": 6913111.3408530597},
+        {"id": 28, "status": 1, "p_specified": 12505019.483766694, "q_specified": 5002007.7935066782},
+        {"id": 29, "status": 1, "p_specified": 22359611.620427839, "q_specified": 8943844.6481711362},
+        {"id": 30, "status": 0, "p_specified": 25197672.372575749, "q_specified": 10079068.949030299},
+        {"id": 31, "status": 1, "p_specified": 7165724.9437658349, "q_specified": 2866289.9775063344},
+        {"id": 32, "status": 1, "p_specified": 8554998.1337475628, "q_specified": 3421999.2534990255}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.98920549646354783}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0222505128076689},
+        {"id": 36, "u_ref": 1.0299436244058411},
+        {"id": 38, "u_ref": 1.0029505145038766},
+        {"id": 40, "u_ref": 1.0029505145038766}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 19178670.311686043, "q_specified": 7671468.1246744171},
+        {"id": 25, "status": 1, "p_specified": 21002027.040253088, "q_specified": 8400810.8161012344},
+        {"id": 26, "status": 1, "p_specified": 19280728.698265918, "q_specified": 7712291.4793063672},
+        {"id": 27, "status": 1, "p_specified": 16293196.808222871, "q_specified": 6517278.7232891489},
+        {"id": 28, "status": 1, "p_specified": 9509851.1749645323, "q_specified": 3803940.4699858134},
+        {"id": 29, "status": 1, "p_specified": 4025032.2209567246, "q_specified": 1610012.8883826898},
+        {"id": 30, "status": 1, "p_specified": 27462504.451068893, "q_specified": 10985001.780427556},
+        {"id": 31, "status": 1, "p_specified": 15698651.558214813, "q_specified": 6279460.6232859259},
+        {"id": 32, "status": 1, "p_specified": 15634542.966936424, "q_specified": 6253817.1867745705}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.97138373329577332}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0186209352227968},
+        {"id": 36, "u_ref": 1.0271790280611623},
+        {"id": 38, "u_ref": 1.0010895253131611},
+        {"id": 40, "u_ref": 1.0010895253131611}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 16637062.513419556, "q_specified": 6654825.0053678229},
+        {"id": 25, "status": 1, "p_specified": 13283168.692439364, "q_specified": 5313267.4769757455},
+        {"id": 26, "status": 1, "p_specified": 20646169.765824538, "q_specified": 8258467.9063298162},
+        {"id": 27, "status": 1, "p_specified": 9254944.3109085616, "q_specified": 3701977.7243634248},
+        {"id": 28, "status": 1, "p_specified": 12386011.620091809, "q_specified": 4954404.648036724},
+        {"id": 29, "status": 1, "p_specified": 16062414.087658141, "q_specified": 6424965.6350632561},
+        {"id": 30, "status": 1, "p_specified": 24276099.357756831, "q_specified": 9710439.7431027312},
+        {"id": 31, "status": 1, "p_specified": 2582491.2040478764, "q_specified": 1032996.4816191507},
+        {"id": 32, "status": 1, "p_specified": 18907652.864398889, "q_specified": 7563061.1457595564}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0145316331738417}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0126124012758022},
+        {"id": 36, "u_ref": 1.0346199144446024},
+        {"id": 38, "u_ref": 1.033469401961008},
+        {"id": 40, "u_ref": 1.033469401961008}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 14848002.160445159, "q_specified": 5939200.8641780643},
+        {"id": 25, "status": 1, "p_specified": 29839972.561742257, "q_specified": 11935989.024696903},
+        {"id": 26, "status": 1, "p_specified": 19972178.505829398, "q_specified": 7988871.4023317592},
+        {"id": 27, "status": 1, "p_specified": 22156932.582662188, "q_specified": 8862773.0330648758},
+        {"id": 28, "status": 1, "p_specified": 11101814.125203451, "q_specified": 4440725.6500813812},
+        {"id": 29, "status": 1, "p_specified": 8064521.8869428886, "q_specified": 3225808.7547771554},
+        {"id": 30, "status": 1, "p_specified": 11694506.34882189, "q_specified": 4677802.5395287555},
+        {"id": 31, "status": 1, "p_specified": 7988902.4030716689, "q_specified": 3195560.9612286682},
+        {"id": 32, "status": 1, "p_specified": 6346867.5082486691, "q_specified": 2538747.0032994677}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.99379673049803141}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0043121524185488},
+        {"id": 36, "u_ref": 0.99012261665814871},
+        {"id": 38, "u_ref": 1.0365124719386929},
+        {"id": 40, "u_ref": 1.0365124719386929}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 27391753.084181353, "q_specified": 10956701.233672542},
+        {"id": 25, "status": 1, "p_specified": 16154950.471990926, "q_specified": 6461980.1887963703},
+        {"id": 26, "status": 1, "p_specified": 15429747.092559554, "q_specified": 6171898.8370238217},
+        {"id": 27, "status": 1, "p_specified": 6459823.2947760895, "q_specified": 2583929.3179104361},
+        {"id": 28, "status": 1, "p_specified": 9602921.1753705963, "q_specified": 3841168.4701482388},
+        {"id": 29, "status": 1, "p_specified": 5988726.4619778469, "q_specified": 2395490.5847911388},
+        {"id": 30, "status": 1, "p_specified": 13559372.158560155, "q_specified": 5423748.8634240618},
+        {"id": 31, "status": 1, "p_specified": 14723308.207744075, "q_specified": 5889323.2830976313},
+        {"id": 32, "status": 1, "p_specified": 11459516.346999742, "q_specified": 4583806.5387998978}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0211348347476081}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0171103170039708},
+        {"id": 36, "u_ref": 0.99234745720215312},
+        {"id": 38, "u_ref": 1.0012771286166664},
+        {"id": 40, "u_ref": 1.0012771286166664}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 23936342.627418708, "q_specified": 9574537.0509674847},
+        {"id": 25, "status": 1, "p_specified": 18259290.652869772, "q_specified": 7303716.2611479089},
+        {"id": 26, "status": 1, "p_specified": 11651773.113924108, "q_specified": 4660709.2455696436},
+        {"id": 27, "status": 0, "p_specified": 12666005.598204792, "q_specified": 5066402.239281917},
+        {"id": 28, "status": 1, "p_specified": 6926877.1966609191, "q_specified": 2770750.8786643678},
+        {"id": 29, "status": 1, "p_specified": 17202163.498879079, "q_specified": 6880865.3995516319},
+        {"id": 30, "status": 1, "p_specified": 14693970.494825423, "q_specified": 5877588.1979301684},
+        {"id": 31, "status": 0, "p_specified": 15106521.470315786, "q_specified": 6042608.5881263157},
+        {"id": 32, "status": 1, "p_specified": 7640342.9564913288, "q_specified": 3056137.1825965317}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0249025675019658}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0002052201911424},
+        {"id": 36, "u_ref": 1.0010599987792557},
+        {"id": 38, "u_ref": 1.015489598184125},
+        {"id": 40, "u_ref": 1.015489598184125}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 0, "p_specified": 21893819.069226433, "q_specified": 8757527.6276905742},
+        {"id": 25, "status": 1, "p_specified": 14252513.047385866, "q_specified": 5701005.2189543461},
+        {"id": 26, "status": 1, "p_specified": 12483727.515175322, "q_specified": 4993491.0060701296},
+        {"id": 27, "status": 1, "p_specified": 6167125.0136136282, "q_specified": 2466850.0054454515},
+        {"id": 28, "status": 1, "p_specified": 14342433.915160831, "q_specified": 5736973.5660643326},
+        {"id": 29, "status": 1, "p_specified": 11998379.593902972, "q_specified": 4799351.8375611883},
+        {"id": 30, "status": 0, "p_specified": 37752244.058443904, "q_specified": 15100897.623377562},
+        {"id": 31, "status": 1, "p_specified": 4725226.8646369409, "q_specified": 1890090.7458547764},
+        {"id": 32, "status": 1, "p_specified": 9320234.4834635612, "q_specified": 3728093.7933854251}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.98121806142978296}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0190077002786511},
+        {"id": 36, "u_ref": 0.99221685547608551},
+        {"id": 38, "u_ref": 0.99397232135522795},
+        {"id": 40, "u_ref": 0.99397232135522795}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 19340412.47498801, "q_specified": 7736164.9899952039},
+        {"id": 25, "status": 1, "p_specified": 19352617.934375238, "q_specified": 7741047.1737500951},
+        {"id": 26, "status": 1, "p_specified": 18152657.280976228, "q_specified": 7261062.9123904919},
+        {"id": 27, "status": 1, "p_specified": 4472511.7450460531, "q_specified": 1789004.6980184214},
+        {"id": 28, "status": 1, "p_specified": 7819220.6404973306, "q_specified": 3127688.2561989324},
+        {"id": 29, "status": 1, "p_specified": 17352515.661805406, "q_specified": 6941006.2647221629},
+        {"id": 30, "status": 1, "p_specified": 22991067.257387523, "q_specified": 9196426.9029550087},
+        {"id": 31, "status": 1, "p_specified": 10774901.166882508, "q_specified": 4309960.4667530032},
+        {"id": 32, "status": 1, "p_specified": 10777791.008719195, "q_specified": 4311116.4034876777}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0412130847596803}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0181224178928103},
+        {"id": 36, "u_ref": 1.0222064164307421},
+        {"id": 38, "u_ref": 0.99965198383857434},
+        {"id": 40, "u_ref": 0.99965198383857434}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 28375194.790835377, "q_specified": 11350077.91633415},
+        {"id": 25, "status": 1, "p_specified": 9246825.4904674292, "q_specified": 3698730.1961869714},
+        {"id": 26, "status": 1, "p_specified": 8323451.6825981606, "q_specified": 3329380.6730392645},
+        {"id": 27, "status": 1, "p_specified": 12593617.31930927, "q_specified": 5037446.9277237086},
+        {"id": 28, "status": 1, "p_specified": 14795758.403741617, "q_specified": 5918303.3614966469},
+        {"id": 29, "status": 1, "p_specified": 9897171.1323965732, "q_specified": 3958868.4529586299},
+        {"id": 30, "status": 1, "p_specified": 12698591.460887246, "q_specified": 5079436.584354898},
+        {"id": 31, "status": 0, "p_specified": 10405340.016889963, "q_specified": 4162136.0067559858},
+        {"id": 32, "status": 1, "p_specified": 13437250.048188409, "q_specified": 5374900.0192753645}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0076033969022546}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 0.99255585514851441},
+        {"id": 36, "u_ref": 1.0316122121022377},
+        {"id": 38, "u_ref": 1.0136169436421574},
+        {"id": 40, "u_ref": 1.0136169436421574}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 15618169.226644797, "q_specified": 6247267.6906579193},
+        {"id": 25, "status": 1, "p_specified": 18456281.479876991, "q_specified": 7382512.5919507965},
+        {"id": 26, "status": 1, "p_specified": 16902657.27498376, "q_specified": 6761062.9099935051},
+        {"id": 27, "status": 1, "p_specified": 19792034.327610049, "q_specified": 7916813.7310440205},
+        {"id": 28, "status": 1, "p_specified": 13665995.335344205, "q_specified": 5466398.1341376826},
+        {"id": 29, "status": 1, "p_specified": 12937639.861867718, "q_specified": 5175055.9447470875},
+        {"id": 30, "status": 1, "p_specified": 27911267.8808778, "q_specified": 11164507.152351119},
+        {"id": 31, "status": 1, "p_specified": 11678457.696077671, "q_specified": 4671383.0784310689},
+        {"id": 32, "status": 1, "p_specified": 7191462.0901272362, "q_specified": 2876584.836050895}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0235019845760631}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0255306535562536},
+        {"id": 36, "u_ref": 1.0099120798430772},
+        {"id": 38, "u_ref": 1.0380991926452847},
+        {"id": 40, "u_ref": 1.0380991926452847}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 0, "p_specified": 16197056.96712039, "q_specified": 6478822.7868481567},
+        {"id": 25, "status": 1, "p_specified": 15790457.6317157, "q_specified": 6316183.0526862796},
+        {"id": 26, "status": 1, "p_specified": 20283896.382398803, "q_specified": 8113558.5529595222},
+        {"id": 27, "status": 1, "p_specified": 15546481.747441743, "q_specified": 6218592.6989766974},
+        {"id": 28, "status": 1, "p_specified": 12825792.512406204, "q_specified": 5130317.0049624816},
+        {"id": 29, "status": 1, "p_specified": 15166510.259672873, "q_specified": 6066604.1038691495},
+        {"id": 30, "status": 1, "p_specified": 33496043.553240079, "q_specified": 13398417.421296032},
+        {"id": 31, "status": 1, "p_specified": 16151348.613037823, "q_specified": 6460539.4452151302},
+        {"id": 32, "status": 1, "p_specified": 5922892.2954770075, "q_specified": 2369156.9181908034}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0064266643382178}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0082237212210132},
+        {"id": 36, "u_ref": 1.0368478819471785},
+        {"id": 38, "u_ref": 1.0227339813596439},
+        {"id": 40, "u_ref": 1.0227339813596439}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 18790978.544888262, "q_specified": 7516391.4179553054},
+        {"id": 25, "status": 1, "p_specified": 21401161.572773032, "q_specified": 8560464.6291092131},
+        {"id": 26, "status": 1, "p_specified": 12265616.422587525, "q_specified": 4906246.5690350104},
+        {"id": 27, "status": 1, "p_specified": 21119478.567811027, "q_specified": 8447791.4271244109},
+        {"id": 28, "status": 1, "p_specified": 7597119.123852428, "q_specified": 3038847.6495409715},
+        {"id": 29, "status": 1, "p_specified": 25503832.101637341, "q_specified": 10201532.840654938},
+        {"id": 30, "status": 1, "p_specified": 32459673.716360886, "q_specified": 12983869.486544354},
+        {"id": 31, "status": 1, "p_specified": 12558516.329587916, "q_specified": 5023406.5318351667},
+        {"id": 32, "status": 0, "p_specified": 6808122.7839478832, "q_specified": 2723249.1135791535}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0097774847760232}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 0.99288786971371235},
+        {"id": 36, "u_ref": 1.026183434931049},
+        {"id": 38, "u_ref": 1.0218556158119765},
+        {"id": 40, "u_ref": 1.0218556158119765}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 11882609.879431976, "q_specified": 4753043.9517727904},
+        {"id": 25, "status": 1, "p_specified": 13763941.180144448, "q_specified": 5505576.4720577793},
+        {"id": 26, "status": 1, "p_specified": 19868239.841783296, "q_specified": 7947295.9367133202},
+        {"id": 27, "status": 1, "p_specified": 21641294.791236516, "q_specified": 8656517.9164946079},
+        {"id": 28, "status": 1, "p_specified": 2027877.0259905846, "q_specified": 811150.81039623392},
+        {"id": 29, "status": 1, "p_specified": 27475461.069937322, "q_specified": 10990184.42797493},
+        {"id": 30, "status": 1, "p_specified": 26251675.018750444, "q_specified": 10500670.007500177},
+        {"id": 31, "status": 1, "p_specified": 16479552.596974224, "q_specified": 6591821.0387896905},
+        {"id": 32, "status": 1, "p_specified": 9795368.9775329772, "q_specified": 3918147.5910131908}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.98557592290591123}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0192123127818813},
+        {"id": 36, "u_ref": 1.0163439114813391},
+        {"id": 38, "u_ref": 1.0335122981617015},
+        {"id": 40, "u_ref": 1.0335122981617015}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 8475002.0026082229, "q_specified": 3390000.8010432892},
+        {"id": 25, "status": 1, "p_specified": 18216721.117191605, "q_specified": 7286688.4468766423},
+        {"id": 26, "status": 1, "p_specified": 18719868.114288419, "q_specified": 7487947.2457153676},
+        {"id": 27, "status": 1, "p_specified": 13387811.719865961, "q_specified": 5355124.6879463848},
+        {"id": 28, "status": 1, "p_specified": 9095181.6190002542, "q_specified": 3638072.6476001022},
+        {"id": 29, "status": 1, "p_specified": 5159434.2495215517, "q_specified": 2063773.6998086208},
+        {"id": 30, "status": 1, "p_specified": 17354557.8313931, "q_specified": 6941823.1325572403},
+        {"id": 31, "status": 1, "p_specified": 11765628.729582375, "q_specified": 4706251.4918329511},
+        {"id": 32, "status": 1, "p_specified": 12121371.156166954, "q_specified": 4848548.462466782}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.97036992514361475}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0185021050030407},
+        {"id": 36, "u_ref": 0.99809801618149607},
+        {"id": 38, "u_ref": 1.0139185866915317},
+        {"id": 40, "u_ref": 1.0139185866915317}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 17599582.769997038, "q_specified": 7039833.1079988163},
+        {"id": 25, "status": 0, "p_specified": 25961416.226940073, "q_specified": 10384566.490776028},
+        {"id": 26, "status": 1, "p_specified": 17527366.537938397, "q_specified": 7010946.6151753599},
+        {"id": 27, "status": 1, "p_specified": 5609556.4839221854, "q_specified": 2243822.5935688745},
+        {"id": 28, "status": 1, "p_specified": 5990407.916130444, "q_specified": 2396163.1664521778},
+        {"id": 29, "status": 1, "p_specified": 6970340.3166106753, "q_specified": 2788136.1266442705},
+        {"id": 30, "status": 1, "p_specified": 28966001.479246277, "q_specified": 11586400.591698511},
+        {"id": 31, "status": 1, "p_specified": 11294824.608213156, "q_specified": 4517929.8432852635},
+        {"id": 32, "status": 1, "p_specified": 11411878.543724008, "q_specified": 4564751.4174896032}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.01457803710129}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0354907425525985},
+        {"id": 36, "u_ref": 1.0132940564527659},
+        {"id": 38, "u_ref": 1.0043048397285814},
+        {"id": 40, "u_ref": 1.0043048397285814}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 25243031.681037728, "q_specified": 10097212.672415091},
+        {"id": 25, "status": 1, "p_specified": 30871571.208234333, "q_specified": 12348628.483293733},
+        {"id": 26, "status": 1, "p_specified": 11389595.018363498, "q_specified": 4555838.0073453998},
+        {"id": 27, "status": 1, "p_specified": 17511012.530603163, "q_specified": 7004405.0122412657},
+        {"id": 28, "status": 1, "p_specified": 11981801.253932292, "q_specified": 4792720.5015729172},
+        {"id": 29, "status": 1, "p_specified": 21624416.041105218, "q_specified": 8649766.4164420888},
+        {"id": 30, "status": 1, "p_specified": 15947860.709695349, "q_specified": 6379144.2838781392},
+        {"id": 31, "status": 1, "p_specified": 17400381.369147576, "q_specified": 6960152.547659032},
+        {"id": 32, "status": 0, "p_specified": 6568102.3317145677, "q_specified": 2627240.9326858274}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.9822241890147636}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0132869811758436},
+        {"id": 36, "u_ref": 1.0220071697872228},
+        {"id": 38, "u_ref": 1.0023748304835285},
+        {"id": 40, "u_ref": 1.0023748304835285}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 13219531.800355956, "q_specified": 5287812.7201423831},
+        {"id": 25, "status": 1, "p_specified": 29944985.270271812, "q_specified": 11977994.108108725},
+        {"id": 26, "status": 1, "p_specified": 9323933.3696338683, "q_specified": 3729573.3478535479},
+        {"id": 27, "status": 1, "p_specified": 19915311.938833602, "q_specified": 7966124.7755334405},
+        {"id": 28, "status": 1, "p_specified": 7743992.0663583456, "q_specified": 3097596.8265433386},
+        {"id": 29, "status": 1, "p_specified": 15182767.669835668, "q_specified": 6073107.0679342682},
+        {"id": 30, "status": 1, "p_specified": 33029793.182220928, "q_specified": 13211917.272888372},
+        {"id": 31, "status": 1, "p_specified": 6877793.1551503083, "q_specified": 2751117.2620601235},
+        {"id": 32, "status": 1, "p_specified": 11107539.215757901, "q_specified": 4443015.6863031611}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.97030254856903586}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 0.99590420257373269},
+        {"id": 36, "u_ref": 0.99240142328842129},
+        {"id": 38, "u_ref": 1.0196187293976249},
+        {"id": 40, "u_ref": 1.0196187293976249}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 22343269.984400209, "q_specified": 8937307.9937600847},
+        {"id": 25, "status": 1, "p_specified": 4310386.1070247963, "q_specified": 1724154.4428099187},
+        {"id": 26, "status": 0, "p_specified": 8745576.2697118353, "q_specified": 3498230.5078847343},
+        {"id": 27, "status": 1, "p_specified": 15619734.218257787, "q_specified": 6247893.6873031147},
+        {"id": 28, "status": 1, "p_specified": 5092417.6789319441, "q_specified": 2036967.0715727778},
+        {"id": 29, "status": 1, "p_specified": 19257318.209062491, "q_specified": 7702927.2836249974},
+        {"id": 30, "status": 1, "p_specified": 26352320.457903512, "q_specified": 10540928.183161404},
+        {"id": 31, "status": 1, "p_specified": 13507906.666963801, "q_specified": 5403162.6667855214},
+        {"id": 32, "status": 1, "p_specified": 16703890.561570039, "q_specified": 6681556.2246280164}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0268848741891385}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0101153856629559},
+        {"id": 36, "u_ref": 1.0258554145521639},
+        {"id": 38, "u_ref": 1.0349168923982124},
+        {"id": 40, "u_ref": 1.0349168923982124}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 19039019.047399387, "q_specified": 7615607.6189597547},
+        {"id": 25, "status": 1, "p_specified": 10854500.682314858, "q_specified": 4341800.2729259431},
+        {"id": 26, "status": 1, "p_specified": 9907137.3703400195, "q_specified": 3962854.9481360083},
+        {"id": 27, "status": 1, "p_specified": 6368738.6393796764, "q_specified": 2547495.4557518708},
+        {"id": 28, "status": 1, "p_specified": 5690984.647102681, "q_specified": 2276393.8588410728},
+        {"id": 29, "status": 1, "p_specified": 27632497.759727344, "q_specified": 11052999.103890939},
+        {"id": 30, "status": 1, "p_specified": 5752989.1266592639, "q_specified": 2301195.6506637055},
+        {"id": 31, "status": 1, "p_specified": 11829051.727735754, "q_specified": 4731620.6910943016},
+        {"id": 32, "status": 0, "p_specified": 11337664.385542024, "q_specified": 4535065.7542168098}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0213663607148393}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.025412755090684},
+        {"id": 36, "u_ref": 1.0136581076021316},
+        {"id": 38, "u_ref": 1.0042538130719176},
+        {"id": 40, "u_ref": 1.0042538130719176}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 27175529.116947949, "q_specified": 10870211.646779181},
+        {"id": 25, "status": 1, "p_specified": 14671409.217351874, "q_specified": 5868563.6869407501},
+        {"id": 26, "status": 1, "p_specified": 7963119.7954441095, "q_specified": 3185247.9181776443},
+        {"id": 27, "status": 1, "p_specified": 10988949.964799644, "q_specified": 4395579.9859198583},
+        {"id": 28, "status": 1, "p_specified": 10554746.975932807, "q_specified": 4221898.7903731233},
+        {"id": 29, "status": 1, "p_specified": 28403176.227804117, "q_specified": 11361270.491121648},
+        {"id": 30, "status": 1, "p_specified": 9861892.7185267285, "q_specified": 3944757.0874106907},
+        {"id": 31, "status": 1, "p_specified": 6681140.4196423711, "q_specified": 2672456.1678569489},
+        {"id": 32, "status": 1, "p_specified": 17168104.615490038, "q_specified": 6867241.8461960154}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.020117916349168}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0275841037145754},
+        {"id": 36, "u_ref": 1.0209894926936571},
+        {"id": 38, "u_ref": 1.0382985919493828},
+        {"id": 40, "u_ref": 1.0382985919493828}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 26569648.65810886, "q_specified": 10627859.463243544},
+        {"id": 25, "status": 1, "p_specified": 24548854.360284589, "q_specified": 9819541.7441138364},
+        {"id": 26, "status": 1, "p_specified": 13899661.897312265, "q_specified": 5559864.7589249061},
+        {"id": 27, "status": 1, "p_specified": 5363760.6690030927, "q_specified": 2145504.2676012372},
+        {"id": 28, "status": 1, "p_specified": 2048827.2783248969, "q_specified": 819530.91132995882},
+        {"id": 29, "status": 1, "p_specified": 22825926.433593445, "q_specified": 9130370.5734373778},
+        {"id": 30, "status": 1, "p_specified": 21686426.014823541, "q_specified": 8674570.4059294164},
+        {"id": 31, "status": 1, "p_specified": 4894196.1125268331, "q_specified": 1957678.4450107336},
+        {"id": 32, "status": 1, "p_specified": 21644606.364466343, "q_specified": 8657842.5457865372}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.04037967161556}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 0.99680612405041991},
+        {"id": 36, "u_ref": 1.000334632717196},
+        {"id": 38, "u_ref": 1.0175871167231221},
+        {"id": 40, "u_ref": 1.0175871167231221}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 9945240.4994922224, "q_specified": 3978096.1997968894},
+        {"id": 25, "status": 1, "p_specified": 29678859.336315405, "q_specified": 11871543.734526163},
+        {"id": 26, "status": 1, "p_specified": 13441731.092843091, "q_specified": 5376692.4371372368},
+        {"id": 27, "status": 1, "p_specified": 12676419.598313425, "q_specified": 5070567.8393253703},
+        {"id": 28, "status": 1, "p_specified": 9841280.1792691145, "q_specified": 3936512.0717076464},
+        {"id": 29, "status": 1, "p_specified": 27065796.328187916, "q_specified": 10826318.531275166},
+        {"id": 30, "status": 1, "p_specified": 16801121.418228075, "q_specified": 6720448.567291229},
+        {"id": 31, "status": 1, "p_specified": 15107808.629056541, "q_specified": 6043123.4516226174},
+        {"id": 32, "status": 1, "p_specified": 18652852.256606616, "q_specified": 7461140.9026426468}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0460992410082621}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0354603202964259},
+        {"id": 36, "u_ref": 1.0210206439890246},
+        {"id": 38, "u_ref": 1.0225269569202229},
+        {"id": 40, "u_ref": 1.0225269569202229}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 19045330.91208699, "q_specified": 7618132.3648347957},
+        {"id": 25, "status": 0, "p_specified": 11355505.802987389, "q_specified": 4542202.3211949561},
+        {"id": 26, "status": 1, "p_specified": 13249080.404772887, "q_specified": 5299632.1619091555},
+        {"id": 27, "status": 1, "p_specified": 14762999.704397643, "q_specified": 5905199.8817590578},
+        {"id": 28, "status": 1, "p_specified": 3966751.6524374089, "q_specified": 1586700.6609749636},
+        {"id": 29, "status": 1, "p_specified": 23685170.487500776, "q_specified": 9474068.1950003114},
+        {"id": 30, "status": 1, "p_specified": 21763864.582786582, "q_specified": 8705545.8331146333},
+        {"id": 31, "status": 1, "p_specified": 2432250.9564846409, "q_specified": 972900.38259385654},
+        {"id": 32, "status": 1, "p_specified": 13554922.142421154, "q_specified": 5421968.8569684625}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0097438506266532}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0375473942786935},
+        {"id": 36, "u_ref": 1.0179618584668113},
+        {"id": 38, "u_ref": 0.99637393672748664},
+        {"id": 40, "u_ref": 0.99637393672748664}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 8871600.3375214338, "q_specified": 3548640.1350085735},
+        {"id": 25, "status": 1, "p_specified": 8407687.3362993915, "q_specified": 3363074.9345197561},
+        {"id": 26, "status": 1, "p_specified": 19635522.553378578, "q_specified": 7854209.0213514324},
+        {"id": 27, "status": 0, "p_specified": 7178434.1951905014, "q_specified": 2871373.6780762007},
+        {"id": 28, "status": 1, "p_specified": 3350825.8087671041, "q_specified": 1340330.3235068419},
+        {"id": 29, "status": 1, "p_specified": 13841635.11079739, "q_specified": 5536654.0443189563},
+        {"id": 30, "status": 1, "p_specified": 9139703.5938949622, "q_specified": 3655881.4375579846},
+        {"id": 31, "status": 1, "p_specified": 7094227.0087494208, "q_specified": 2837690.8034997685},
+        {"id": 32, "status": 1, "p_specified": 6444717.5743009057, "q_specified": 2577887.0297203623}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.98356556679808027}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0309545566640721},
+        {"id": 36, "u_ref": 1.0214924221660968},
+        {"id": 38, "u_ref": 0.99999825089104333},
+        {"id": 40, "u_ref": 0.99999825089104333}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 22699564.500581086, "q_specified": 9079825.8002324346},
+        {"id": 25, "status": 1, "p_specified": 14791108.40817461, "q_specified": 5916443.3632698441},
+        {"id": 26, "status": 1, "p_specified": 6142699.4338750122, "q_specified": 2457079.7735500052},
+        {"id": 27, "status": 1, "p_specified": 5043389.6061462909, "q_specified": 2017355.8424585164},
+        {"id": 28, "status": 1, "p_specified": 11271507.836529955, "q_specified": 4508603.1346119819},
+        {"id": 29, "status": 1, "p_specified": 28765122.371464897, "q_specified": 11506048.948585959},
+        {"id": 30, "status": 0, "p_specified": 24508845.694675118, "q_specified": 9803538.2778700478},
+        {"id": 31, "status": 1, "p_specified": 5388534.3631990831, "q_specified": 2155413.7452796334},
+        {"id": 32, "status": 1, "p_specified": 15100780.442587271, "q_specified": 6040312.1770349098}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.98579172354737621}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0009713390581558},
+        {"id": 36, "u_ref": 1.0175394687300656},
+        {"id": 38, "u_ref": 1.0039658299773804},
+        {"id": 40, "u_ref": 1.0039658299773804}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 27763501.983240023, "q_specified": 11105400.793296009},
+        {"id": 25, "status": 1, "p_specified": 8497204.8281282373, "q_specified": 3398881.9312512949},
+        {"id": 26, "status": 1, "p_specified": 10371648.877373882, "q_specified": 4148659.550949553},
+        {"id": 27, "status": 1, "p_specified": 8653438.5369623546, "q_specified": 3461375.4147849423},
+        {"id": 28, "status": 0, "p_specified": 3929718.4760484574, "q_specified": 1571887.3904193831},
+        {"id": 29, "status": 1, "p_specified": 19661726.505270999, "q_specified": 7864690.6021083994},
+        {"id": 30, "status": 1, "p_specified": 26656751.684761617, "q_specified": 10662700.673904646},
+        {"id": 31, "status": 1, "p_specified": 2405936.8261491572, "q_specified": 962374.73045966309},
+        {"id": 32, "status": 1, "p_specified": 20770464.76789432, "q_specified": 8308185.9071577294}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0091497279462662}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 0.99202996528916865},
+        {"id": 36, "u_ref": 1.0024113493361313},
+        {"id": 38, "u_ref": 1.02837812497218},
+        {"id": 40, "u_ref": 1.02837812497218}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 24519548.344773576, "q_specified": 9807819.3379094303},
+        {"id": 25, "status": 1, "p_specified": 16819526.19608783, "q_specified": 6727810.4784351317},
+        {"id": 26, "status": 1, "p_specified": 13452338.760989022, "q_specified": 5380935.5043956088},
+        {"id": 27, "status": 1, "p_specified": 14699335.876216611, "q_specified": 5879734.3504866445},
+        {"id": 28, "status": 1, "p_specified": 7799590.3275191775, "q_specified": 3119836.1310076714},
+        {"id": 29, "status": 1, "p_specified": 7797330.2821101313, "q_specified": 3118932.1128440527},
+        {"id": 30, "status": 1, "p_specified": 34622104.853049971, "q_specified": 13848841.941219989},
+        {"id": 31, "status": 1, "p_specified": 10865075.601208363, "q_specified": 4346030.2404833455},
+        {"id": 32, "status": 1, "p_specified": 3515742.5766480938, "q_specified": 1406297.0306592376}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 1.0184214931795113}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0022292670898889},
+        {"id": 36, "u_ref": 1.0073305251105191},
+        {"id": 38, "u_ref": 0.99426145058328463},
+        {"id": 40, "u_ref": 0.99426145058328463}
+      ]
+    },
+    {
+      "sym_load": [
+        {"id": 24, "status": 1, "p_specified": 4907262.3994680867, "q_specified": 1962904.9597872347},
+        {"id": 25, "status": 1, "p_specified": 21390065.538317136, "q_specified": 8556026.215326855},
+        {"id": 26, "status": 1, "p_specified": 9739197.0074348003, "q_specified": 3895678.8029739205},
+        {"id": 27, "status": 1, "p_specified": 16144550.628692755, "q_specified": 6457820.2514771027},
+        {"id": 28, "status": 1, "p_specified": 5418737.6030949485, "q_specified": 2167495.0412379797},
+        {"id": 29, "status": 1, "p_specified": 10601753.68469898, "q_specified": 4240701.4738795925},
+        {"id": 30, "status": 1, "p_specified": 7866119.5919877226, "q_specified": 3146447.8367950888},
+        {"id": 31, "status": 1, "p_specified": 14890507.417596599, "q_specified": 5956202.9670386408},
+        {"id": 32, "status": 0, "p_specified": 4881999.5103081679, "q_specified": 1952799.8041232673}
+      ],
+      "source": [
+        {"id": 11, "u_ref": 0.97768204432339501}
+      ],
+      "voltage_regulator": [
+        {"id": 34, "u_ref": 1.0308968414267559},
+        {"id": 36, "u_ref": 0.99464918634900235},
+        {"id": 38, "u_ref": 1.0167319407052382},
+        {"id": 40, "u_ref": 1.0167319407052382}
+      ]
+    }
+  ]
+}

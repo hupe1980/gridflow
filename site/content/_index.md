@@ -46,17 +46,17 @@ link = "@/docs/contingencies.md"
 
 [[extra.features]]
 title = "Power Grid Model and pandapower"
-text = "Reads Power Grid Model input and batch update files and pandapower networks as they are, next to its own JSON format with units in every field name. A drop-in runpp writes pandapower's result tables."
+text = "Reads Power Grid Model input and batch update files and pandapower and SimBench networks as they are, next to its own JSON format with units in every field name. Drop-in runpp, run_timeseries and calc_sc write pandapower's result tables."
 link = "@/docs/pandapower.md"
 
 [[extra.features]]
 title = "Verified on every change"
-text = "Power flow, switching, state estimation, tap regulation, short circuit, hosting capacity, envelopes and sensitivities against Power Grid Model; four-wire feeders and inverter control against OpenDSS; analytic cases. A result is converged or an error that says why."
+text = "Every calculation against Power Grid Model, pandapower or OpenDSS on the same grids, and against analytic cases. A result is converged or an error that says why."
 link = "@/docs/verification.md"
 
 [[extra.features]]
-title = "Inverter and tap control"
-text = "Fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, solved exactly inside both solvers; on-load tap changers that hold a voltage band, with line-drop compensation and cascades."
+title = "Inverter, voltage and tap control"
+text = "Fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, and generators that hold a voltage within reactive limits, solved inside the power flow; on-load tap changers that hold a voltage band, with line-drop compensation and cascades."
 link = "@/docs/regulation.md"
 
 [[extra.features]]
@@ -66,7 +66,7 @@ link = "@/docs/estimation.md"
 
 [[extra.features]]
 title = "Short circuit"
-text = "IEC 60909 maximum and minimum currents at every node for every fault type, phase to neutral on four-wire feeders included, with peak and thermal currents and the whole grid during one fault."
+text = "IEC 60909 maximum and minimum currents at every node for every fault type, phase to neutral on four-wire feeders included, fed by inverters, generators and motors, with peak and thermal currents and the whole grid during one fault."
 link = "@/docs/short-circuit.md"
 
 [[extra.features]]
@@ -93,19 +93,23 @@ a = "gridflow reads the Power Grid Model input and batch update format and is te
 
 [[extra.faq]]
 q = "Can I use it with pandapower networks?"
-a = "Yes. gridflow.Grid.from_pandapower(net) loads a pandapower network (lines, transformers with taps, loads, static generators, storage, shunts, switches, external grids), with bus indices as node ids, and refuses by name what it cannot represent. gridflow.pandapower.runpp(net) stands in for pandapower.runpp and writes the same result tables, agreeing within 1e-10 pu; on the Kerber Vorstadtnetz it is 2.6 times as fast, and a year of hourly steps as one batch takes 22 ms against 95 s for a loop of pandapower power flows."
+a = "Yes. gridflow.Grid.from_pandapower(net) loads a pandapower or SimBench network, with bus indices as node ids. gridflow.pandapower.runpp, run_timeseries and calc_sc stand in for pandapower's functions and write the same result tables. The networks bundled with pandapower and SimBench agree with pandapower within 1e-8 in every result column; what gridflow cannot represent is refused by name."
 
 [[extra.faq]]
 q = "How fast is it?"
-a = "On a 1000-node feeder, a year of hourly scenarios (8760 power flows) solves in 0.76 s on one core and 0.13 s on fourteen, against 2.4 s and 0.25 s for Power Grid Model's faster method on the same machine. A single solve takes about 0.5 ms; a year of hourly state estimates takes 0.51 s, against 0.54 s for Power Grid Model's fastest estimator; every fault type at every node takes 7 ms, against 15 ms for Power Grid Model's three-phase faults alone; the hosting capacity of every node takes 0.11 s; the import and export envelopes of every hour of a year take 3.3 s; N-1 of all 999 lines takes 59 ms, level with Power Grid Model. The verification page has the setup and the script to reproduce it."
+a = "A year of hourly scenarios (8760 power flows) of a 1000-node feeder solves in 0.75 s on one core and 0.12 s on fourteen, 2–3 times as fast as Power Grid Model on the same machine. A quarter-hour year of SimBench 1-MV-semiurb takes 0.78 s, against 3 minutes for pandapower's run_timeseries. A single solve takes about 0.5 ms. The verification page has every benchmark and the script to reproduce it."
 
 [[extra.faq]]
 q = "How do I know the results are right?"
-a = "Every change is tested against Power Grid Model (twelve grids symmetric and asymmetric, switching, state estimation, tap regulation, short circuit, hosting capacity, sensitivities) and OpenDSS (four-wire feeders, inverter control), and against analytic cases. A solve that does not reach its tolerance is an error that says why, never a best guess."
+a = "Every change is tested against Power Grid Model, pandapower and OpenDSS on the same grids and against analytic cases; the verification page lists the grids and the largest deviation of each. A solve that does not reach its tolerance is an error that says why, never a best guess."
 
 [[extra.faq]]
 q = "Does it model inverter control such as Q(U) and P(U)?"
 a = "Yes. A generator can follow fixed cos φ, cos φ(P), Q(U) or P(U) after EN 50549-1 and VDE-AR-N 4105, with the VDE standard cos φ(P) curve as default. The controls are solved inside the power flow, not in an outer loop, and the results report curtailed power and controls at a limit. They are checked against OpenDSS."
+
+[[extra.faq]]
+q = "Can generators hold a voltage (PV nodes)?"
+a = "Yes. A generator with the voltage control holds its node at a set point with the reactive power that takes, within optional limits; several at one node share it. The limits are solved together with the power flow, so a generator sits at a limit only when the limit explains its voltage. Set points can change per scenario of a batch. Power Grid Model voltage regulators and pandapower's gen, xward and dcline tables are read, with enforce_q_lims."
 
 [[extra.faq]]
 q = "Does it model on-load tap changers and regulated distribution transformers?"
@@ -117,7 +121,7 @@ a = "Yes. Grid.estimate fits voltage, power and current-magnitude measurements b
 
 [[extra.faq]]
 q = "Does it calculate short-circuit currents?"
-a = "Yes, after IEC 60909: maximum and minimum initial currents, peak and thermal currents at every node for three-phase, two-phase, two-phase-to-earth, phase-to-earth and phase-to-neutral faults, at the worst phase. On four-wire feeders the fault current returns through the modelled neutral and earthing. The currents agree with Power Grid Model's, and all fault types at every node of a 1000-node feeder take about 7 ms."
+a = "Yes, after IEC 60909: maximum and minimum initial currents, peak and thermal currents at every node for three-phase, two-phase, two-phase-to-earth, phase-to-earth and phase-to-neutral faults, at the worst phase, with the contributions of PV and battery inverters, generators and motors. On four-wire feeders the fault current returns through the modelled neutral and earthing. The currents agree with Power Grid Model's and pandapower's, and all fault types at every node of a 1000-node feeder take about 7 ms."
 
 [[extra.faq]]
 q = "Does it calculate hosting capacity?"
@@ -129,15 +133,15 @@ a = "Yes. Grid.envelopes gives, for every step of a forecast, the import and exp
 
 [[extra.faq]]
 q = "Does it do N-1 contingency analysis?"
-a = "Yes. Grid.contingencies takes every line and transformer (or chosen branches) out of service in turn and solves an exact power flow on the remaining topology, with tap regulators and inverter controls acting. Per outage it reports the lowest and highest voltage, the highest loading, the nodes and load that lose supply and whether a limit is broken; an outage that does not converge is flagged, not dropped. Every line of a 1000-node feeder takes 59 ms on fourteen cores."
+a = "Yes. Grid.contingencies takes every line and transformer (or chosen branches) out of service in turn and solves an exact power flow on the remaining topology, with tap regulators and inverter controls acting. Per outage it reports the lowest and highest voltage, the highest loading, the nodes and load that lose supply and whether a limit is broken; an outage that does not converge is flagged, not dropped. Every line of a 1000-node feeder takes 58 ms on fourteen cores."
 
 [[extra.faq]]
 q = "Does it give voltage sensitivities?"
-a = "Yes. Grid.sensitivities gives, at the solved operating point, the derivative of every phase-to-neutral voltage and every branch loading with respect to active and reactive power at each node: the linear model of the grid for § 14a limits, optimization constraints or a quick connection check. One factorization of the power-flow Jacobian serves all nodes; every node of a 1000-node feeder takes 16 ms."
+a = "Yes. Grid.sensitivities gives, at the solved operating point, the derivative of every phase-to-neutral voltage and every branch loading with respect to active and reactive power at each node: the linear model of the grid for § 14a limits, optimization constraints or a quick connection check. One factorization of the power-flow Jacobian serves all nodes; every node of a 1000-node feeder takes 15 ms."
 
 [[extra.faq]]
 q = "What does gridflow not cover?"
-a = "Inverter contributions to short-circuit currents, three-winding transformers, time-domain tap changer behaviour, dynamic control, optimal power flow and transmission-grid studies. In state estimation it does not estimate topology and has no dynamic (Kalman) estimator. The scope page has the full list."
+a = "Breaking and steady-state short-circuit currents, phase-shifting transformers, FACTS devices and direct-current grids, time-domain tap changer behaviour, dynamic control and optimal power flow. In state estimation it does not estimate topology and has no dynamic (Kalman) estimator. The scope page has the full list."
 
 [[extra.faq]]
 q = "How do I install it?"

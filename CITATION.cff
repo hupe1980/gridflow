@@ -9,7 +9,7 @@ abstract: >-
   control and on-load tap changers. A Rust crate, a Python package and a command line.
 authors:
   - alias: hupe1980
-version: 0.7.0
+version: 0.8.0
 date-released: 2026-12-10
 license:
   - MIT

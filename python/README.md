@@ -5,9 +5,10 @@
 
 **Power flow, state estimation, short-circuit currents, hosting capacity, operating
 envelopes, N-1 contingencies and sensitivities for distribution grids: symmetric and
-three-phase unbalanced, radial and meshed, three- and four-wire, from medium to low
-voltage, with Q(U) and P(U) inverter control and on-load tap changers.** The Python
-package of the Rust crate [`gridflow`](https://crates.io/crates/gridflow).
+three-phase unbalanced, radial and meshed, three- and four-wire, from high to low
+voltage, with Q(U) and P(U) inverter control, voltage-controlled generators and on-load
+tap changers.** The Python package of the Rust crate
+[`gridflow`](https://crates.io/crates/gridflow).
 
 ```sh
 pip install gridflow  # Python 3.11+, wheels for Linux, macOS and Windows
@@ -50,13 +51,16 @@ s = grid.sensitivities()  # the linear model of the grid at its operating point
 s.du_dp  # V per W consumed: (voltage rows, sites); s.voltages names the rows
 ```
 
-A pandapower network loads in one call, and gridflow's power flow stands in for
-`pandapower.runpp`, writing the same result tables:
+A pandapower or SimBench network loads in one call, and gridflow stands in for
+`pandapower.runpp`, its time series and its `calc_sc`, writing the same result tables:
 
 ```py
 import gridflow.pandapower as gpp
 
 gpp.runpp(net)  # net.res_bus, net.res_line, net.res_trafo, …
+gpp.runpp(net, enforce_q_lims=True)  # generators within their reactive limits
+results = gpp.run_timeseries(net, profiles)  # results["res_bus.vm_pu"]: steps × buses
+gpp.calc_sc(net, case="max", ip=True)  # net.res_bus_sc: IEC 60909 at every bus
 grid = gridflow.Grid.from_pandapower(net)  # node ids are bus indices
 ```
 

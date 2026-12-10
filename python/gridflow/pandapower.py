@@ -1,9 +1,12 @@
-"""pandapower networks: load one as a :class:`gridflow.Grid`, or run gridflow's power flow
-in place of pandapower's and read pandapower's result tables.
+"""pandapower networks: load one as a :class:`gridflow.Grid`, or run gridflow's power flow,
+a time series or the short-circuit calculation in place of pandapower's and read pandapower's
+result tables.
 
     >>> import gridflow, gridflow.pandapower as gpp  # doctest: +SKIP
     >>> grid = gridflow.Grid.from_pandapower(net)  # doctest: +SKIP
     >>> gpp.runpp(net); net.res_bus.vm_pu.min()  # doctest: +SKIP
+    >>> gpp.run_timeseries(net, profiles)["res_bus.vm_pu"]  # doctest: +SKIP
+    >>> gpp.calc_sc(net, ip=True); net.res_bus_sc.ikss_ka.max()  # doctest: +SKIP
 
 The network's tables are read as data: pandapower itself is not imported, so any mapping of
 table names to pandas DataFrames will do. Element models follow pandapower's documentation
@@ -18,7 +21,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -27,7 +30,7 @@ from . import Error, Grid
 if TYPE_CHECKING:
     import pandas
 
-__all__ = ["OFFSETS", "element_id", "from_net", "runpp"]
+__all__ = ["OFFSETS", "calc_sc", "element_id", "from_net", "run_timeseries", "runpp"]
 
 _STRIDE = 10**9
 OFFSETS: Mapping[str, int] = {
@@ -41,18 +44,38 @@ OFFSETS: Mapping[str, int] = {
     "sgen": 7 * _STRIDE,
     "storage": 8 * _STRIDE,
     "shunt": 9 * _STRIDE,
+    # A three-winding transformer is three transformers (hv, mv, lv) around a star node.
+    "trafo3w": 10 * _STRIDE,
+    "trafo3w_mv": 11 * _STRIDE,
+    "trafo3w_lv": 12 * _STRIDE,
+    "trafo3w_star": 13 * _STRIDE,
+    "impedance": 14 * _STRIDE,
+    # A ward is a constant-power load and a shunt.
+    "ward": 15 * _STRIDE,
+    "ward_z": 16 * _STRIDE,
+    "motor": 17 * _STRIDE,
+    # The extra node and line of a three-winding transformer with a negative star reactance,
+    # and the shunts that keep its iron losses at the star node.
+    "trafo3w_aux": 18 * _STRIDE,
+    "trafo3w_line": 19 * _STRIDE,
+    "trafo3w_shunt": 20 * _STRIDE,
+    "trafo3w_aux_shunt": 21 * _STRIDE,
+    # A generator holds its bus voltage; a slack generator is a source.
+    "gen": 22 * _STRIDE,
+    # An extended ward is a ward and a generator behind an impedance.
+    "xward": 23 * _STRIDE,
+    "xward_z": 24 * _STRIDE,
+    "xward_node": 25 * _STRIDE,
+    "xward_line": 26 * _STRIDE,
+    "xward_gen": 27 * _STRIDE,
+    # A DC line is a generator at each end.
+    "dcline": 28 * _STRIDE,
+    "dcline_to": 29 * _STRIDE,
 }
 """The id offset per pandapower table: an element's gridflow id is offset + index."""
 
 # In-service rows of these tables cannot be represented.
 _UNSUPPORTED = (
-    "gen",
-    "motor",
-    "ward",
-    "xward",
-    "impedance",
-    "trafo3w",
-    "dcline",
     "asymmetric_sgen",
     "svc",
     "tcsc",
@@ -64,11 +87,21 @@ _UNSUPPORTED = (
     "source_dc",
     "b2b_vsc",
 )
+# Nor can these in a short-circuit calculation.
+_UNSUPPORTED_SC = ("ward", "xward", "dcline")
 # pandapower's power flow holds an external grid's bus voltage exactly. runpp models it as a
 # stiff source (well conditioned) whose internal voltage is corrected until the bus voltage is
 # the set point.
 _STIFF_SK_VA = 1e13
-_VECTOR_GROUP = re.compile(r"^(YN|Y|D)(yn|y|d)(\d{1,2})$")
+# How closely a held bus voltage meets its set point: ten times tighter than the solve.
+_HOLD_PU = 1e-11
+_VECTOR_GROUP = re.compile(r"^(YN|Y|D|ZN|Z)(yn|y|d|zn|z)(\d{1,2})?$")
+_VECTOR_GROUP_3W = re.compile(r"^(YN|Y|D)0?(yn|y|d)(\d{1,2})?(yn|y|d)(\d{1,2})?$")
+# Windings that turn the voltage by an odd multiple of 30 degrees against a star.
+_ODD = ("d", "z", "zn")
+# Reactance of the transformer in a star arm whose own reactance is negative; a line in
+# series carries the rest.
+_ARM_X = 0.1
 
 
 def element_id(table: str, index: Any) -> Any:
@@ -147,6 +180,9 @@ class _Reader:
         return not bad
 
 
+_BRANCH_SWITCH = {"l": "line", "t": "trafo", "t3": "trafo3w"}
+
+
 def _closed_sides(
     r: _Reader, bus_ok: dict[int, bool]
 ) -> tuple[dict[tuple[str, int, int], bool], list[dict[str, Any]]]:
@@ -166,8 +202,8 @@ def _closed_sides(
         if i < 0:
             continue
         b, e, et = int(bus[k]), int(element[k]), kinds[k]
-        if et in ("l", "t"):
-            key = ("line" if et == "l" else "trafo", e, b)
+        if et in _BRANCH_SWITCH:
+            key = (_BRANCH_SWITCH[et], e, b)
             sides[key] = sides.get(key, True) and bool(closed[k])
         elif et == "b":
             if closed[k] and np.isfinite(z[k]) and z[k] > 0:
@@ -196,70 +232,760 @@ def _closed_sides(
                 "et",
                 "unsupported_element",
                 f"switch {i} at a {et!r} element",
-                "only b, l and t switches are supported",
+                "only b, l, t and t3 switches are supported",
             )
     return sides, links
 
 
+def _clock(shift: float) -> int | None:
+    """The clock number of a phase shift in degrees; None when it is no multiple of 30."""
+    c = shift / 30.0
+    return round(c) % 12 if math.isfinite(c) and abs(c - round(c)) < 1e-9 else None
+
+
 def _windings(r: _Reader, i: int, group: Any, shift: float) -> tuple[str, str, int] | None:
-    clock_from_shift = None
-    if math.isfinite(shift):
-        c = shift / 30.0
-        if c == round(c):
-            clock_from_shift = round(c) % 12
-    if isinstance(group, str) and group.strip():
-        m = _VECTOR_GROUP.match(group.strip())
-        if m is None:
-            r.problem(
-                "trafo",
-                i,
-                "vector_group",
-                "vector_group",
-                f"trafo {i}: vector group {group!r} is not supported (zigzag or unknown)",
-                "use a Y, YN or D winding on each side (e.g. Dyn5)",
-            )
-            return None
-        hv, lv, clock = m.group(1).lower(), m.group(2), int(m.group(3)) % 12
-        if clock_from_shift is not None and clock_from_shift != clock:
-            r.problem(
-                "trafo",
-                i,
+    """The windings and clock number of a two-winding transformer."""
+
+    def refuse(field: str, message: str, fix: str) -> None:
+        r.problem("trafo", i, field, "vector_group", f"trafo {i}: {message}", fix)
+
+    clock = _clock(shift)
+    if not (isinstance(group, str) and group.strip()):
+        if clock is None:
+            refuse(
                 "shift_degree",
-                "vector_group",
-                f"trafo {i}: shift_degree {shift} does not match vector group {group}",
-                "make shift_degree 30 times the clock number",
+                f"shift_degree {shift} is not a multiple of 30",
+                "give a vector group, or a shift of 30 times a clock number",
             )
             return None
-        if (hv == "d") == (lv == "d") and clock % 2:
-            r.problem(
-                "trafo",
-                i,
-                "vector_group",
-                "vector_group",
-                f"trafo {i}: {group} has an odd clock between like windings",
-                "use a clock number possible for the windings",
-            )
-            return None
-        return hv, lv, clock
-    if clock_from_shift is None:
-        r.problem(
-            "trafo",
-            i,
-            "shift_degree",
+        return ("d", "yn", clock) if clock % 2 else ("yn", "yn", clock)
+    m = _VECTOR_GROUP.match(group.strip())
+    if m is None:
+        refuse(
             "vector_group",
-            f"trafo {i}: shift_degree {shift} is not a multiple of 30",
-            "give a vector group, or a shift of 30 times a clock number",
+            f"vector group {group!r} is not supported",
+            "use a Y, YN, D, Z or ZN winding on each side (e.g. Dyn5)",
         )
         return None
-    clock = clock_from_shift
-    return ("d", "yn", clock) if clock % 2 else ("yn", "yn", clock)
+    hv, lv = m.group(1).lower(), m.group(2)
+    given = None if m.group(3) is None else int(m.group(3)) % 12
+    if given is None and clock is None:
+        refuse(
+            "shift_degree",
+            f"{group} has no clock number and shift_degree {shift} is not a multiple of 30",
+            "give the clock number in the vector group (e.g. Dyn5)",
+        )
+        return None
+    if given is not None and clock is not None and given != clock:
+        refuse(
+            "shift_degree",
+            f"shift_degree {shift} does not match vector group {group}",
+            "make shift_degree 30 times the clock number",
+        )
+        return None
+    number = clock if given is None else given
+    assert number is not None
+    if hv in ("z", "zn") and lv in ("z", "zn"):
+        refuse("vector_group", f"{group} is zigzag on both sides", "make one side star or delta")
+        return None
+    if ((hv in _ODD) != (lv in _ODD)) != bool(number % 2):
+        refuse(
+            "vector_group",
+            f"{group} cannot have clock number {number}",
+            "use an odd clock number when exactly one side is delta or zigzag, else an even one",
+        )
+        return None
+    return hv, lv, number
+
+
+def _windings_3w(
+    r: _Reader, i: int, group: Any, shift_mv: float, shift_lv: float
+) -> dict[str, tuple[str, str, int]] | None:
+    """The windings and clock numbers of the star equivalent's three transformers; the star
+    node is at the high-voltage side's phase, 30 degrees behind it for a delta winding."""
+
+    def refuse(message: str, fix: str) -> None:
+        r.problem("trafo3w", i, "vector_group", "vector_group", f"trafo3w {i}: {message}", fix)
+
+    clocks = [_clock(shift_mv), _clock(shift_lv)]
+    if clocks[0] is None or clocks[1] is None:
+        refuse(
+            f"shifts of {shift_mv} and {shift_lv} degrees are not multiples of 30",
+            "give shifts of 30 times a clock number",
+        )
+        return None
+    mv, lv = clocks[0], clocks[1]
+    if isinstance(group, str) and group.strip():
+        m = _VECTOR_GROUP_3W.match(group.strip())
+        if m is None:
+            refuse(
+                f"vector group {group!r} is not supported",
+                "use star and delta windings (e.g. YN0yn0d5)",
+            )
+            return None
+        hv, kinds = m.group(1).lower(), (m.group(2), m.group(4))
+        given = (m.group(3), m.group(5))
+    else:
+        hv, kinds = "yn", ("d" if mv % 2 else "yn", "d" if lv % 2 else "yn")
+        given = (None, None)
+    for kind, number, clock in zip(kinds, given, (mv, lv), strict=True):
+        if number is not None and int(number) % 12 != clock:
+            refuse(
+                f"{group} does not match shifts of {shift_mv} and {shift_lv} degrees",
+                "make each shift 30 times the clock number",
+            )
+            return None
+        if ((hv == "d") != (kind == "d")) != bool(clock % 2):
+            refuse(
+                f"{group} cannot have clock number {clock}",
+                "use an odd clock number between star and delta, else an even one",
+            )
+            return None
+    turn = 1 if hv == "d" else 0
+    return {
+        "hv": (hv, "yn", turn),
+        "mv": ("yn", kinds[0], (mv - turn) % 12),
+        "lv": ("yn", kinds[1], (lv - turn) % 12),
+    }
+
+
+class _Taps:
+    """The ratio taps of a transformer table. pandapower 3: a tap acts on a named side, for
+    tap changer type Ratio or Symmetrical; a blank type is no tap changer (tables without
+    the column: any)."""
+
+    def __init__(self, r: _Reader, table: str, df: pandas.DataFrame) -> None:
+        def objects(name: str) -> Any:
+            return df[name].to_numpy() if name in df.columns else [None] * len(df)
+
+        self.table = table
+        self.pos = [r.column(df, n) for n in ("tap_pos", "tap_neutral", "tap_min", "tap_max")]
+        self.step = r.column(df, "tap_step_percent")
+        self.degree = r.column(df, "tap_step_degree", 0.0)
+        self.side = objects("tap_side")
+        self.has_type = "tap_changer_type" in df.columns
+        self.type = objects("tap_changer_type")
+        name = "tap_dependency_table"
+        self.by_table = r.flags(df, name) if name in df.columns else np.zeros(len(df), dtype=bool)
+
+    def at(
+        self, r: _Reader, k: int, i: int, sides: tuple[str, ...]
+    ) -> tuple[str, tuple[int, int, int, int], float] | None:
+        """The acting tap of row k as (side, (pos, neutral, min, max), percent per step);
+        None without one, or (with a problem) when it is not supported."""
+        kind, step, side = self.type[k], self.step[k], str(self.side[k])
+        named = isinstance(kind, str) and kind.strip() != ""
+        if (
+            not math.isfinite(self.pos[0][k])
+            or not math.isfinite(step)
+            or not (named or not self.has_type or self.by_table[k])
+            or side not in sides
+        ):
+            return None
+        if (
+            self.by_table[k]
+            or (named and kind not in ("Ratio", "Symmetrical"))
+            or (math.isfinite(self.degree[k]) and self.degree[k] != 0)
+        ):
+            r.problem(
+                self.table,
+                i,
+                "tap_changer_type",
+                "phase_shifter",
+                f"{self.table} {i}: only ratio taps without tables are supported",
+                "use a ratio tap changer (tap_changer_type 'Ratio')",
+            )
+            return None
+        given = [float(p[k]) for p in self.pos]
+        given = [v if math.isfinite(v) else given[0] for v in given]
+        if any(v != round(v) for v in given):
+            r.problem(
+                self.table,
+                i,
+                "tap_pos",
+                "tap_position",
+                f"{self.table} {i}: tap positions must be whole numbers",
+                "round the tap positions",
+            )
+            return None
+        pos, nom, lo, hi = (round(v) for v in given)
+        # The range matters to a regulator only: it covers the position and the neutral one.
+        lo, hi = min(lo, hi, nom, pos), max(lo, hi, nom, pos)
+        return side, (pos, nom, lo, hi), float(step)
+
+
+def _rebase(vk_percent: Any) -> Any:
+    """How far the rating of a transformer is taken down so that vk_percent is below 100: the
+    impedance vk·U²/S stays the same. Networks on a common base have such transformers."""
+    return np.where(np.asarray(vk_percent) >= 100, np.asarray(vk_percent) / 99, 1.0)
+
+
+def _tap(side: str, tap: tuple[int, int, int, int], percent: float, kv: float) -> dict[str, Any]:
+    pos, nom, lo, hi = tap
+    if percent < 0:
+        lo, hi = hi, lo
+    size = abs(percent) / 100 * kv * 1e3
+    return {"side": side, "pos": pos, "min": lo, "max": hi, "nom": nom, "size_v": size}
+
+
+def _known_bus(
+    r: _Reader, table: str, i: int, field: str, bus: int, bus_vn: dict[int, float]
+) -> bool:
+    if bus not in bus_vn:
+        message = f"{table} {i}: {field} {bus} is not in the bus table"
+        r.problem(table, i, field, "unknown_bus", message, "connect it to an existing bus")
+    return bus in bus_vn
+
+
+def _trafo3w(
+    r: _Reader,
+    doc: dict[str, Any],
+    bus_vn: dict[int, float],
+    live: Any,
+    sides: dict[tuple[str, int, int], bool],
+    losses: str,
+    fault: _Fault | None,
+) -> None:
+    """Three-winding transformers as their star equivalent: the pairwise short-circuit
+    voltages, each on the smaller rating of its pair, give the arms' impedances by half sums
+    (IEC 60909-0:2016, 6.3.2), each arm a transformer between its bus and the star node. In a
+    short-circuit model each pair carries its own correction factor (6.3.3)."""
+    df = r.rows("trafo3w")
+    if df is None:
+        return
+    names = ("hv", "mv", "lv")
+    col = {
+        n: r.column(df, n)
+        for s in names
+        for n in (f"{s}_bus", f"sn_{s}_mva", f"vn_{s}_kv", f"vk_{s}_percent", f"vkr_{s}_percent")
+    }
+    pfe, i0 = r.column(df, "pfe_kw", 0.0), r.column(df, "i0_percent", 0.0)
+    shift = {s: r.column(df, f"shift_{s}_degree", 0.0) for s in ("mv", "lv")}
+    groups = df["vector_group"].to_numpy() if "vector_group" in df.columns else [None] * len(df)
+    sided = df["loss_side"].to_numpy() if "loss_side" in df.columns else [losses] * len(df)
+    at_star = (
+        r.flags(df, "tap_at_star_point")
+        if "tap_at_star_point" in df.columns
+        else np.zeros(len(df), dtype=bool)
+    )
+    taps, service = _Taps(r, "trafo3w", df), r.flags(df)
+    for k, i in enumerate(r.indices("trafo3w", df)):
+        if i < 0:
+            continue
+        # An out-of-service row that cannot be represented is left out, not refused.
+        probe = r if service[k] else _Reader(r.net)
+        need = {n: float(v[k]) for n, v in col.items()}
+        if not probe.finite("trafo3w", i, need):
+            continue
+        before = len(probe.problems)
+        windings = _windings_3w(probe, i, groups[k], shift["mv"][k], shift["lv"][k])
+        tap = None if fault else taps.at(probe, k, i, names)
+        if sided[k] not in names:
+            probe.problem(
+                "trafo3w",
+                i,
+                "loss_side",
+                "loss_side",
+                f"trafo3w {i}: iron losses at {sided[k]!r}",
+                "use hv, mv or lv",
+            )
+        sn = [need[f"sn_{s}_mva"] for s in names]
+        # Pairs hv-mv, mv-lv, hv-lv in per unit of 1 MVA.
+        pairs = []
+        for s, rating in zip(names, (min(sn[:2]), min(sn[1:]), min(sn[0], sn[2])), strict=True):
+            vk, vkr = need[f"vk_{s}_percent"] / 100, need[f"vkr_{s}_percent"] / 100
+            if not (rating > 0 and 0 <= vkr < vk):
+                probe.problem(
+                    "trafo3w",
+                    i,
+                    f"vk_{s}_percent",
+                    "short_circuit_voltage",
+                    f"trafo3w {i}: vk_{s}_percent and vkr_{s}_percent give no reactance",
+                    "give vk_percent above vkr_percent, vkr_percent of at least 0, ratings above 0",
+                )
+                break
+            z = complex(vkr, math.sqrt(vk**2 - vkr**2))
+            if fault:
+                low = {"hv": "mv", "mv": "lv", "lv": "lv"}[s]
+                z *= fault.k_t(bus_vn.get(int(need[f"{low}_bus"]), math.inf), z.imag)
+            pairs.append(z / rating)
+        if len(pairs) == 3:
+            hm, ml, hl = pairs
+            arms = [(hm + hl - ml) / 2, (hm + ml - hl) / 2, (ml + hl - hm) / 2]
+            if min(z.real for z in arms) < -1e-12:
+                probe.problem(
+                    "trafo3w",
+                    i,
+                    "vkr_hv_percent",
+                    "negative_resistance",
+                    f"trafo3w {i}: the star equivalent has a negative resistance",
+                    "check vkr_hv_percent, vkr_mv_percent and vkr_lv_percent",
+                )
+        hv_bus = int(need["hv_bus"])
+        _known_bus(probe, "trafo3w", i, "hv_bus", hv_bus, bus_vn)
+        if windings is None or len(probe.problems) > before:
+            continue
+        star, vn_hv = OFFSETS["trafo3w_star"] + i, need["vn_hv_kv"]
+        node = {"id": star, "u_rated_v": bus_vn[hv_bus] * 1e3}
+        doc["nodes"].append(node)
+        for s, rating, z in zip(names, sn, arms, strict=True):
+            bus, v_star = int(need[f"{s}_bus"]), vn_hv
+            arm_tap = None
+            if tap is not None and tap[0] == s:
+                if at_star[k]:
+                    # The same ratio by the turns on the star node's side.
+                    pos, nom = tap[1][:2]
+                    v_star = vn_hv / (1 + tap[2] / 100 * (pos - nom))
+                else:
+                    arm_tap = _tap(
+                        "from" if s == "hv" else "to", tap[1], tap[2], need[f"vn_{s}_kv"]
+                    )
+            here = s == sided[k]
+            p0 = float(pfe[k]) * 1e3 if here and math.isfinite(pfe[k]) else 0.0
+            no_load = float(i0[k]) / 100 if here and math.isfinite(i0[k]) else 0.0
+            no_load = max(no_load, p0 / (rating * 1e6))
+            inner = star
+            if z.imag <= 0:
+                # At most one arm: the reactances of two arms add up to a pair's.
+                rest = (z.imag - _ARM_X / rating) * v_star**2
+                z = complex(z.real, _ARM_X / rating)
+                inner, on = OFFSETS["trafo3w_aux"] + i, bool(service[k])
+                doc["nodes"].append({**node, "id": inner})
+                seq = {"r1_ohm": 0.0, "x1_ohm": rest, "r0_ohm": 0.0, "x0_ohm": rest, "c1_f": 0.0}
+                line = {"id": OFFSETS["trafo3w_line"] + i, "from": star, "to": inner}
+                doc["lines"].append({**line, "sequence": seq, "from_status": on, "to_status": on})
+                if no_load > 0:
+                    g = p0 / (v_star * 1e3) ** 2 / 2
+                    y = no_load * rating / v_star**2 / 2
+                    b = -math.sqrt(max(y**2 - g**2, 0.0))
+                    for name, at, sign in (
+                        ("trafo3w_shunt", star, 1),
+                        ("trafo3w_aux_shunt", inner, -1),
+                    ):
+                        g_b = {f"{n}{q}_s": sign * v for n, v in (("g", g), ("b", b)) for q in "10"}
+                        shunt = {"id": OFFSETS[name] + i, "node": at, "status": on}
+                        doc["shunts"].append({**shunt, **g_b})
+            uk = z * rating
+            resistance = max(uk.real, 0.0)
+            end = bool(service[k] and live(bus) and sides.get(("trafo3w", i, bus), True))
+            hv_side = s == "hv"
+            w = windings[s]
+            t: dict[str, Any] = {
+                "id": OFFSETS["trafo3w" if hv_side else f"trafo3w_{s}"] + i,
+                "from": bus if hv_side else inner,
+                "to": inner if hv_side else bus,
+                "u1_v": (need["vn_hv_kv"] if hv_side else v_star) * 1e3,
+                "u2_v": (v_star if hv_side else need[f"vn_{s}_kv"]) * 1e3,
+                "sn_va": rating * 1e6,
+                "uk": math.hypot(resistance, uk.imag),
+                "pk_w": resistance * rating * 1e6,
+                "p0_w": p0,
+                "i0": no_load,
+                "winding_from": w[0],
+                "winding_to": w[1],
+                "clock": w[2],
+                "from_status": end if hv_side else bool(service[k]),
+                "to_status": bool(service[k]) if hv_side else end,
+            }
+            if arm_tap is not None:
+                t["tap"] = arm_tap
+            doc["transformers"].append(t)
+
+
+def _impedances(
+    r: _Reader, doc: dict[str, Any], bus_vn: dict[int, float], live: Any, omega: float
+) -> None:
+    """Per-unit branches (on their own rating and the buses' voltage) as lines."""
+    df = r.rows("impedance")
+    if df is None:
+        return
+    z_names = ("rft_pu", "xft_pu", "rtf_pu", "xtf_pu")
+    y_names = ("gf_pu", "bf_pu", "gt_pu", "bt_pu")
+    col = {n: r.column(df, n) for n in ("from_bus", "to_bus", "sn_mva", *z_names)}
+    col |= {n: r.column(df, n, 0.0) for n in y_names}
+    zero = [r.column(df, n) for n in ("rft0_pu", "xft0_pu", "rtf0_pu", "xtf0_pu")]
+    zero += [np.nan_to_num(r.column(df, n, 0.0)) for n in ("bf0_pu", "bt0_pu")]
+    service = r.flags(df)
+    for k, i in enumerate(r.indices("impedance", df)):
+        if i < 0:
+            continue
+        probe = r if service[k] else _Reader(r.net)
+        c = {n: float(v[k]) for n, v in col.items()}
+        if not probe.finite("impedance", i, c):
+            continue
+        a, b = int(c["from_bus"]), int(c["to_bus"])
+        g, b1 = c["gf_pu"], c["bf_pu"]
+        if c["rft_pu"] != c["rtf_pu"] or c["xft_pu"] != c["xtf_pu"]:
+            why, fix = "differs between its two directions", "give both directions the same values"
+        elif g != c["gt_pu"] or b1 != c["bt_pu"]:
+            why, fix = "has different shunts at its ends", "give both ends the same shunt"
+        elif b1 < 0 or g < 0 or (g > 0 and b1 == 0):
+            why, fix = "has a shunt a line cannot have", "model the shunt in the shunt table"
+        elif bus_vn.get(a) != bus_vn.get(b):
+            why, fix = "joins buses of different rated voltage", "use a transformer"
+        elif c["sn_mva"] <= 0 or c["rft_pu"] < 0 or (c["rft_pu"] == 0 and c["xft_pu"] == 0):
+            why, fix = "is zero or negative", "give sn_mva and the impedance positive values"
+        else:
+            why = fix = ""
+        if why:
+            message = f"impedance {i} {why}"
+            probe.problem("impedance", i, None, "impedance", message, fix)
+            continue
+        if not _known_bus(probe, "impedance", i, "from_bus", a, bus_vn):
+            continue
+        base = bus_vn[a] ** 2 / c["sn_mva"]
+        seq = {"r1_ohm": c["rft_pu"] * base, "x1_ohm": c["xft_pu"] * base}
+        seq["c1_f"] = 2 * b1 / base / omega
+        if b1 > 0:
+            seq["tan1"] = g / b1
+        z0 = [float(v[k]) for v in zero]
+        if math.isfinite(sum(z0)) and z0[:2] == z0[2:4] and z0[4] == z0[5]:
+            seq |= {"r0_ohm": z0[0] * base, "x0_ohm": z0[1] * base}
+            seq["c0_f"] = 2 * z0[4] / base / omega
+        line = {"id": OFFSETS["impedance"] + i, "from": a, "to": b, "sequence": seq}
+        line["from_status"] = bool(service[k] and live(a))
+        line["to_status"] = bool(service[k] and live(b))
+        doc["lines"].append(line)
+
+
+def _wards_and_motors(
+    r: _Reader, doc: dict[str, Any], bus_vn: dict[int, float], live: Any, plants: list[_Plant]
+) -> None:
+    """Wards: a constant power and a constant impedance (its power at rated voltage);
+    extended wards also a generator without active power behind an impedance, added to
+    ``plants``. Motors: their electrical power at the given loading, constant."""
+
+    def rows(table: str, names: tuple[str, ...]) -> Any:
+        df = r.rows(table)
+        if df is None:
+            return
+        col = {n: r.column(df, n, 1.0 if n == "scaling" else math.nan) for n in ("bus", *names)}
+        service = r.flags(df)
+        for k, i in enumerate(r.indices(table, df)):
+            values = {n: float(v[k]) for n, v in col.items()}
+            probe = r if service[k] else _Reader(r.net)
+            if i >= 0 and probe.finite(table, i, values):
+                bus = int(values["bus"])
+                yield i, bus, bool(service[k] and live(bus)), values, probe
+
+    parts = ("ps_mw", "qs_mvar", "pz_mw", "qz_mvar")
+    for table, names in (("ward", parts), ("xward", (*parts, "r_ohm", "x_ohm", "vm_pu"))):
+        for i, bus, status, v, probe in rows(table, names):
+            if not _known_bus(probe, table, i, "bus", bus, bus_vn):
+                continue
+            load = {"id": OFFSETS[table] + i, "node": bus, "status": status}
+            doc["loads"].append({**load, "p_w": v["ps_mw"] * 1e6, "q_var": v["qs_mvar"] * 1e6})
+            y = 1 / bus_vn[bus] ** 2
+            shunt = {"id": OFFSETS[f"{table}_z"] + i, "node": bus, "status": status}
+            doc["shunts"].append({**shunt, "g1_s": v["pz_mw"] * y, "b1_s": -v["qz_mvar"] * y})
+            if table == "ward":
+                continue
+            node = OFFSETS["xward_node"] + i
+            doc["nodes"].append({"id": node, "u_rated_v": bus_vn[bus] * 1e3})
+            line = {"id": OFFSETS["xward_line"] + i, "from": bus, "to": node}
+            seq = {"r1_ohm": v["r_ohm"], "x1_ohm": v["x_ohm"], "c1_f": 0.0}
+            doc["lines"].append(
+                {**line, "sequence": seq, "from_status": status, "to_status": status}
+            )
+            plants.append(_Plant(table, "xward_gen", i, node, 0.0, v["vm_pu"], status))
+    given = ("pn_mech_mw", "efficiency_percent", "loading_percent", "cos_phi", "scaling")
+    for i, bus, status, v, probe in rows("motor", given):
+        if not (0 < v["cos_phi"] <= 1 and v["efficiency_percent"] > 0):
+            probe.problem(
+                "motor",
+                i,
+                "cos_phi",
+                "motor",
+                f"motor {i}: cos_phi {v['cos_phi']}, efficiency {v['efficiency_percent']} %",
+                "give cos_phi in (0, 1] and a positive efficiency",
+            )
+            continue
+        p = v["pn_mech_mw"] / v["efficiency_percent"] * v["loading_percent"] * v["scaling"] * 1e6
+        q = abs(p) * math.sqrt(1 / v["cos_phi"] ** 2 - 1)
+        load = {"id": OFFSETS["motor"] + i, "node": bus, "status": status}
+        doc["loads"].append({**load, "p_w": p, "q_var": q})
+
+
+class _Fault(NamedTuple):
+    """The conditions of a short-circuit calculation."""
+
+    case: str
+    tolerance: int
+
+    def k_t(self, u_low_kv: float, x: float) -> float:
+        """The correction factor of a network transformer of per-unit reactance ``x`` for
+        maximum currents, 1 for minimum ones (IEC 60909-0:2016, 6.3.3)."""
+        if self.case == "min":
+            return 1.0
+        c_max = 1.05 if self.tolerance == 6 and u_low_kv <= 1.0 else 1.10
+        return 0.95 * c_max / (1 + 0.6 * x)
+
+
+def _units(r: _Reader, fault: _Fault | None) -> dict[int, dict[str, Any]]:
+    """The generators and motors that contribute to fault currents, by gridflow id: bus,
+    service, rated power and short-circuit data. With ``fault`` those of its case, and what
+    is missing or not modelled is refused; without, those whose data is complete."""
+    out: dict[int, dict[str, Any]] = {}
+    minimum = fault is not None and fault.case == "min"
+
+    def unit(table: str, i: int, k: int, col: dict[str, np.ndarray]) -> dict[str, float] | None:
+        """The row's values, if all are given; with ``fault`` refuses others."""
+        v = {n: float(c[k]) for n, c in col.items()}
+        given = all(map(math.isfinite, v.values()))
+        if fault is None:
+            return v if given else None
+        before = len(r.problems)
+        for n, x in v.items():
+            least = n in ("bus", "rx", "rdss_ohm")
+            if not (math.isfinite(x) and (x > 0 or (least and x == 0))):
+                r.problem(
+                    table,
+                    i,
+                    n,
+                    "short_circuit_data",
+                    f"{table} {i}: {n} {x:g} gives no short-circuit contribution",
+                    f"give {n}, or take the element out of service",
+                )
+        return v if len(r.problems) == before else None
+
+    def add(table: str, i: int, v: dict[str, float], sn_mva: float, data: dict[str, Any]) -> None:
+        unit: dict[str, Any] = {"node": int(v["bus"]), "sn_va": sn_mva * 1e6}
+        out[OFFSETS[table] + i] = {**unit, "short_circuit": data}
+
+    def refuse(table: str, i: int, field: str, what: str, fix: str) -> None:
+        if fault is not None:
+            r.problem(table, i, field, "unsupported_element", f"{table} {i} {what}", fix)
+
+    df = r.rows("gen")
+    if df is not None:
+        names = ("bus", "sn_mva", "vn_kv", "xdss_pu", "rdss_ohm", "cos_phi")
+        col = {n: r.column(df, n) for n in names}
+        station, raised = r.column(df, "power_station_trafo"), r.column(df, "pg_percent", 0.0)
+        service = r.flags(df)
+        for k, i in enumerate(r.indices("gen", df)):
+            if i < 0 or not service[k]:
+                continue
+            if math.isfinite(station[k]):
+                what, fix = "is part of a power station unit", "leave power_station_trafo blank"
+                refuse("gen", i, "power_station_trafo", what, fix)
+            if math.isfinite(raised[k]) and raised[k] != 0:
+                what = "runs permanently above its rated voltage"
+                refuse("gen", i, "pg_percent", what, "leave pg_percent blank")
+            v = unit("gen", i, k, col)
+            if v is None:
+                continue
+            base = v["vn_kv"] ** 2 / v["sn_mva"]
+            data: dict[str, Any] = {"type": "synchronous", "xdss_pu": v["xdss_pu"]}
+            data |= {"rx": v["rdss_ohm"] / (v["xdss_pu"] * base), "cos_phi": v["cos_phi"]}
+            add("gen", i, v, v["sn_mva"], {**data, "u_rated_v": v["vn_kv"] * 1e3})
+    df = r.rows("sgen")
+    if df is not None:
+        kinds = df["generator_type"].to_numpy() if "generator_type" in df.columns else None
+        source = (
+            r.flags(df, "current_source")
+            if "current_source" in df.columns
+            else np.ones(len(df), dtype=bool)
+        )
+        converter = {n: r.column(df, n) for n in ("bus", "sn_mva", "k")}
+        machine = {n: r.column(df, n) for n in ("bus", "sn_mva", "lrc_pu", "rx")}
+        service = r.flags(df)
+        for k, i in enumerate(r.indices("sgen", df)):
+            if i < 0 or not service[k]:
+                continue
+            kind = kinds[k] if kinds is not None else None
+            if kind == "async_doubly_fed":
+                what = "is a doubly fed asynchronous generator"
+                refuse("sgen", i, "generator_type", what, "take it out of service")
+            elif minimum:
+                continue
+            elif kind == "async":
+                v = unit("sgen", i, k, machine)
+                if v is not None:
+                    data = {"type": "asynchronous", "lrc_pu": v["lrc_pu"], "rx": v["rx"]}
+                    add("sgen", i, v, v["sn_mva"], data)
+            elif source[k]:
+                v = unit("sgen", i, k, converter)
+                if v is not None:
+                    add("sgen", i, v, v["sn_mva"], {"type": "converter", "k": v["k"]})
+    df = r.rows("motor")
+    if df is not None and not minimum:
+        rated = ("pn_mech_mw", "efficiency_n_percent", "cos_phi_n", "lrc_pu", "rx", "vn_kv")
+        col = {n: r.column(df, n) for n in ("bus", *rated)}
+        service = r.flags(df)
+        for k, i in enumerate(r.indices("motor", df)):
+            v = unit("motor", i, k, col) if i >= 0 and service[k] else None
+            if v is None:
+                continue
+            sn = v["pn_mech_mw"] / (v["efficiency_n_percent"] / 100 * v["cos_phi_n"])
+            data = {"type": "asynchronous", "lrc_pu": v["lrc_pu"], "rx": v["rx"]}
+            add("motor", i, v, sn, {**data, "u_rated_v": v["vn_kv"] * 1e3})
+    return out
+
+
+class _Plant(NamedTuple):
+    """A row of ``table`` that holds a bus voltage, with its gridflow id under ``key``."""
+
+    table: str
+    key: str
+    row: int
+    bus: int
+    p_w: float
+    vm_pu: float
+    on: bool
+    limits_mvar: tuple[float, float] = (math.nan, math.nan)
+
+    @property
+    def id(self) -> int:
+        return OFFSETS[self.key] + self.row
+
+
+def _fused(links: list[dict[str, Any]]) -> dict[int, int]:
+    """One bus for every group of buses that closed switches join."""
+    root: dict[int, int] = {}
+
+    def find(b: int) -> int:
+        while root.setdefault(b, b) != b:
+            root[b] = root[root[b]]
+            b = root[b]
+        return b
+
+    for link in links:
+        if link["from_status"] and link["to_status"]:
+            root[find(link["from"])] = find(link["to"])
+    return {b: find(b) for b in root}
+
+
+def _plants(r: _Reader, doc: dict[str, Any], live: Any, ideal: bool, limits: bool) -> list[_Plant]:
+    """The rows of ``gen`` and ``dcline`` that hold a voltage; slack generators become
+    sources at angle 0."""
+    plants: list[_Plant] = []
+    df = r.rows("gen")
+    if df is not None:
+        names = ("bus", "p_mw", "vm_pu", "scaling")
+        col = {n: r.column(df, n, 1.0 if n == "scaling" else math.nan) for n in names}
+        bounds = [r.column(df, n) for n in ("min_q_mvar", "max_q_mvar")]
+        service = r.flags(df)
+        slack = r.flags(df, "slack") if "slack" in df.columns else np.zeros(len(df), dtype=bool)
+        for k, i in enumerate(r.indices("gen", df)):
+            v = {n: float(c[k]) for n, c in col.items()}
+            if i < 0 or (not service[k] and not all(map(math.isfinite, v.values()))):
+                continue
+            if not r.finite("gen", i, v):
+                continue
+            on = bool(service[k] and live(v["bus"]))
+            if slack[k]:
+                source: dict[str, Any] = {
+                    "id": OFFSETS["gen"] + i,
+                    "node": int(v["bus"]),
+                    "status": on,
+                }
+                source |= {"u_ref_pu": v["vm_pu"], "angle_rad": 0.0}
+                doc["sources"].append({**source, "sk_va": _STIFF_SK_VA} if ideal else source)
+                continue
+            p = v["p_mw"] * v["scaling"] * 1e6
+            q = (float(bounds[0][k]), float(bounds[1][k]))
+            plants.append(_Plant("gen", "gen", i, int(v["bus"]), p, v["vm_pu"], on, q))
+    df = r.rows("dcline")
+    if df is not None:
+        ends = ("from_bus", "to_bus", "p_mw", "loss_percent", "loss_mw", "vm_from_pu", "vm_to_pu")
+        col = {n: r.column(df, n, 0.0 if n[:4] == "loss" else math.nan) for n in ends}
+        bounds = [r.column(df, f"{m}_q_{e}_mvar") for e in ("from", "to") for m in ("min", "max")]
+        service = r.flags(df)
+        for k, i in enumerate(r.indices("dcline", df)):
+            v = {n: float(c[k]) for n, c in col.items()}
+            if i < 0 or (not service[k] and not all(map(math.isfinite, v.values()))):
+                continue
+            if not r.finite("dcline", i, v):
+                continue
+            # The sending end takes its power from the grid, the receiving end delivers what
+            # the losses leave.
+            sent = abs(v["p_mw"])
+            received = sent * (1 - v["loss_percent"] / 100) - v["loss_mw"]
+            power = (-sent, received) if v["p_mw"] > 0 else (received, -sent)
+            for e, (key, end) in enumerate((("dcline", "from"), ("dcline_to", "to"))):
+                bus = int(v[f"{end}_bus"])
+                q = (float(bounds[2 * e][k]), float(bounds[2 * e + 1][k]))
+                on = bool(service[k] and live(bus))
+                vm = v[f"vm_{end}_pu"]
+                plants.append(_Plant("dcline", key, i, bus, power[e] * 1e6, vm, on, q))
+    if limits:
+        for table in ("gen", "sgen"):
+            df = r.rows(table)
+            if df is None or "reactive_capability_curve" not in df.columns:
+                continue
+            curved = r.flags(df, "reactive_capability_curve") & r.flags(df)
+            for i in df.index[curved]:
+                r.problem(
+                    table,
+                    int(i),
+                    "reactive_capability_curve",
+                    "capability_curve",
+                    f"{table} {i} takes its reactive limits from a capability curve",
+                    "give min_q_mvar and max_q_mvar, or leave enforce_q_lims off",
+                )
+    return plants
+
+
+def _hold(r: _Reader, doc: dict[str, Any], plants: list[_Plant], ideal: bool, limits: bool) -> None:
+    """Generators for the plants: each holds its bus voltage, within its reactive limits if
+    ``limits``; one at the bus of a reference, which holds the voltage, gives its power."""
+    fused = _fused(doc["links"])
+    held: dict[int, tuple[float, str]] = {}
+    angles: dict[int, float] = {}
+    for s in doc["sources"]:
+        if s["status"]:
+            table = "gen" if s["id"] >= OFFSETS["gen"] else "ext_grid"
+            index = s["id"] - OFFSETS[table]
+            bus = fused.get(s["node"], s["node"])
+            vm, other = held.setdefault(bus, (s["u_ref_pu"], f"{table} {index}"))
+            angle = angles.setdefault(bus, s["angle_rad"])
+            if ideal and (vm, angle) != (s["u_ref_pu"], s["angle_rad"]):
+                r.problem(
+                    table,
+                    index,
+                    "vm_pu",
+                    "conflicting_set_points",
+                    f"{table} {index} and {other} hold different voltages at one bus",
+                    "give every element that holds a bus voltage the same set point",
+                )
+    references = set(held)
+    for g in plants:
+        generator: dict[str, Any] = {"id": g.id, "node": g.bus, "p_w": g.p_w, "status": g.on}
+        bus = fused.get(g.bus, g.bus)
+        if g.on:
+            vm, other = held.setdefault(bus, (g.vm_pu, f"{g.table} {g.row}"))
+            if abs(vm - g.vm_pu) > 1e-9:
+                r.problem(
+                    g.table,
+                    g.row,
+                    "vm_pu",
+                    "conflicting_set_points",
+                    f"{g.table} {g.row} holds {g.vm_pu} pu where {other} holds {vm} pu",
+                    "give every element that holds a bus voltage the same set point",
+                )
+            if bus not in references:
+                generator["control"] = {"mode": "voltage", "u_pu": vm}
+                if limits:
+                    for name, q in zip(("q_min_var", "q_max_var"), g.limits_mvar, strict=True):
+                        if math.isfinite(q):
+                            generator["control"][name] = q * 1e6
+        doc["generators"].append(generator)
 
 
 def _convert(
-    net: Mapping[str, Any], *, ideal: bool = False, constant_power: bool = False
+    net: Mapping[str, Any],
+    *,
+    ideal: bool = False,
+    constant_power: bool = False,
+    losses: str = "hv",
+    limits: bool = False,
+    fault: _Fault | None = None,
 ) -> dict[str, Any]:
+    """The network as a gridflow model. ``ideal``: external grids hold their bus voltage;
+    ``limits``: reactive limits of generators apply (``enforce_q_lims``); ``fault``: the
+    short-circuit model, without tap positions, corrected as the standard asks for."""
     r = _Reader(net)
-    for table in _UNSUPPORTED:
+    for table in _UNSUPPORTED + (_UNSUPPORTED_SC if fault else ()):
         df = r.rows(table)
         if df is None:
             continue
@@ -325,6 +1051,7 @@ def _convert(
             )
         }
         g = r.column(df, "g_us_per_km", 0.0)
+        hot = r.column(df, "endtemp_degree") if fault and fault.case == "min" else None
         df_ = r.column(df, "df", 1.0)
         par = r.column(df, "parallel", 1.0)
         zero = {n: r.column(df, n) for n in ("r0_ohm_per_km", "x0_ohm_per_km", "c0_nf_per_km")}
@@ -354,7 +1081,12 @@ def _convert(
                 "x1_ohm": need["x_ohm_per_km"] * length / n,
                 "c1_f": cap * 1e-9 * length * n,
             }
-            gk = g[k] if math.isfinite(g[k]) else 0.0
+            if hot is not None and service[k]:
+                if not r.finite("line", i, {"endtemp_degree": float(hot[k])}):
+                    continue
+                # R at the end temperature (IEC 60909-0:2016, 7.1).
+                seq["r1_ohm"] *= 1 + 0.004 * (hot[k] - 20)
+            gk = g[k] if math.isfinite(g[k]) and not fault else 0.0
             if gk > 0:
                 if cap <= 0:
                     r.problem(
@@ -408,24 +1140,11 @@ def _convert(
         pfe, i0 = r.column(df, "pfe_kw", 0.0), r.column(df, "i0_percent", 0.0)
         shift = r.column(df, "shift_degree", 0.0)
         groups = df["vector_group"].to_numpy() if "vector_group" in df.columns else [None] * len(df)
-        tap = {
-            n: r.column(df, n)
-            for n in ("tap_pos", "tap_neutral", "tap_min", "tap_max", "tap_step_percent")
-        }
-        tap_deg = r.column(df, "tap_step_degree", 0.0)
-        tap_side = df["tap_side"].to_numpy() if "tap_side" in df.columns else [None] * len(df)
-        tap_type = (
-            df["tap_changer_type"].to_numpy()
-            if "tap_changer_type" in df.columns
-            else [None] * len(df)
-        )
-        tap_table = (
-            r.flags(df, "tap_dependency_table")
-            if "tap_dependency_table" in df.columns
-            else np.zeros(len(df), dtype=bool)
-        )
+        taps = _Taps(r, "trafo", df)
         par, der = r.column(df, "parallel", 1.0), r.column(df, "df", 1.0)
         service = r.flags(df)
+        station = "power_station_unit"
+        unit = r.flags(df, station) if fault and station in df.columns else None
         for k, i in enumerate(idx):
             if i < 0:
                 continue
@@ -434,7 +1153,9 @@ def _convert(
             probe = _Reader(net) if not service[k] else r
             if not probe.finite("trafo", i, need):
                 continue
+            before = len(probe.problems)
             w = _windings(probe, i, groups[k], shift[k])
+            tap = None if fault else taps.at(probe, k, i, ("hv", "lv"))
             if math.isfinite(der[k]) and der[k] != 1.0:
                 probe.problem(
                     "trafo",
@@ -444,9 +1165,18 @@ def _convert(
                     f"trafo {i} has a derating factor of {der[k]}",
                     "fold the derating into sn_mva, or set df to 1",
                 )
-                w = None
+            if unit is not None and unit[k]:
+                probe.problem(
+                    "trafo",
+                    i,
+                    station,
+                    "unsupported_element",
+                    f"trafo {i} is part of a power station unit",
+                    "set power_station_unit to False",
+                )
             n = par[k] if math.isfinite(par[k]) and par[k] > 0 else 1.0
-            sn = need["sn_mva"] * 1e6 * n
+            vk, base = need["vk_percent"] / 100, float(_rebase(need["vk_percent"]))
+            sn = need["sn_mva"] * 1e6 * n / base
             t: dict[str, Any] = {
                 "id": OFFSETS["trafo"] + i,
                 "from": int(need["hv_bus"]),
@@ -454,66 +1184,32 @@ def _convert(
                 "u1_v": need["vn_hv_kv"] * 1e3,
                 "u2_v": need["vn_lv_kv"] * 1e3,
                 "sn_va": sn,
-                "uk": need["vk_percent"] / 100,
-                "pk_w": need["vkr_percent"] / 100 * sn,
+                "uk": vk / base,
+                "pk_w": need["vkr_percent"] / 100 / base * sn,
                 "p0_w": (pfe[k] if math.isfinite(pfe[k]) else 0.0) * 1e3 * n,
             }
+            if fault:
+                x = math.sqrt(max(vk**2 - (need["vkr_percent"] / 100) ** 2, 0.0))
+                k_t = fault.k_t(bus_vn.get(int(need["lv_bus"]), math.inf), x)
+                t["uk"], t["pk_w"] = t["uk"] * k_t, t["pk_w"] * k_t
             # Iron losses above i0·sn leave no magnetising reactance; pandapower then takes
             # the magnetising branch as purely resistive, so i0 covers the losses.
-            t["i0"] = max((i0[k] if math.isfinite(i0[k]) else 0.0) / 100, t["p0_w"] / sn)
-            if math.isfinite(tap["tap_pos"][k]) and math.isfinite(tap["tap_step_percent"][k]):
-                ttype = tap_type[k]
-                if (
-                    tap_table[k]
-                    or (isinstance(ttype, str) and ttype not in ("Ratio",))
-                    or (math.isfinite(tap_deg[k]) and tap_deg[k] != 0)
-                ):
-                    probe.problem(
-                        "trafo",
-                        i,
-                        "tap_changer_type",
-                        "phase_shifter",
-                        f"trafo {i}: only ratio taps without tables are supported",
-                        "use a ratio tap changer (tap_changer_type 'Ratio')",
-                    )
-                    w = None
-                else:
-                    vals = [tap[n_][k] for n_ in ("tap_pos", "tap_neutral", "tap_min", "tap_max")]
-                    vals = [v if math.isfinite(v) else vals[0] for v in vals]
-                    if any(v != round(v) for v in vals):
-                        probe.problem(
-                            "trafo",
-                            i,
-                            "tap_pos",
-                            "tap_position",
-                            f"trafo {i}: tap positions must be whole numbers",
-                            "round the tap positions",
-                        )
-                        w = None
-                    else:
-                        pos, nom, lo, hi = (round(v) for v in vals)
-                        lo, hi = min(lo, hi), max(lo, hi)
-                        step = tap["tap_step_percent"][k]
-                        side = "to" if str(tap_side[k]) == "lv" else "from"
-                        vside = need["vn_lv_kv"] if side == "to" else need["vn_hv_kv"]
-                        if step < 0:
-                            lo, hi = hi, lo
-                        t["tap"] = {
-                            "side": side,
-                            "pos": pos,
-                            "min": lo,
-                            "max": hi,
-                            "nom": nom,
-                            "size_v": abs(step) / 100 * vside * 1e3,
-                        }
-            if w is None:
+            # pandapower takes the magnitude of i0_percent.
+            magnetising = abs(i0[k] if math.isfinite(i0[k]) else 0.0) / 100 * base
+            t["i0"] = max(magnetising, t["p0_w"] / sn)
+            if tap is not None:
+                side = "to" if tap[0] == "lv" else "from"
+                t["tap"] = _tap(side, tap[1], tap[2], need[f"vn_{tap[0]}_kv"])
+            if w is None or len(probe.problems) > before:
                 continue
             t["winding_from"], t["winding_to"], t["clock"] = w
             hv, lv = t["from"], t["to"]
             t["from_status"] = bool(service[k] and live(hv) and sides.get(("trafo", i, hv), True))
             t["to_status"] = bool(service[k] and live(lv) and sides.get(("trafo", i, lv), True))
             trafos.append(t)
-    doc["transformers"] = trafos
+    doc["transformers"], doc["shunts"] = trafos, []
+    _trafo3w(r, doc, bus_vn, live, sides, losses, fault)
+    _impedances(r, doc, bus_vn, live, omega)
 
     sources = []
     df = r.rows("ext_grid")
@@ -524,7 +1220,8 @@ def _convert(
             r.column(df, "vm_pu", 1.0),
             r.column(df, "va_degree", 0.0),
         )
-        sk, rx = r.column(df, "s_sc_max_mva"), r.column(df, "rx_max")
+        case = fault.case if fault else "max"
+        sk, rx = r.column(df, f"s_sc_{case}_mva"), r.column(df, f"rx_{case}")
         service = r.flags(df)
         for k, i in enumerate(idx):
             if i < 0 or not r.finite(
@@ -538,7 +1235,14 @@ def _convert(
                 "angle_rad": math.radians(va[k]),
                 "status": bool(service[k] and live(bus[k])),
             }
-            if ideal:
+            if fault:
+                given = {f"s_sc_{case}_mva": float(sk[k]), f"rx_{case}": float(rx[k])}
+                if service[k] and not r.finite("ext_grid", int(i), given):
+                    continue
+                s |= {"u_ref_pu": 1.0, "angle_rad": 0.0}
+                if service[k]:
+                    s |= {"sk_va": sk[k] * 1e6, "rx_ratio": rx[k]}
+            elif ideal:
                 s["sk_va"] = _STIFF_SK_VA
             elif math.isfinite(sk[k]) and sk[k] > 0:
                 s["sk_va"] = sk[k] * 1e6
@@ -546,6 +1250,16 @@ def _convert(
                     s["rx_ratio"] = rx[k]
             sources.append(s)
     doc["sources"] = sources
+    if fault:
+        units = _units(r, fault)
+        doc["loads"], doc["shunts"] = [], []
+        doc["generators"] = [
+            {"id": i, "p_w": 0.0, "status": live(u["node"]), **u} for i, u in units.items()
+        ]
+        if r.problems:
+            raise _error(r.problems)
+        return doc
+    plants = _plants(r, doc, live, ideal, limits)
 
     loads: list[dict[str, Any]] = []
     gens: list[dict[str, Any]] = []
@@ -561,6 +1275,8 @@ def _convert(
         bus, p, q = r.column(df, "bus"), r.column(df, "p_mw"), r.column(df, "q_mvar", 0.0)
         scaling = r.column(df, "scaling", 1.0)
         service = r.flags(df)
+        if limits and table == "sgen":
+            q = _clipped(df, q)
         shares: list[np.ndarray] | None = None
         if kind == "zip":
             shares = [
@@ -612,18 +1328,8 @@ def _convert(
                         "split it into one load per share",
                     )
                     continue
-            if types[k] == "delta":
+            if types[k] == "delta":  # any other type is a description
                 e["connection"] = "delta"
-            elif types[k] not in ("wye", "nan", "None"):
-                r.problem(
-                    table,
-                    i,
-                    "type",
-                    "connection",
-                    f"{table} {i}: type {types[k]!r}",
-                    "use wye or delta",
-                )
-                continue
             out.append(e)
 
     df = r.rows("asymmetric_load")
@@ -656,7 +1362,7 @@ def _convert(
             loads.append(e)
     doc["loads"], doc["generators"] = loads, gens
 
-    shunts = []
+    shunts = doc["shunts"]
     df = r.rows("shunt")
     if df is not None:
         idx = r.indices("shunt", df)
@@ -688,28 +1394,52 @@ def _convert(
                     "status": bool(service[k] and live(bus[k])),
                 }
             )
-    doc["shunts"] = shunts
+    _wards_and_motors(r, doc, bus_vn, live, plants)
+    _hold(r, doc, plants, ideal, limits)
 
     if r.problems:
         raise _error(r.problems)
     return doc
 
 
+def _clipped(df: pandas.DataFrame, q: np.ndarray) -> np.ndarray:
+    """Reactive powers (one per row of ``df``, last axis) within the rows' limits."""
+    for name, clip in (("min_q_mvar", np.maximum), ("max_q_mvar", np.minimum)):
+        if name in df.columns:
+            bound = df[name].to_numpy(dtype=float)
+            q = np.where(np.isfinite(bound), clip(q, bound), q)
+    return q
+
+
 def _error(problems: list[dict[str, Any]]) -> Error:
-    head = "; ".join(p["message"] for p in problems[:3])
-    more = f" (and {len(problems) - 3} more)" if len(problems) > 3 else ""
-    error = Error(f"the pandapower network cannot be converted: {head}{more}")
+    """One error for all problems; the message names each table and rule once."""
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for p in problems:
+        groups.setdefault((p["element"], p["rule"]), []).append(p)
+    parts = [
+        g[0]["message"] if len(g) == 1 else f"{g[0]['message']} (and {len(g) - 1} more {t} rows)"
+        for (t, _), g in groups.items()
+    ]
+    head = "; ".join(parts[:5]) + (f"; {len(parts) - 5} more kinds" if len(parts) > 5 else "")
+    error = Error(f"the pandapower network cannot be converted: {head}")
     error.kind = "invalid"
     error.problems = problems
     return error
 
 
-def from_net(net: Mapping[str, Any]) -> Grid:
+def from_net(net: Mapping[str, Any], *, enforce_q_lims: bool = False) -> Grid:
     """A pandapower network as a :class:`gridflow.Grid` (also ``Grid.from_pandapower``).
 
     External grids keep their short-circuit power (``s_sc_max_mva``, ``rx_max``) when given
-    and take gridflow's default (10 GVA) otherwise."""
-    return Grid.from_json(json.dumps(_convert(net)))
+    and take gridflow's default (10 GVA) otherwise. With ``enforce_q_lims`` generators keep
+    within ``min_q_mvar`` and ``max_q_mvar``. Generators, static generators and motors whose
+    short-circuit data is complete contribute to :meth:`Grid.short_circuit`."""
+    doc = _convert(net, limits=enforce_q_lims)
+    units = _units(_Reader(net), None)
+    for e in (*doc["loads"], *doc["generators"]):
+        if e["id"] in units:
+            e.update({k: units[e["id"]][k] for k in ("sn_va", "short_circuit")})
+    return Grid.from_json(json.dumps(doc))
 
 
 # runpp options: accepted because they do not change the answer.
@@ -729,10 +1459,8 @@ _NO_EFFECT = {
     "lightsim2grid",
     "v_debug",
     "only_v_results",
-    "enforce_q_lims",
     "init_vm_pu",
     "init_va_degree",
-    "trafo3w_losses",
 }
 _RESULTS = {
     "res_bus": ["vm_pu", "va_degree", "p_mw", "q_mvar"],
@@ -767,11 +1495,58 @@ _RESULTS = {
         "va_lv_degree",
         "loading_percent",
     ],
+    "res_trafo3w": [
+        "p_hv_mw",
+        "q_hv_mvar",
+        "p_mv_mw",
+        "q_mv_mvar",
+        "p_lv_mw",
+        "q_lv_mvar",
+        "pl_mw",
+        "ql_mvar",
+        "i_hv_ka",
+        "i_mv_ka",
+        "i_lv_ka",
+        "vm_hv_pu",
+        "va_hv_degree",
+        "vm_mv_pu",
+        "va_mv_degree",
+        "vm_lv_pu",
+        "va_lv_degree",
+        "va_internal_degree",
+        "vm_internal_pu",
+        "loading_percent",
+    ],
+    "res_impedance": [
+        "p_from_mw",
+        "q_from_mvar",
+        "p_to_mw",
+        "q_to_mvar",
+        "pl_mw",
+        "ql_mvar",
+        "i_from_ka",
+        "i_to_ka",
+    ],
     "res_load": ["p_mw", "q_mvar"],
     "res_asymmetric_load": ["p_mw", "q_mvar"],
     "res_sgen": ["p_mw", "q_mvar"],
     "res_storage": ["p_mw", "q_mvar"],
     "res_shunt": ["p_mw", "q_mvar", "vm_pu"],
+    "res_ward": ["p_mw", "q_mvar", "vm_pu"],
+    "res_motor": ["p_mw", "q_mvar"],
+    "res_gen": ["p_mw", "q_mvar", "va_degree", "vm_pu"],
+    "res_xward": ["p_mw", "q_mvar", "vm_pu", "va_internal_degree", "vm_internal_pu"],
+    "res_dcline": [
+        "p_from_mw",
+        "q_from_mvar",
+        "p_to_mw",
+        "q_to_mvar",
+        "pl_mw",
+        "vm_from_pu",
+        "va_from_degree",
+        "vm_to_pu",
+        "va_to_degree",
+    ],
     "res_ext_grid": ["p_mw", "q_mvar"],
     "res_switch": ["i_ka", "loading_percent", "p_from_mw", "q_from_mvar", "p_to_mw", "q_to_mvar"],
 }
@@ -779,27 +1554,32 @@ _RESULTS = {
 
 def runpp(net: Any, **options: Any) -> None:
     """gridflow's power flow in place of ``pandapower.runpp``: converts ``net``, solves it
-    (balanced, external grids ideal as in pandapower) and writes ``res_bus``, ``res_line``,
-    ``res_trafo``, ``res_load``, ``res_asymmetric_load``, ``res_sgen``, ``res_storage``,
-    ``res_shunt``, ``res_ext_grid`` and ``res_switch``.
+    (balanced, external grids ideal as in pandapower) and writes pandapower's result table
+    of every table it converts.
 
-    Options that do not change the answer are accepted; ``voltage_depend_loads=False`` makes
-    every load constant power; ``distributed_slack=True`` and ``trafo_loading="power"`` are
-    refused (``ValueError``), unknown options too (``TypeError``). On any error the result
-    tables are removed and ``net.converged`` is False."""
+    Options that do not change the answer are accepted; ``enforce_q_lims=True`` keeps
+    generators within ``min_q_mvar`` and ``max_q_mvar``, also where pandapower leaves one at
+    a limit it could leave; ``voltage_depend_loads=False`` makes every load constant
+    power; ``trafo3w_losses`` is the side (hv, mv or lv) of the iron losses of three-winding
+    transformers without a ``loss_side``; ``distributed_slack=True``,
+    ``enforce_p_lims=True`` and ``trafo_loading="power"`` are refused (``ValueError``),
+    unknown options too (``TypeError``). On any error the result tables are removed and
+    ``net.converged`` is False."""
     import pandas as pd
 
-    constant_power = False
+    constant_power, losses, limits = False, "hv", False
     for key, value in options.items():
         if key in _NO_EFFECT:
             continue
         if key == "voltage_depend_loads":
             constant_power = not value
-        elif key == "distributed_slack":
+        elif key == "trafo3w_losses":
+            losses = str(value)
+        elif key == "enforce_q_lims":
+            limits = bool(value)
+        elif key in ("distributed_slack", "enforce_p_lims"):
             if value:
-                raise ValueError(
-                    "gridflow has no distributed slack: distributed_slack=True is refused"
-                )
+                raise ValueError(f"{key}=True is not supported by gridflow")
         elif key == "trafo_loading":
             if value != "current":
                 raise ValueError(
@@ -808,12 +1588,31 @@ def runpp(net: Any, **options: Any) -> None:
         else:
             raise TypeError(f"runpp() got an unknown option {key!r}")
     try:
-        model = _convert(net, ideal=True, constant_power=constant_power)
-        results = _results(net, _solve_ideal(model), model)
+        model = _convert(
+            net, ideal=True, constant_power=constant_power, losses=losses, limits=limits
+        )
+        grid = Grid.from_json(json.dumps(model))
+        single = grid.solve(symmetry="symmetric", tolerance=1e-10)
+        batch = _solve_ideal(grid, model, {}, 1, threads=1)
+        error = batch.error(0)
+        if error is not None:
+            raise error
+        everything = {f"{t}.{c}" for t, cols in _RESULTS.items() for c in cols}
+        found = _results(net, _Steps(single, batch), model, everything, limits)
+        results = {
+            # One array per table: pandas builds that faster than one per column.
+            table: pd.DataFrame(
+                np.column_stack([a[0] for a in cols.values()]), index=idx, columns=list(cols)
+            )
+            for table, (idx, cols) in found.items()
+        }
+        for table, names in _RESULTS.items():
+            if table not in results:
+                results[table] = pd.DataFrame(np.empty((0, len(names))), columns=names)
     except BaseException:
         # No result of an earlier run may survive a failed one.
         for table, columns in _RESULTS.items():
-            net[table] = pd.DataFrame(columns=columns, dtype=float)
+            net[table] = pd.DataFrame(np.empty((0, len(columns))), columns=columns)
         net["converged"] = False
         raise
     for table, frame in results.items():
@@ -821,43 +1620,200 @@ def runpp(net: Any, **options: Any) -> None:
     net["converged"] = True
 
 
-def _solve_ideal(model: dict[str, Any]) -> Any:
-    """Solve with every source's internal voltage corrected until its bus voltage equals the
-    set point; each correction shrinks the error by about z_source/z_grid (below 1e-4)."""
-    grid = Grid.from_json(json.dumps(model))
-    solution = grid.solve(symmetry="symmetric", tolerance=1e-10)
+# calc_sc options: accepted because they do not change the answer. A topology of "auto" or
+# "meshed" matters to the peak factor's method B only.
+_SC_NO_EFFECT = {"check_connectivity", "inverse_y"}
+_SC_REFUSED = ("branch_results", "return_all_currents", "use_pre_fault_voltage")
+
+
+def calc_sc(
+    net: Any,
+    bus: Any = None,
+    fault: str = "3ph",
+    case: str = "max",
+    lv_tol_percent: int = 10,
+    topology: str = "auto",
+    ip: bool = False,
+    ith: bool = False,
+    tk_s: float = 1.0,
+    kappa_method: str = "C",
+    r_fault_ohm: float = 0.0,
+    x_fault_ohm: float = 0.0,
+    **options: Any,
+) -> None:
+    """gridflow's short-circuit currents in place of ``pandapower.shortcircuit.calc_sc``:
+    writes ``net.res_bus_sc`` with ``ikss_ka``, ``skss_mw``, ``ip_ka`` and ``ith_ka`` if asked
+    for, ``rk_ohm`` and ``xk_ohm``, for every bus or those of ``bus``; blank at a bus without
+    supply.
+
+    Three-phase (``"3ph"``) and two-phase (``"2ph"``) faults. The network needs the data
+    pandapower needs: ``s_sc_max_mva`` and ``rx_max`` (or ``_min``) of external grids,
+    ``endtemp_degree`` of lines for minimum currents, the machine data of generators and
+    motors, ``sn_mva`` and ``k`` of static generators. Tap positions, loads and storage are
+    left out, as in pandapower.
+
+    Earth faults, ``topology="radial"``, ``kappa_method="B"``, ``branch_results``,
+    ``return_all_currents`` and ``use_pre_fault_voltage`` are refused (``ValueError``),
+    unknown options too (``TypeError``); :meth:`Grid.short_circuit` and :meth:`Grid.fault`
+    cover earth faults and branch currents. On any error ``net.res_bus_sc`` is emptied."""
+    import pandas as pd
+
+    columns = ["ikss_ka", "skss_mw"]
+    columns += ["ip_ka"] if ip else []
+    columns += ["ith_ka"] if ith else []
+    columns += ["rk_ohm", "xk_ohm"]
+    try:
+        for key, value in options.items():
+            if key in _SC_REFUSED:
+                if value:
+                    raise ValueError(f"{key}=True is not supported by gridflow")
+            elif key not in _SC_NO_EFFECT:
+                raise TypeError(f"calc_sc() got an unknown option {key!r}")
+        if fault not in ("3ph", "2ph"):
+            raise ValueError(
+                f"fault must be '3ph' or '2ph', not {fault!r}; Grid.from_pandapower(net) and "
+                "Grid.short_circuit cover earth faults"
+            )
+        if case not in ("max", "min"):
+            raise ValueError(f"case must be 'max' or 'min', not {case!r}")
+        if lv_tol_percent not in (6, 10):
+            raise ValueError(f"lv_tol_percent must be 6 or 10, not {lv_tol_percent!r}")
+        if topology not in ("auto", "meshed"):
+            raise ValueError(f"topology must be 'auto' or 'meshed', not {topology!r}")
+        if str(kappa_method).upper() != "C":
+            raise ValueError(f"kappa_method must be 'C', not {kappa_method!r}")
+        index = net["bus"].index if bus is None else pd.Index(np.atleast_1d(bus))
+        unknown = index[~index.isin(net["bus"].index)]
+        if len(unknown):
+            raise ValueError(f"bus {_show(unknown[0])} is not in the bus table")
+        model = _convert(net, fault=_Fault(case, lv_tol_percent))
+        machines = [
+            g["node"]
+            for g in model["generators"]
+            if g["status"] and g["short_circuit"]["type"] == "synchronous"
+        ]
+        nodes = list(dict.fromkeys([*(int(b) for b in index), *machines]))
+        three = fault == "3ph"
+        # pandapower puts the fault impedance in each phase; between two phases it is twice.
+        z = 1.0 if three else 2.0
+        t = Grid.from_json(json.dumps(model)).short_circuit(
+            case="max" if case == "max" else "min",
+            kinds=["three_phase" if three else "two_phase"],
+            nodes=nodes,
+            lv_tolerance_percent=lv_tol_percent,
+            transformer_correction=False,
+            duration_s=tk_s,
+            fault_r_ohm=z * r_fault_ohm,
+            fault_x_ohm=z * x_fault_ohm,
+        )
+        pos, found = _lookup(t["node"], np.asarray(index, dtype=np.int64))
+        supplied = set(t["node"].tolist())
+        for g in model["generators"]:
+            if g["node"] in machines and g["node"] not in supplied:
+                i = g["id"] - OFFSETS["gen"]
+                problem = {"element": "gen", "id": i, "field": "bus", "rule": "no_external_grid"}
+                problem["message"] = f"gen {i} feeds a part of the network without external grid"
+                problem["fix"] = "connect that part to an external grid"
+                raise _error([problem])
+
+        def at(name: str) -> np.ndarray:
+            out = np.full(len(index), np.nan)
+            out[found] = t[name][pos[found]]
+            return out
+
+        u = net["bus"]["vn_kv"].reindex(index).to_numpy(dtype=float)
+        ik = at("ik") / 1e3
+        result = {"ikss_ka": ik, "skss_mw": ik * u * (math.sqrt(3) if three else 1 / math.sqrt(3))}
+        result |= {"ip_ka": at("ip") / 1e3, "ith_ka": at("ith") / 1e3}
+        result |= {"rk_ohm": at("rk"), "xk_ohm": at("xk")}
+        frame = pd.DataFrame({c: result[c] for c in columns}, index=index)
+    except BaseException:
+        net["res_bus_sc"] = pd.DataFrame(np.empty((0, len(columns))), columns=columns)
+        raise
+    net["res_bus_sc"] = frame
+
+
+class _Steps:
+    """Solution values with a leading step axis; the topology (energized flags, branch
+    ends) is the same in every step."""
+
+    def __init__(self, single: Any, batch: Any = None) -> None:
+        nodes = single.nodes
+        self.node_ids = np.asarray(nodes["node"], dtype=np.int64)
+        energized = np.asarray(nodes["energized"], dtype=bool)
+        base = np.asarray(nodes["base"], dtype=float)
+        v = (batch.nodes if batch is not None else nodes)["voltage"]
+        v = np.asarray(v).reshape(-1, len(self.node_ids))
+        self.vm = np.where(energized, np.abs(v) / base, np.nan)
+        self.va = np.where(energized, np.degrees(np.angle(v)), np.nan)
+        app = single.appliances
+        self.app_ids = np.asarray(app["id"], dtype=np.int64)
+        apps = batch.appliances if batch is not None else app
+        self.app = {
+            n: np.array(apps[n], dtype=float).reshape(-1, len(self.app_ids)) for n in ("p", "q")
+        }
+        br = single.branches
+        self.br_ids = np.asarray(br["id"], dtype=np.int64)
+        self.br_live = np.asarray(br["energized"], dtype=bool)
+        self.br_from = np.asarray(br["from"], dtype=np.int64)
+        brs = batch.branches if batch is not None else br
+        self.br = {
+            n: np.asarray(brs[n], dtype=float).reshape(-1, len(self.br_ids))
+            for n in ("p_from", "q_from", "p_to", "q_to", "i_from", "i_to", "loading")
+        }
+        self.steps = self.vm.shape[0]
+
+
+def _source_targets(model: dict[str, Any], steps: int) -> tuple[list[dict[str, Any]], np.ndarray]:
     live = [s for s in model["sources"] if s["status"]]
+    target = np.array([s["u_ref_pu"] * np.exp(1j * s["angle_rad"]) for s in live], dtype=complex)
+    return live, np.broadcast_to(target, (steps, len(live))).copy()
+
+
+def _solve_ideal(
+    grid: Grid,
+    model: dict[str, Any],
+    update: dict[str, Any],
+    steps: int,
+    target: np.ndarray | None = None,
+    threads: int | None = None,
+) -> Any:
+    """Solve ``steps`` scenarios with every live source's internal voltage corrected, per
+    step, until its bus voltage equals the set point; each correction shrinks the error by
+    about z_source/z_grid (below 1e-4), so one or two rounds suffice."""
+    live, default = _source_targets(model, steps)
+    target = default if target is None else target
+    update = dict(update)
     if not live:
-        return solution
+        return grid.solve_batch(update, symmetry="symmetric", tolerance=1e-10, threads=threads)
     ids = np.array([s["id"] for s in live], dtype=np.int64)
-    target = np.array([s["u_ref_pu"] * np.exp(1j * s["angle_rad"]) for s in live])
     base = {n["id"]: n["u_rated_v"] / math.sqrt(3) for n in model["nodes"]}
     emf = target.copy()
-    for _ in range(4):
-        v = np.array([solution.voltage(s["node"]) or 0j for s in live]) / [
-            base[s["node"]] for s in live
-        ]
-        miss = np.where(v != 0, target - v, 0)
-        if np.max(np.abs(miss)) < 1e-12:
+    batch = None
+    for _ in range(5):
+        update["sources"] = {
+            "id": ids,
+            "u_ref_pu": np.abs(emf),
+            "angle_rad": np.angle(emf),
+        }
+        batch = grid.solve_batch(update, symmetry="symmetric", tolerance=1e-10, threads=threads)
+        nodes = batch.nodes
+        pos, _ = _lookup(
+            np.asarray(nodes["node"], dtype=np.int64), np.array([s["node"] for s in live])
+        )
+        v = np.asarray(nodes["voltage"])[:, pos] / np.array([base[s["node"]] for s in live])
+        miss = np.where(np.isfinite(v) & (v != 0), target - v, 0)
+        if np.max(np.abs(miss), initial=0.0) < _HOLD_PU:
             break
         emf += miss
-        batch = grid.solve_batch(
-            {
-                "sources": {
-                    "id": ids,
-                    "u_ref_pu": np.abs(emf)[None, :],
-                    "angle_rad": np.angle(emf)[None, :],
-                }
-            },
-            symmetry="symmetric",
-            tolerance=1e-10,
-            threads=1,
+    else:
+        error = Error(
+            "the external grids do not settle at their set points: two of them hold different "
+            "voltages at almost the same point"
         )
-        error = batch.error(0)
-        if error is not None:
-            raise error
-        solution = batch.solution(0)
-    return solution
+        error.kind = "not_converged"
+        raise error
+    return batch
 
 
 def _lookup(ids: np.ndarray, keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -869,22 +1825,104 @@ def _lookup(ids: np.ndarray, keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return order[pos] if len(ids) else pos, found
 
 
-def _results(net: Any, solution: Any, model: dict[str, Any]) -> dict[str, pandas.DataFrame]:
-    import pandas as pd
+def _scatter_add(out: np.ndarray, pos: np.ndarray, values: np.ndarray) -> None:
+    """out[:, pos[j]] += values[:, j], with repeated positions summed."""
+    steps, n = out.shape
+    if len(pos) == 0 or steps == 0:
+        return
+    flat = (np.arange(steps)[:, None] * n + pos[None, :]).ravel()
+    out += np.bincount(flat, weights=values.ravel(), minlength=steps * n).reshape(steps, n)
 
-    nodes = solution.nodes
-    node_ids = np.asarray(nodes["node"], dtype=np.int64)
-    node_vm = np.where(nodes["energized"], nodes["u_pu"], np.nan)
-    node_va = np.where(nodes["energized"], np.degrees(nodes["angle"]), np.nan)
+
+def _open_ratio(t: dict[str, Any]) -> complex:
+    """Voltage at the open side over that at the closed side of a transformer (volts)."""
+    u = {"from": t["u1_v"], "to": t["u2_v"]}
+    tap = t.get("tap")
+    if tap is not None:
+        up = 1 if tap["max"] >= tap["min"] else -1
+        u[tap["side"]] += up * (tap["pos"] - tap["nom"]) * tap["size_v"]
+    r, g = t["pk_w"] / t["sn_va"], t["p0_w"] / t["sn_va"]
+    z = complex(r, math.sqrt(max(t["uk"] ** 2 - r**2, 0.0)))
+    y = complex(g, -math.sqrt(max(t["i0"] ** 2 - g**2, 0.0)))
+    ratio = u["from"] / u["to"] * np.exp(1j * math.radians(30 * t["clock"])) * (1 + z * y / 2)
+    if t["from_status"]:
+        return complex(1 / ratio)
+    return complex(ratio / (1 + z * y / 2) ** 2)
+
+
+# pandapower's reactive limit of a generator without one (Mvar).
+_OPEN_MVAR = 1e9
+
+
+def _share(net: Any, v: _Steps, model: dict[str, Any], enforced: bool) -> None:
+    """Share the reactive power of external grids, generators and DC lines at one bus as
+    pandapower reports it: in proportion to the ranges of their limits, an external grid's
+    being zero; equally without any range. ``enforced`` limits hold, and the rest is shared
+    among the others."""
+    fused = _fused(model["links"])
+    groups: dict[int, list[int]] = {}
+    for e in (*model["sources"], *model["generators"]):
+        if e["status"] and (e["id"] < OFFSETS["load"] or e["id"] >= OFFSETS["gen"]):
+            groups.setdefault(fused.get(e["node"], e["node"]), []).append(e["id"])
+    columns = {
+        "gen": ("gen", "min_q_mvar", "max_q_mvar"),
+        "dcline": ("dcline", "min_q_from_mvar", "max_q_from_mvar"),
+        "dcline_to": ("dcline", "min_q_to_mvar", "max_q_to_mvar"),
+    }
+    keys = {offset: key for key, offset in OFFSETS.items()}
+    references = {s["id"] for s in model["sources"]}
+    for ids in groups.values():
+        if len(ids) < 2:
+            continue
+        low, high = np.zeros(len(ids)), np.zeros(len(ids))
+        for j, i in enumerate(ids):
+            table, *names = columns.get(keys[i - i % _STRIDE], ("",))
+            for bound, name, limit in zip(
+                (low, high), names, (-_OPEN_MVAR, _OPEN_MVAR), strict=False
+            ):
+                given = net[table][name].get(i % _STRIDE) if name in net[table].columns else None
+                bound[j] = given if given is not None and math.isfinite(given) else limit
+        pos, _ = _lookup(v.app_ids, np.array(ids, dtype=np.int64))
+        total = v.app["q"][:, pos].sum(axis=1, keepdims=True) / 1e6
+        free = np.ones((len(total), len(ids)), dtype=bool)
+        bounded = np.array([enforced and i not in references for i in ids])
+        q = np.zeros(free.shape)
+        for _ in ids:
+            rest = total - np.where(free, 0.0, q).sum(axis=1, keepdims=True)
+            span = np.where(free, high - low, 0.0).sum(axis=1, keepdims=True)
+            start = np.where(free, low, 0.0).sum(axis=1, keepdims=True)
+            count = np.maximum(free.sum(axis=1, keepdims=True), 1)
+            part = np.where(span > 0, (rest - start) / np.where(span > 0, span, 1.0), 0.0)
+            share = np.where(span > 0, low + part * (high - low), rest / count)
+            q = np.where(free, share, q)
+            over = free & bounded & ((q > high) | (q < low))
+            if not over.any():
+                break
+            q = np.where(over, np.clip(q, low, high), q)
+            free &= ~over
+        v.app["q"][:, pos] = q * 1e6
+
+
+_Columns = dict[str, tuple[Any, dict[str, np.ndarray]]]
+
+
+def _results(
+    net: Any, v: _Steps, model: dict[str, Any], wanted: set[str], enforced: bool = False
+) -> _Columns:
+    """pandapower's result columns, each shaped (steps, rows), for the tables of the wanted
+    ``res_table.column`` names: table -> (index, {column: values})."""
+    S = v.steps
+    tables = {name.split(".", 1)[0] for name in wanted}
+    bus_power = bool(wanted & {"res_bus.p_mw", "res_bus.q_mvar"})
 
     def at(buses: Any) -> tuple[np.ndarray, np.ndarray]:
         keys = np.asarray(buses, dtype=float)
         ok = np.isfinite(keys)
-        pos, found = _lookup(node_ids, np.where(ok, keys, -1).astype(np.int64))
+        pos, found = _lookup(v.node_ids, np.where(ok, keys, -1).astype(np.int64))
         found &= ok
-        return np.where(found, node_vm[pos], np.nan), np.where(found, node_va[pos], np.nan)
+        return np.where(found, v.vm[:, pos], np.nan), np.where(found, v.va[:, pos], np.nan)
 
-    out: dict[str, pandas.DataFrame] = {}
+    out: _Columns = {}
     bus = net["bus"]
     bus_index = np.asarray(bus.index, dtype=np.int64)
     service = (
@@ -892,75 +1930,164 @@ def _results(net: Any, solution: Any, model: dict[str, Any]) -> dict[str, pandas
         if "in_service" in bus.columns
         else np.ones(len(bus), dtype=bool)
     )
-    bus_p, bus_q = np.zeros(len(bus)), np.zeros(len(bus))
+    bus_p, bus_q = np.zeros((S, len(bus))), np.zeros((S, len(bus)))
+    _share(net, v, model, enforced)
 
-    app = solution.appliances
-    app_ids = np.asarray(app["id"], dtype=np.int64)
+    def powers(key: str, index: Any) -> tuple[np.ndarray, np.ndarray]:
+        """Active and reactive power of the appliances ``key`` (MW, Mvar); 0 without one."""
+        pos, found = _lookup(v.app_ids, element_id(key, np.asarray(index, dtype=np.int64)))
+        p, q = (np.where(found, v.app[n][:, pos] / 1e6, 0.0) for n in ("p", "q"))
+        return p, q
+
+    def to_buses(buses: Any, p: np.ndarray, q: np.ndarray) -> None:
+        bpos, found = _lookup(bus_index, np.nan_to_num(buses, nan=-1).astype(np.int64))
+        _scatter_add(bus_p, bpos[found], p[:, found])
+        _scatter_add(bus_q, bpos[found], q[:, found])
+
+    off = {e["id"] for e in (*model["sources"], *model["generators"]) if not e["status"]}
+
+    def held(key: str, index: Any, buses: Any) -> tuple[np.ndarray, np.ndarray]:
+        """Bus voltages of generators; pandapower: zero where one does not run."""
+        vm, va = at(buses)
+        idle = np.isnan(vm) | np.array([element_id(key, int(i)) in off for i in index])
+        return np.where(idle, 0.0, vm), np.where(idle, 0.0, va)
+
     for table, sign in (
         ("load", 1.0),
         ("asymmetric_load", 1.0),
         ("storage", 1.0),
         ("shunt", 1.0),
+        ("ward", 1.0),
+        ("motor", 1.0),
+        ("xward", 1.0),
         ("sgen", -1.0),
+        ("gen", -1.0),
         ("ext_grid", -1.0),
     ):
         df = net.get(table)
-        if df is None or len(df) == 0:
+        if df is None or len(df) == 0 or (f"res_{table}" not in tables and not bus_power):
             continue
-        pos, found = _lookup(app_ids, element_id(table, np.asarray(df.index, dtype=np.int64)))
-        p = np.where(found, app["p"][pos] / 1e6, 0.0)
-        q = np.where(found, app["q"][pos] / 1e6, 0.0)
-        frame = pd.DataFrame({"p_mw": p, "q_mvar": q}, index=df.index)
+        p, q = powers(table, df.index)
         buses = df["bus"].to_numpy(dtype=float)
-        if table == "shunt":
-            frame["vm_pu"] = at(buses)[0]
-        bpos, bfound = _lookup(bus_index, np.nan_to_num(buses, nan=-1).astype(np.int64))
-        np.add.at(bus_p, bpos[bfound], sign * p[bfound])
-        np.add.at(bus_q, bpos[bfound], sign * q[bfound])
-        out[f"res_{table}"] = frame
+        cols = {"p_mw": p, "q_mvar": q}
+        if table in ("ward", "xward"):
+            pz, qz = powers(f"{table}_z", df.index)
+            cols = {"p_mw": p + pz, "q_mvar": q + qz}
+        if table == "xward":
+            index = np.asarray(df.index, dtype=np.int64)
+            pos, found = _lookup(v.br_ids, element_id("xward_line", index))
+            cols["p_mw"] += np.where(found, v.br["p_from"][:, pos] / 1e6, 0.0)
+            cols["q_mvar"] += np.where(found, v.br["q_from"][:, pos] / 1e6, 0.0)
+            inner = at(element_id("xward_node", index))
+            cols |= {"vm_internal_pu": inner[0], "va_internal_degree": inner[1]}
+        if table == "gen":
+            cols["vm_pu"], cols["va_degree"] = held(table, df.index, buses)
+        elif table in ("shunt", "ward", "xward"):
+            cols["vm_pu"], _ = at(buses)
+        if f"res_{table}" in tables:
+            out[f"res_{table}"] = (df.index, {n: cols[n] for n in _RESULTS[f"res_{table}"]})
+        if bus_power:
+            to_buses(buses, sign * cols["p_mw"], sign * cols["q_mvar"])
+    df = net.get("dcline")
+    if df is not None and len(df) and "res_dcline" in tables:
+        # pandapower leaves DC lines out of the bus powers.
+        ends: dict[str, Any] = {}
+        for key, side in (("dcline", "from"), ("dcline_to", "to")):
+            buses = df[f"{side}_bus"].to_numpy(dtype=float)
+            p, q = powers(key, df.index)
+            vm, va = held(key, df.index, buses)
+            ends |= {f"p_{side}_mw": -p, f"q_{side}_mvar": -q}
+            ends |= {f"vm_{side}_pu": vm, f"va_{side}_degree": va}
+        ends["pl_mw"] = ends["p_from_mw"] + ends["p_to_mw"]
+        out["res_dcline"] = (df.index, {n: ends[n] for n in _RESULTS["res_dcline"]})
 
-    vm, va = at(bus_index)
-    out["res_bus"] = pd.DataFrame(
-        {
-            "vm_pu": vm,
-            "va_degree": va,
-            "p_mw": np.where(service, bus_p, np.nan),
-            "q_mvar": np.where(service, bus_q, np.nan),
-        },
-        index=bus.index,
-    )
+    if "res_bus" in tables:
+        vm, va = at(bus_index)
+        out["res_bus"] = (
+            bus.index,
+            {
+                "vm_pu": vm,
+                "va_degree": va,
+                "p_mw": np.where(service, bus_p, np.nan),
+                "q_mvar": np.where(service, bus_q, np.nan),
+            },
+        )
 
-    br = solution.branches
-    br_ids = np.asarray(br["id"], dtype=np.int64)
     omega = 2 * math.pi * float(net.get("f_hz", 50.0) or 50.0)
     open_ends = {}
     for line in model.get("lines", []):
         if line["from_status"] != line["to_status"]:
-            q = line["sequence"]
-            y = 1j * omega * q["c1_f"] * (1 - 1j * q.get("tan1", 0.0))
+            seq = line["sequence"]
+            y = 1j * omega * seq["c1_f"] * (1 - 1j * seq.get("tan1", 0.0))
             open_ends[line["id"]] = (
                 bool(line["from_status"]),
-                complex(q["r1_ohm"], q["x1_ohm"]) * y / 2,
+                complex(seq["r1_ohm"], seq["x1_ohm"]) * y / 2,
             )
-    for table, (a, b) in (("line", ("from_bus", "to_bus")), ("trafo", ("hv_bus", "lv_bus"))):
+    in_service = set(bus_index[service].tolist())
+    # A transformer side opened by a switch shows the winding's own voltage (no current
+    # flows out of it); a side at a bus out of service shows none.
+    windings: dict[int, tuple[bool, int, complex]] = {}
+    for t in model.get("transformers", []):
+        open_from = t["to_status"] and not t["from_status"]
+        if t["from_status"] != t["to_status"] and t["from" if open_from else "to"] in in_service:
+            windings[t["id"]] = (open_from, t["to" if open_from else "from"], _open_ratio(t))
+
+    def branch(ids: np.ndarray) -> dict[str, np.ndarray]:
+        pos, found = _lookup(v.br_ids, ids)
+        live = found & v.br_live[pos]
+        scale = {"p": 1e6, "q": 1e6, "i": 1e3, "l": 0.01}
+        return {n: np.where(live, x[:, pos] / scale[n[0]], 0.0) for n, x in v.br.items()}
+
+    def terminal(ids: np.ndarray, buses: Any, from_side: bool) -> tuple[np.ndarray, np.ndarray]:
+        """Voltage at one side of the transformers ``ids``."""
+        vm, va = at(buses)
+        keys = np.asarray(buses, dtype=float)
+        for k, i in enumerate(ids.tolist()):
+            open_from, node, ratio = windings.get(i, (not from_side, 0, 1.0))
+            if open_from != from_side or not math.isfinite(keys[k]):
+                continue
+            m, a = at([node])
+            u = m[:, 0] * np.exp(1j * np.radians(a[:, 0])) * ratio
+            vm[:, k] = np.abs(u) * base[node] / base[int(keys[k])]
+            va[:, k] = np.degrees(np.angle(u))
+        return vm, va
+
+    def isolated(df: pandas.DataFrame, kind: str, ends: tuple[str, str]) -> np.ndarray:
+        """In-service branches switched open at both ends: pandapower gives them no voltage."""
+        out = np.zeros(len(df), dtype=bool)
+        sw = net.get("switch")
+        if sw is None or len(sw) == 0:
+            return out
+        sw = sw[(sw["et"].astype(str) == kind) & ~sw["closed"].fillna(False).astype(bool)]
+        opened = set(zip(sw["element"], sw["bus"], strict=True))
+        for k in np.flatnonzero(df.index.isin(sw["element"])).tolist():
+            i, row = df.index[k], df.iloc[k]
+            out[k] = all((i, row[end]) in opened for end in ends) and row.get("in_service", True)
+        return out
+
+    base = {n["id"]: n["u_rated_v"] for n in model["nodes"]}
+    for table, (a, b) in (
+        ("line", ("from_bus", "to_bus")),
+        ("impedance", ("from_bus", "to_bus")),
+        ("trafo", ("hv_bus", "lv_bus")),
+    ):
         df = net.get(table)
-        if df is None or len(df) == 0:
+        if f"res_{table}" not in tables or df is None or len(df) == 0:
             continue
         ids = element_id(table, np.asarray(df.index, dtype=np.int64))
-        pos, found = _lookup(br_ids, ids)
-        live = found & np.asarray(br["energized"])[pos]
-
-        def col(
-            name: str, scale: float, live: np.ndarray = live, pos: np.ndarray = pos
-        ) -> np.ndarray:
-            return np.where(live, np.asarray(br[name])[pos] / scale, 0.0)
-
-        pf, qf, pt, qt = (col(n, 1e6) for n in ("p_from", "q_from", "p_to", "q_to"))
-        i_f, i_t = col("i_from", 1e3), col("i_to", 1e3)
-        loading = col("loading", 0.01)
-        vf, af = at(df[a].to_numpy(dtype=float))
-        vt, at_ = at(df[b].to_numpy(dtype=float))
-        if table == "line":
+        x = branch(ids)
+        pf, qf, pt, qt = (x[n] for n in ("p_from", "q_from", "p_to", "q_to"))
+        i_f, i_t, loading = x["i_from"], x["i_to"], x["loading"]
+        if table == "trafo":
+            loading = loading / _rebase(df["vk_percent"].to_numpy(dtype=float))
+        buses = (df[a].to_numpy(dtype=float), df[b].to_numpy(dtype=float))
+        ends = {"p_from_mw": pf, "q_from_mvar": qf, "p_to_mw": pt, "q_to_mvar": qt}
+        loss = {"pl_mw": pf + pt, "ql_mvar": qf + qt}
+        if table == "impedance":
+            data = {**ends, **loss, "i_from_ka": i_f, "i_to_ka": i_t}
+        elif table == "line":
+            (vf, af), (vt, at_) = at(buses[0]), at(buses[1])
+            live = np.isin(ids, v.br_ids[v.br_live])
             # One side open: pandapower reports the voltage at the open end of the pi model,
             # u_open = u / (1 + Z·Y/2), not the voltage of the bus behind the switch.
             for k in np.flatnonzero(live):
@@ -969,18 +2096,16 @@ def _results(net: Any, solution: Any, model: dict[str, Any]) -> dict[str, pandas
                     continue
                 to_open, zy = end
                 if to_open:
-                    u = vf[k] * np.exp(1j * np.radians(af[k])) / (1 + zy)
-                    vt[k], at_[k] = abs(u), np.degrees(np.angle(u))
+                    u = vf[:, k] * np.exp(1j * np.radians(af[:, k])) / (1 + zy)
+                    vt[:, k], at_[:, k] = np.abs(u), np.degrees(np.angle(u))
                 else:
-                    u = vt[k] * np.exp(1j * np.radians(at_[k])) / (1 + zy)
-                    vf[k], af[k] = abs(u), np.degrees(np.angle(u))
+                    u = vt[:, k] * np.exp(1j * np.radians(at_[:, k])) / (1 + zy)
+                    vf[:, k], af[:, k] = np.abs(u), np.degrees(np.angle(u))
+            for y in (vf, af, vt, at_, i_f, i_t, loading):
+                y[:, isolated(df, "l", (a, b))] = np.nan
             data = {
-                "p_from_mw": pf,
-                "q_from_mvar": qf,
-                "p_to_mw": pt,
-                "q_to_mvar": qt,
-                "pl_mw": pf + pt,
-                "ql_mvar": qf + qt,
+                **ends,
+                **loss,
                 "i_from_ka": i_f,
                 "i_to_ka": i_t,
                 "i_ka": np.maximum(i_f, i_t),
@@ -991,6 +2116,9 @@ def _results(net: Any, solution: Any, model: dict[str, Any]) -> dict[str, pandas
                 "loading_percent": loading,
             }
         else:
+            (vf, af), (vt, at_) = terminal(ids, buses[0], True), terminal(ids, buses[1], False)
+            for y in (vf, af, vt, at_):
+                y[:, isolated(df, "t", (a, b))] = np.nan
             # pandapower: no current at an unsupplied side, and so no loading.
             i_f, i_t = np.where(np.isnan(vf), np.nan, i_f), np.where(np.isnan(vt), np.nan, i_t)
             loading = np.where(np.isnan(i_f) | np.isnan(i_t), np.nan, loading)
@@ -999,8 +2127,7 @@ def _results(net: Any, solution: Any, model: dict[str, Any]) -> dict[str, pandas
                 "q_hv_mvar": qf,
                 "p_lv_mw": pt,
                 "q_lv_mvar": qt,
-                "pl_mw": pf + pt,
-                "ql_mvar": qf + qt,
+                **loss,
                 "i_hv_ka": i_f,
                 "i_lv_ka": i_t,
                 "vm_hv_pu": vf,
@@ -1009,30 +2136,55 @@ def _results(net: Any, solution: Any, model: dict[str, Any]) -> dict[str, pandas
                 "va_lv_degree": at_,
                 "loading_percent": loading,
             }
-        out[f"res_{table}"] = pd.DataFrame(data, index=df.index)
+        out[f"res_{table}"] = (df.index, data)
+
+    df = net.get("trafo3w")
+    if "res_trafo3w" in tables and df is not None and len(df):
+        index = np.asarray(df.index, dtype=np.int64)
+        data = {"pl_mw": np.zeros((S, len(df))), "ql_mvar": np.zeros((S, len(df)))}
+        loading = np.zeros((S, len(df)))
+        for s, key in (("hv", "trafo3w"), ("mv", "trafo3w_mv"), ("lv", "trafo3w_lv")):
+            ids, hv = element_id(key, index), s == "hv"
+            x, side = branch(ids), "from" if hv else "to"
+            vm, va = terminal(ids, df[f"{s}_bus"].to_numpy(dtype=float), hv)
+            amps = np.where(np.isnan(vm), np.nan, x[f"i_{side}"])
+            data |= {f"p_{s}_mw": x[f"p_{side}"], f"q_{s}_mvar": x[f"q_{side}"]}
+            data |= {f"i_{s}_ka": amps, f"vm_{s}_pu": vm, f"va_{s}_degree": va}
+            data["pl_mw"] = data["pl_mw"] + x[f"p_{side}"]
+            data["ql_mvar"] = data["ql_mvar"] + x[f"q_{side}"]
+            rated = df[f"sn_{s}_mva"].to_numpy(dtype=float) / math.sqrt(3)
+            rated = rated / df[f"vn_{s}_kv"].to_numpy(dtype=float)
+            loading = np.maximum(loading, amps / rated * 100)  # NaN where a side is unsupplied
+        turned = {t["id"]: t["clock"] for t in model["transformers"] if t["clock"]}
+        turn = np.array([30.0 * turned.get(int(i), 0) for i in element_id("trafo3w", index)])
+        vm, va = at(element_id("trafo3w_star", index))
+        data["vm_internal_pu"] = vm
+        data["va_internal_degree"] = (va + turn + 180.0) % 360.0 - 180.0
+        data["loading_percent"] = loading
+        out["res_trafo3w"] = (df.index, data)
 
     sw = net.get("switch")
-    if sw is not None and len(sw):
+    if "res_switch" in tables and sw is not None and len(sw):
         et = sw["et"].astype(str).to_numpy()
         closed = sw["closed"].fillna(False).to_numpy(dtype=bool)
         element = sw["element"].to_numpy(dtype=np.int64)
         keys = np.where(et == "l", element_id("line", element), element_id("trafo", element))
-        pos, found = _lookup(br_ids, keys)
-        live = found & np.asarray(br["energized"])[pos] & closed & np.isin(et, ("l", "t"))
-        at_from = np.asarray(br["from"])[pos] == sw["bus"].to_numpy(dtype=np.int64)
-        current = (
-            np.where(at_from, np.asarray(br["i_from"])[pos], np.asarray(br["i_to"])[pos]) / 1e3
-        )
-        i_ka = np.where(
-            np.isin(et, ("l", "t")), np.where(live, current, 0.0), np.where(closed, np.nan, 0.0)
-        )
+        pos, found = _lookup(v.br_ids, keys)
+        at_branch = np.isin(et, ("l", "t"))
+        live = found & v.br_live[pos] & closed & at_branch
+        at_from = v.br_from[pos] == sw["bus"].to_numpy(dtype=np.int64)
+        # pandapower: the current at a transformer's switch, the larger end's for a line.
+        both = v.br["i_from"][:, pos], v.br["i_to"][:, pos]
+        current = np.where(et == "l", np.maximum(*both), np.where(at_from, *both)) / 1e3
+        i_ka = np.where(at_branch, np.where(live, current, 0.0), np.where(closed, np.nan, 0.0))
         in_ka = (
             sw["in_ka"].to_numpy(dtype=float) if "in_ka" in sw.columns else np.full(len(sw), np.nan)
         )
         with np.errstate(divide="ignore", invalid="ignore"):
             loading = np.where(in_ka > 0, i_ka / in_ka * 100, np.nan)
-        nan = np.full(len(sw), np.nan)
-        out["res_switch"] = pd.DataFrame(
+        nan = np.full((S, len(sw)), np.nan)
+        out["res_switch"] = (
+            sw.index,
             {
                 "i_ka": i_ka,
                 "loading_percent": loading,
@@ -1041,8 +2193,244 @@ def _results(net: Any, solution: Any, model: dict[str, Any]) -> dict[str, pandas
                 "p_to_mw": nan,
                 "q_to_mvar": nan,
             },
-            index=sw.index,
         )
-    for table, cols in _RESULTS.items():
-        out.setdefault(table, pd.DataFrame(columns=cols, dtype=float))
     return out
+
+
+# run_timeseries: profile keys and the gridflow batch field each one sets.
+_PROFILES = {
+    ("load", "p_mw"): ("loads", "p_w"),
+    ("load", "q_mvar"): ("loads", "q_var"),
+    ("storage", "p_mw"): ("loads", "p_w"),
+    ("storage", "q_mvar"): ("loads", "q_var"),
+    ("sgen", "p_mw"): ("generators", "p_w"),
+    ("sgen", "q_mvar"): ("generators", "q_var"),
+    ("gen", "p_mw"): ("generators", "p_w"),
+    ("gen", "vm_pu"): ("generators", "u_pu"),
+    ("ext_grid", "vm_pu"): ("sources", "vm_pu"),
+    ("ext_grid", "va_degree"): ("sources", "va_degree"),
+}
+_DEFAULT_OUTPUTS = (
+    "res_bus.vm_pu",
+    "res_line.loading_percent",
+    "res_trafo.loading_percent",
+    "res_ext_grid.p_mw",
+    "res_ext_grid.q_mvar",
+)
+# Values held per chunk of steps, so memory stays bounded on large networks.
+_CHUNK_VALUES = 1 << 22
+_MAX_CHUNK = 2048
+
+
+def run_timeseries(
+    net: Mapping[str, Any],
+    profiles: Mapping[Any, Any],
+    *,
+    outputs: Any = None,
+    continue_on_divergence: bool = False,
+    enforce_q_lims: bool = False,
+    threads: int | None = None,
+) -> dict[str, Any]:
+    """A time series of ``net`` as gridflow batches, in place of pandapower's
+    ``run_timeseries`` with constant controllers and an output writer.
+
+    ``profiles`` maps ``(table, column)`` or ``"table.column"`` to a DataFrame of steps by
+    element index, as SimBench's ``get_absolute_values`` returns: ``p_mw`` and ``q_mvar`` of
+    ``load``, ``sgen`` and ``storage`` (times the element's ``scaling``, as in pandapower),
+    ``p_mw`` (times ``scaling``) and ``vm_pu`` of ``gen``, ``vm_pu`` and ``va_degree`` of
+    ``ext_grid``. Elements without a profile keep their values; empty frames are ignored.
+    Every external grid holds its bus voltage and ``enforce_q_lims`` limits generators, as in
+    :func:`runpp`.
+
+    Returns ``{"res_table.column": DataFrame}`` (steps by element index) for each of
+    ``outputs`` (any column :func:`runpp` writes; default bus voltages, line and transformer
+    loading, external grid powers) and ``"converged"``, a boolean Series per step. A step
+    that does not converge raises its error naming the step, or with
+    ``continue_on_divergence=True`` has NaN rows. ``net`` is not changed."""
+    import pandas as pd
+
+    wanted = _outputs(outputs, net)
+    model = _convert(net, ideal=True, limits=enforce_q_lims)
+    steps, update = _profiles(net, profiles, model, enforce_q_lims)
+    grid = Grid.from_json(json.dumps(model))
+    single = grid.solve(symmetry="symmetric", tolerance=1e-10)
+    tables = {name.split(".", 1)[0] for name in wanted}
+    rows = max(
+        [len(model["nodes"]), len(single.branches["id"]), len(single.appliances["id"])]
+        + [len(net[t[4:]]) for t in tables if net.get(t[4:]) is not None],
+    )
+    chunk = int(min(_MAX_CHUNK, max(1, _CHUNK_VALUES // max(rows, 1))))
+    live, _ = _source_targets(model, 0)
+    pieces: dict[str, list[np.ndarray]] = {name: [] for name in wanted}
+    index: dict[str, Any] = {}
+    ok_all: list[np.ndarray] = []
+    for start in range(0, len(steps), chunk):
+        part = slice(start, min(start + chunk, len(steps)))
+        n = part.stop - part.start
+        sub: dict[str, Any] = {}
+        for kind, fields in update.items():
+            if kind != "sources":
+                sub[kind] = {
+                    "id": fields["id"],
+                    **{f: a[part] for f, a in fields.items() if f != "id"},
+                }
+        target = None
+        if "sources" in update:
+            target = update["sources"]["target"][part]
+        batch = _solve_ideal(grid, model, sub, n, target, threads)
+        ok = np.asarray(batch.ok, dtype=bool)
+        if not continue_on_divergence and not ok.all():
+            k = int(np.flatnonzero(~ok)[0])
+            cause = batch.error(k)
+            error = Error(f"step {_show(steps[part.start + k])} did not converge: {cause}")
+            error.kind = getattr(cause, "kind", "not_converged")
+            raise error from cause
+        columns = _results(net, _Steps(single, batch), model, set(wanted), enforce_q_lims)
+        for name in wanted:
+            table, column = name.split(".", 1)
+            idx, cols = columns.get(table, (pd.Index([]), {}))
+            values = cols.get(column, np.empty((n, 0)))
+            values = np.where(ok[:, None], values, np.nan)
+            pieces[name].append(values)
+            index[name] = idx
+        ok_all.append(ok)
+    del live
+    result: dict[str, Any] = {
+        name: pd.DataFrame(np.concatenate(parts), index=steps, columns=index[name])
+        for name, parts in pieces.items()
+    }
+    result["converged"] = pd.Series(np.concatenate(ok_all), index=steps, name="converged")
+    return result
+
+
+def _show(value: Any) -> str:
+    """A step label or index for a message: 12, not np.int64(12)."""
+    if isinstance(value, np.generic):
+        value = value.item()
+    return repr(value) if isinstance(value, str) else str(value)
+
+
+def _outputs(outputs: Any, net: Mapping[str, Any]) -> list[str]:
+    three = net.get("trafo3w")
+    default = [*_DEFAULT_OUTPUTS]
+    if three is not None and len(three):
+        default.append("res_trafo3w.loading_percent")
+    names = list(
+        default if outputs is None else ([outputs] if isinstance(outputs, str) else outputs)
+    )
+    valid = [f"{t}.{c}" for t, cols in _RESULTS.items() for c in cols]
+    bad = [n for n in names if n not in valid]
+    if bad:
+        raise ValueError(
+            f"unknown output {bad[0]!r}; outputs are 'res_table.column' of: {', '.join(valid)}"
+        )
+    return list(dict.fromkeys(names))
+
+
+def _profiles(
+    net: Mapping[str, Any], profiles: Mapping[Any, Any], model: dict[str, Any], limits: bool
+) -> tuple[Any, dict[str, Any]]:
+    """The steps and the batch update of ``profiles``; refuses what it cannot apply."""
+    frames: list[tuple[str, str, Any]] = []
+    for key, frame in profiles.items():
+        table, column = key if isinstance(key, tuple) else [*str(key).split(".", 1), ""][:2]
+        if not hasattr(frame, "columns") or not hasattr(frame, "index"):
+            raise TypeError(
+                f"profile {table}.{column} is not a DataFrame of steps by element index"
+            )
+        if len(frame.columns) == 0:
+            continue  # SimBench gives empty frames for tables a network lacks
+        if (table, column) not in _PROFILES:
+            known = ", ".join(f"{t}.{c}" for t, c in _PROFILES)
+            raise ValueError(f"no profile for {table}.{column}; profiles are: {known}")
+        frames.append((table, column, frame))
+    if not frames:
+        raise ValueError("the profiles give no steps: pass at least one non-empty DataFrame")
+    steps = frames[0][2].index
+    for table, column, frame in frames:
+        if not frame.index.equals(steps):
+            raise ValueError(
+                f"profile {table}.{column} has other steps than {frames[0][0]}.{frames[0][1]}: "
+                "every profile needs the same index"
+            )
+    S = len(steps)
+    present = {kind: {e["id"] for e in model[kind]} for kind in ("loads", "generators", "sources")}
+    update: dict[str, Any] = {}
+    # Generators at the bus of a reference give their power; the reference holds the voltage.
+    fused = _fused(model["links"])
+    idle = {
+        g["id"]: fused.get(g["node"], g["node"])
+        for g in model["generators"]
+        if g["id"] >= OFFSETS["gen"] and g["status"] and "control" not in g
+    }
+    shared = {s["id"] for s in model["sources"] if fused.get(s["node"], s["node"]) in idle.values()}
+
+    def apply(kind: str, field: str, ids: np.ndarray, values: np.ndarray) -> None:
+        entry = update.setdefault(kind, {"id": np.empty(0, np.int64)})
+        new = ids[~np.isin(ids, entry["id"])]
+        if len(new):
+            entry["id"] = np.concatenate([entry["id"], new])
+            for f, a in list(entry.items()):
+                if f != "id":
+                    entry[f] = np.concatenate([a, np.full((S, len(new)), np.nan)], axis=1)
+        arr = entry.setdefault(field, np.full((S, len(entry["id"])), np.nan))
+        pos, _ = _lookup(entry["id"], ids)
+        arr[:, pos] = values
+
+    for table, column, frame in frames:
+        df = net.get(table)
+        cols = np.asarray(frame.columns)
+        if df is None:
+            raise ValueError(f"profile {table}.{column}: the network has no {table} table")
+        in_table = np.isin(cols, np.asarray(df.index))
+        if not in_table.all():
+            missing = cols[~in_table][0]
+            raise ValueError(f"profile {table}.{column}: {table} has no index {_show(missing)}")
+        values = np.asarray(frame.to_numpy(dtype=float))
+        bad = ~np.isfinite(values)
+        if bad.any():
+            k, j = (int(x[0]) for x in np.nonzero(bad))
+            raise ValueError(
+                f"profile {table}.{column}: {table} {_show(cols[j])} "
+                f"at step {_show(steps[k])} is not finite"
+            )
+        kind, field = _PROFILES[(table, column)]
+        ids = element_id(table, cols.astype(np.int64))
+        if column == "vm_pu":
+            at_reference = np.isin(ids, [*idle, *shared])
+            if at_reference.any():
+                raise ValueError(
+                    f"profile {table}.vm_pu: {table} {_show(cols[at_reference][0])} shares its bus "
+                    "with another element that holds the voltage there"
+                )
+            if table == "gen":  # a slack generator is a source
+                slack = np.isin(ids, list(present["sources"]))
+                if slack.any():
+                    apply("sources", "vm_pu", ids[slack], values[:, slack])
+        keep = np.isin(ids, list(present[kind]))  # rows the conversion left out
+        ids, values = ids[keep], values[:, keep]
+        if not len(ids):
+            continue
+        if limits and (table, column) == ("sgen", "q_mvar"):
+            values = _clipped(df.reindex(cols[keep]), values)
+        if field in ("p_w", "q_var"):
+            scaling = (
+                df["scaling"].reindex(cols[keep]).to_numpy(dtype=float)
+                if "scaling" in df.columns
+                else np.ones(len(ids))
+            )
+            values = values * np.where(np.isfinite(scaling), scaling, 1.0) * 1e6
+        apply(kind, field, ids, values)
+    if "sources" in update:
+        given = update.pop("sources")
+        live = [s for s in model["sources"] if s["status"]]
+        lid = np.array([s["id"] for s in live], dtype=np.int64)
+        vm = np.array([s["u_ref_pu"] for s in live])[None, :].repeat(S, 0)
+        va = np.array([s["angle_rad"] for s in live])[None, :].repeat(S, 0)
+        pos, found = _lookup(given["id"], lid)
+        for f, arr, conv in (("vm_pu", vm, 1.0), ("va_degree", va, math.pi / 180)):
+            if f in given:
+                src = given[f][:, pos] * conv
+                arr[:] = np.where(found & np.isfinite(src), src, arr)
+        update["sources"] = {"target": vm * np.exp(1j * va)}
+    return steps, update

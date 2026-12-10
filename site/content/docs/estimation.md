@@ -1,7 +1,10 @@
 +++
 title = "State estimation"
-description = "Estimate voltages, currents and loads of a distribution grid from smart meters, feeder and transformer measurements, with bad-data detection, in Rust and Python."
+description = "Estimate voltages, currents and loads of a distribution grid from smart meters, feeder and transformer measurements, with bad-data detection."
 weight = 45
+
+[extra]
+head_title = "State estimation for low-voltage grids"
 +++
 
 A **state estimate** finds the grid state that best fits the measurements: voltages,
@@ -57,7 +60,9 @@ estimate.measurements.to_pandas()       # one row per measured quantity
 `Options::pseudo_sigma` (default 0.5) sets how far an unmetered load may stray from its
 schedule, relative to its power. A load whose power is measured needs no schedule. An
 estimate is asymmetric when the grid needs it or a measurement names a phase. Generator
-controls do not apply: an estimate takes powers as measured or scheduled. The source's
+controls do not apply: an estimate takes powers as measured or scheduled. A generator that
+holds a voltage has no schedule for its reactive power, so it needs a power measurement
+with `q_var`; without one the estimate is refused. The source's
 voltage magnitude is estimated, and its angle is the reference.
 
 ## Bad data

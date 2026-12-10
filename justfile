@@ -36,7 +36,8 @@ fmt:
 wasm:
     cargo build --locked --lib --target wasm32-unknown-unknown
 
-# Regenerate the oracle data in tests/data (Power Grid Model, OpenDSS, pandapower; needs uv).
+# Regenerate the oracle data in tests/data (Power Grid Model, OpenDSS, pandapower) and check
+# its bundled networks and SimBench against pandapower (needs uv).
 oracle:
     uv run --project oracle python oracle/generate.py
     uv run --project oracle python oracle/four_wire.py
@@ -49,6 +50,7 @@ oracle:
     uv run --project oracle python oracle/contingency.py
     uv run --project oracle python oracle/envelopes.py
     uv run --project oracle python oracle/pandapower_nets.py
+    uv run --project oracle python oracle/pandapower_check.py
 
 # Benchmark against Power Grid Model; writes site/data/bench.json (needs uv).
 bench *args:

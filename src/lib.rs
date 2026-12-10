@@ -56,7 +56,7 @@ pub use error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
 pub use estimate::{Estimate, MeasurementTable, Quantity};
 pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
 pub use limits::Limits;
-pub use model::{ElementKind, Id, Model, Regulator, Side, Terminal};
+pub use model::{ElementKind, Id, Model, Regulator, ShortCircuitModel, Side, Terminal};
 pub use num_complex::Complex64;
 pub use regulate::{RegulatorState, RegulatorTable};
 pub use results::{
@@ -97,6 +97,8 @@ struct Inner {
     symmetric: OnceLock<Result<Arc<Prepared>, Error>>,
     asymmetric: OnceLock<Result<Arc<Prepared>, Error>>,
     estimators: [OnceLock<Result<Arc<estimate::Estimator>, Error>>; 2],
+    /// The voltage regulators of a Power Grid Model input, which its batch updates name.
+    voltage_regulators: Vec<pgm::VoltageRegulator>,
 }
 
 impl core::fmt::Debug for Grid {
@@ -120,6 +122,14 @@ impl Grid {
     /// # Errors
     /// As [`Grid::new`].
     pub fn with_limits(model: Model, limits: &Limits) -> Result<Grid, Error> {
+        Grid::assemble(model, Vec::new(), limits)
+    }
+
+    fn assemble(
+        model: Model,
+        voltage_regulators: Vec<pgm::VoltageRegulator>,
+        limits: &Limits,
+    ) -> Result<Grid, Error> {
         Limits::check("elements", limits.elements, model.element_count())?;
         let problems = validate::validate(&model);
         if !problems.is_empty() {
@@ -133,6 +143,7 @@ impl Grid {
                 symmetric: OnceLock::new(),
                 asymmetric: OnceLock::new(),
                 estimators: [OnceLock::new(), OnceLock::new()],
+                voltage_regulators,
             }),
         })
     }
@@ -176,17 +187,17 @@ impl Grid {
     /// # Errors
     /// As [`Grid::from_pgm_json`].
     pub fn from_pgm_json_with(text: &str, limits: &Limits) -> Result<Grid, Error> {
-        let model = pgm::input(text, limits)?;
-        Grid::with_limits(model, limits)
+        let (model, voltage_regulators) = pgm::input(text, limits)?;
+        Grid::assemble(model, voltage_regulators, limits)
     }
 
     /// Read a Power Grid Model batch update dataset for this grid.
     ///
     /// # Errors
     /// [`Error::Limit`], [`Error::Parse`], or [`Error::Unsupported`] for updates gridflow
-    /// cannot batch (branch switching, source status).
+    /// cannot batch (the status of a source, the status or limits of a voltage regulator).
     pub fn batch_from_pgm_json(&self, text: &str) -> Result<Batch, Error> {
-        pgm::update(text, &self.inner.model, &Limits::default())
+        pgm::update(text, &self.inner.model, &self.inner.voltage_regulators, &Limits::default())
     }
 
     /// The model.
@@ -275,14 +286,16 @@ impl Grid {
     /// energized node (or [`ShortCircuitOptions::nodes`]) and for every fault type, the
     /// initial current `I_k''`, the peak current `i_p` and the thermal equivalent current
     /// `I_th` of the worst faulted phase, maximum or minimum ([`FaultCase`]). Faults are
-    /// solved in the conductors as modelled, neutral and earthing included.
+    /// solved in the conductors as modelled, neutral and earthing included. Three-phase and
+    /// two-phase faults alone need no zero-sequence impedance of a line.
     ///
     /// # Errors
     /// [`Error::Invalid`] for invalid options (every problem at once), an unknown node, or a
     /// node whose fault has no current path; the network errors of [`Grid::solve`] in an
     /// asymmetric solve.
     pub fn short_circuit(&self, options: &ShortCircuitOptions) -> Result<ShortCircuitTable, Error> {
-        short_circuit::ShortCircuit::new(&self.inner.model, options)?.table()
+        let zero = options.kinds.iter().any(|k| k.zero_sequence());
+        short_circuit::ShortCircuit::new(&self.inner.model, options, zero)?.table()
     }
 
     /// One fault in detail: the currents into the fault and the grid's tables during it.
@@ -293,7 +306,8 @@ impl Grid {
     /// As [`Grid::short_circuit`], and for a node that does not exist, is not energized or
     /// lacks a faulted terminal.
     pub fn fault(&self, fault: &Fault, options: &ShortCircuitOptions) -> Result<FaultSolution, Error> {
-        short_circuit::ShortCircuit::new(&self.inner.model, options)?.fault(fault)
+        let zero = fault.earth || fault.terminals.contains(model::Terminal::N);
+        short_circuit::ShortCircuit::new(&self.inner.model, options, zero)?.fault(fault)
     }
 
     /// Hosting capacity: per node, the largest added generation or load such that every

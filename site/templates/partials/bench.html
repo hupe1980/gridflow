@@ -20,6 +20,9 @@
     {%- if s.short_circuit %}
     <tr><td>Short circuit at every node: gridflow every fault type, PGM three-phase</td><td>{{ (s.short_circuit.gridflow * 1000) | round(precision=1) }} ms</td><td colspan="2">{{ (s.short_circuit.pgm * 1000) | round(precision=1) }} ms</td></tr>
     {%- endif %}
+    {%- if s.short_circuit_converters %}
+    <tr><td>The same with 300 converters feeding the fault, 1 thread and {{ b.machine.cpus }} threads</td><td>{{ (s.short_circuit_converters.gridflow_1_thread * 1000) | round(precision=0) }} ms, {{ (s.short_circuit_converters.gridflow * 1000) | round(precision=0) }} ms</td><td colspan="2">–</td></tr>
+    {%- endif %}
     {%- if s.contingencies %}
     <tr><td>N-1: every line out of service in turn ({{ b.nodes - 1 }} outages), {{ b.machine.cpus }} threads</td><td>{{ (s.contingencies.gridflow * 1000) | round(precision=1) }} ms</td><td>{{ (s.contingencies.pgm_newton * 1000) | round(precision=1) }} ms</td><td>{{ (s.contingencies.pgm_iterative_current * 1000) | round(precision=1) }} ms</td></tr>
     {%- endif %}
@@ -41,9 +44,35 @@
   <thead><tr><th>Kerber Vorstadtnetz, {{ pp.buses }} buses</th><th>gridflow</th><th>pandapower</th></tr></thead>
   <tbody>
     <tr><td>One power flow with result tables (<code>runpp</code>)</td><td>{{ (pp.seconds.runpp.gridflow * 1000) | round(precision=1) }} ms</td><td>{{ (pp.seconds.runpp.pandapower * 1000) | round(precision=1) }} ms</td></tr>
+    {%- if pp.seconds.calc_sc %}
+    <tr><td>Short circuit at every bus with {{ pp.converters }} converters (<code>calc_sc</code>)</td><td>{{ (pp.seconds.calc_sc.gridflow * 1000) | round(precision=1) }} ms</td><td>{{ (pp.seconds.calc_sc.pandapower * 1000) | round(precision=1) }} ms</td></tr>
+    {%- endif %}
     <tr><td>{{ pp.steps }} hourly load steps, 1 thread</td><td>{{ pp.seconds.year.gridflow_1_thread | round(precision=2) }} s</td><td rowspan="2">{{ pp.seconds.year.pandapower | round(precision=0) }} s (one <code>runpp</code> per step)</td></tr>
     <tr><td>{{ pp.steps }} hourly load steps, {{ b.machine.cpus }} threads</td><td>{{ (pp.seconds.year.gridflow * 1000) | round(precision=0) }} ms</td></tr>
   </tbody>
 </table>
 <p class="note">pandapower {{ pp.pandapower }} with numba; gridflow's <code>runpp</code> includes converting the network.</p>
+{%- endif %}
+{%- if b.generators %}
+{%- set g = b.generators -%}
+<table>
+  <thead><tr><th>IEEE 118-bus case, {{ g.generators }} generators holding a voltage</th><th>gridflow</th><th>pandapower</th></tr></thead>
+  <tbody>
+    <tr><td>One power flow with result tables (<code>runpp</code>)</td><td>{{ (g.seconds.runpp.gridflow * 1000) | round(precision=1) }} ms</td><td>{{ (g.seconds.runpp.pandapower * 1000) | round(precision=1) }} ms</td></tr>
+    <tr><td>The same within reactive limits (<code>enforce_q_lims</code>)</td><td>{{ (g.seconds.runpp_limits.gridflow * 1000) | round(precision=1) }} ms</td><td>{{ (g.seconds.runpp_limits.pandapower * 1000) | round(precision=1) }} ms</td></tr>
+    <tr><td>{{ g.steps }} hourly load steps within limits, 1 thread</td><td>{{ g.seconds.year.gridflow_1_thread | round(precision=2) }} s</td><td rowspan="2">{{ g.seconds.year.pandapower | round(precision=0) }} s (one <code>runpp</code> per step, timed on {{ g.pandapower_steps }} steps and scaled)</td></tr>
+    <tr><td>{{ g.steps }} hourly load steps within limits, {{ b.machine.cpus }} threads</td><td>{{ g.seconds.year.gridflow | round(precision=2) }} s</td></tr>
+  </tbody>
+</table>
+{%- endif %}
+{%- if b.simbench %}
+{%- set sbn = b.simbench -%}
+<table>
+  <thead><tr><th>SimBench {{ sbn.network }}, {{ sbn.buses }} buses, its profiles</th><th>gridflow</th><th>pandapower</th></tr></thead>
+  <tbody>
+    <tr><td>{{ sbn.steps }} quarter hours (<code>run_timeseries</code>), 1 thread</td><td>{{ sbn.seconds.gridflow_1_thread | round(precision=1) }} s</td><td rowspan="2">{{ (sbn.seconds.pandapower / 60) | round(precision=0) }} min</td></tr>
+    <tr><td>{{ sbn.steps }} quarter hours (<code>run_timeseries</code>), {{ b.machine.cpus }} threads</td><td>{{ sbn.seconds.gridflow | round(precision=2) }} s</td></tr>
+  </tbody>
+</table>
+<p class="note">pandapower's <code>run_timeseries</code> with constant controllers and an output writer logging the same five outputs, timed on {{ sbn.week }} steps and scaled to the year; gridflow's includes converting the network. SimBench data are loaded at run time.</p>
 {%- endif %}

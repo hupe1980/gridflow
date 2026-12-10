@@ -1,7 +1,10 @@
 +++
 title = "Tap regulation"
-description = "On-load tap changers that keep a busbar or a load-centre voltage in a band: regulated distribution transformers, line-drop compensation and cascaded regulators, in every power flow and batch."
+description = "On-load tap changers that hold a busbar or load-centre voltage in a band, with line-drop compensation and cascades, in every power flow and batch."
 weight = 42
+
+[extra]
+head_title = "On-load tap changers and line-drop compensation"
 +++
 
 A **tap regulator** moves a transformer's on-load tap changer so that the voltage at one

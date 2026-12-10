@@ -14,24 +14,26 @@ fn read(name: &str) -> String {
 
 #[test]
 fn agrees_with_power_grid_model_batch() {
-    let grid = Grid::from_pgm_json(&read("batch_lv.input.json")).unwrap();
-    let batch = grid.batch_from_pgm_json(&read("batch_lv.update.json")).unwrap();
-    let answer: Value = serde_json::from_str(&read("batch_lv.batch.json")).unwrap();
-    let solution = grid.solve_batch(batch, &Options::default().symmetry(Symmetry::Symmetric)).unwrap();
-    assert_eq!(solution.len(), 40);
-    assert_eq!(solution.failed(), 0);
-    let ids: Vec<i64> =
-        answer["node"]["id"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
-    let mut worst: f64 = 0.0;
-    for k in 0..solution.len() {
-        let sol = solution.solution(k).unwrap();
-        common::check(&grid, &sol);
-        for (j, &id) in ids.iter().enumerate() {
-            let u = answer["node"]["u_pu"][k][j].as_f64().unwrap();
-            worst = worst.max((sol.u_pu(id, Terminal::A).unwrap() - u).abs());
+    for name in ["batch_lv", "batch_regulated"] {
+        let grid = Grid::from_pgm_json(&read(&format!("{name}.input.json"))).unwrap();
+        let batch = grid.batch_from_pgm_json(&read(&format!("{name}.update.json"))).unwrap();
+        let answer: Value = serde_json::from_str(&read(&format!("{name}.batch.json"))).unwrap();
+        let solution = grid.solve_batch(batch, &Options::default().symmetry(Symmetry::Symmetric)).unwrap();
+        assert_eq!(solution.len(), 40);
+        assert_eq!(solution.failed(), 0);
+        let ids: Vec<i64> =
+            answer["node"]["id"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+        let mut worst: f64 = 0.0;
+        for k in 0..solution.len() {
+            let sol = solution.solution(k).unwrap();
+            common::check(&grid, &sol);
+            for (j, &id) in ids.iter().enumerate() {
+                let u = answer["node"]["u_pu"][k][j].as_f64().unwrap();
+                worst = worst.max((sol.u_pu(id, Terminal::A).unwrap() - u).abs());
+            }
         }
+        assert!(worst < 1e-6, "{name}: largest deviation {worst:e} pu");
     }
-    assert!(worst < 1e-6, "largest deviation {worst:e} pu");
 }
 
 /// Load scale of load `j` in scenario `k`, and its status.

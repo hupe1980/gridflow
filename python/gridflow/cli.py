@@ -165,6 +165,13 @@ def _parser() -> argparse.ArgumentParser:
 
     c = command("short-circuit", "IEC 60909 short-circuit currents at every node")
     c.add_argument("--case", choices=("max", "min"), default="max")
+    c.add_argument(
+        "--lv-tolerance",
+        type=int,
+        choices=(6, 10),
+        default=10,
+        help="voltage tolerance up to 1 kV in percent, for the voltage factor (default 10)",
+    )
     c.add_argument("--nodes", type=_ids, help="comma-separated node ids (default: all)")
 
     c = command("hosting-capacity", "largest generation or load per node within limits")
@@ -251,7 +258,9 @@ def _run(args: argparse.Namespace) -> Table | None:
             return est.measurements
         return getattr(est.solution, args.table)  # type: ignore[no-any-return]
     if args.command == "short-circuit":
-        return grid.short_circuit(case=args.case, nodes=args.nodes)
+        return grid.short_circuit(
+            case=args.case, nodes=args.nodes, lv_tolerance_percent=args.lv_tolerance
+        )
     if args.command == "hosting-capacity":
         return grid.hosting_capacity(
             direction=args.direction,

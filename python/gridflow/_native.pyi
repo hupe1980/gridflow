@@ -34,6 +34,7 @@ class Grid:
         kinds: list[str] | None,
         nodes: list[int] | None,
         voltage_factor: float | None,
+        lv_tolerance_percent: int,
         transformer_correction: bool,
         temperature_c: float,
         duration_s: float,
@@ -98,6 +99,7 @@ class Grid:
         terminals: str | None,
         case: str,
         voltage_factor: float | None,
+        lv_tolerance_percent: int,
         transformer_correction: bool,
         temperature_c: float,
         duration_s: float,
@@ -164,6 +166,8 @@ class FaultSolution:
     def ip(self) -> float: ...
     @property
     def ith(self) -> float: ...
+    @property
+    def zk(self) -> tuple[float, float]: ...
 
 @final
 class Sensitivities:

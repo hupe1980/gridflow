@@ -1,7 +1,10 @@
 +++
 title = "Getting started"
-description = "Load a grid, solve it, read the results: in Rust and in Python."
+description = "Install gridflow, load a grid, solve the power flow and read voltages and loading, in Rust and in Python."
 weight = 10
+
+[extra]
+head_title = "Get started with power flow in Rust and Python"
 +++
 
 gridflow computes the steady state of a distribution grid: node voltages per conductor,

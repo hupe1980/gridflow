@@ -1,7 +1,10 @@
 +++
 title = "Methods"
-description = "How gridflow computes a power flow: the conductor model, the element models, the solvers and how they decide that a result has converged, with their sources."
+description = "The conductor model, element models and solvers behind every gridflow calculation, how convergence is decided, and the sources of each equation."
 weight = 30
+
+[extra]
+head_title = "Power flow methods and equations"
 +++
 
 ## One model for every grid
@@ -48,6 +51,19 @@ per scenario. Q(U) and P(U) are part of the equations both solvers solve: each i
 evaluates the characteristic at the current voltage, so a converged result lies on it.
 There is no outer control loop and no damping factor to tune.
 
+### Zigzag windings
+
+Each phase of a zigzag winding is two half windings on two limbs in series opposition, so its
+voltage to the star point is the difference of two limb voltages of the other side,
+`v_p = (wᵢ − wⱼ)/n` with `n = 3·|w|/u_z`. The clock number names the pair of limbs: odd
+opposite a star, even opposite a delta winding. The rated short-circuit impedance lies
+between `v_p` and `wᵢ − wⱼ`.
+
+Zero sequence cancels in the difference: the two sides are uncoupled in it, and the zigzag
+side has an impedance to earth of its own. Transformer nameplates rarely give it; gridflow
+takes a tenth of the short-circuit impedance, the convention of Power Grid Model. Where an
+earth fault close to the transformer matters, compare with the manufacturer's value.
+
 ## Solvers
 
 **Fixed point (default first).** With `Y_LL` factorised once,
@@ -75,7 +91,8 @@ arXiv:0906.4835, §4). Steps are damped by backtracking on ‖F‖₂ (Armijo, f
 Equations*, §6.3).
 
 **Auto.** `Method::Auto`, the default, runs the fixed point and falls back to Newton if
-the fixed point stops. Heavily loaded and meshed grids converge either way.
+the fixed point stops. With a generator that [holds a voltage](#voltage-control) it runs
+Newton alone. Heavily loaded and meshed grids converge either way.
 
 **Linear algebra.** A sparse LU in the style of KLU (Davis & Palamadai Natarajan 2010,
 ACM TOMS 37(3), Alg. 907), built from [faer](https://github.com/sarah-quinones/faer-rs):
@@ -92,11 +109,36 @@ The tolerance (default `1e-8` pu) bounds the largest voltage change of the last 
 over all terminals. A result is returned only when it is reached. Otherwise the error
 lists each method tried with its stop reason (iteration limit, stagnation, divergence,
 non-finite values, singular matrix), the last residual and the terminal where it was
-largest, with any Q(U) or P(U) generator at that node. The fixed point diverges where a part of the grid is tied to earth only weakly,
+largest, with any generator at that node that holds a voltage or follows it by Q(U) or P(U). The fixed point diverges where a part of the grid is tied to earth only weakly,
 for example by line capacitance behind an unearthed winding; `Method::Auto` then continues
 with Newton. The
 fixed point runs at most 100 iterations, Newton at most 20, unless `max_iterations` says
 otherwise.
+
+## Voltage control
+
+The generators that hold a voltage at one connection share one unknown: their reactive
+power `Q` per phase connection, positive when produced. It joins the node voltages in the
+current-injection Newton (da Costa, Martins & Pereira 1999, IEEE TPWRS 14(4)), with the
+equation
+
+```text
+Q − clamp(Q − γ·(U − U_set), Q_min, Q_max) = 0
+```
+
+where `U` is the mean voltage over the connections. A solution either meets the set point
+with `Q` inside the limits, or has `Q` at a limit and the voltage on the side that limit
+explains: the limits as a complementarity problem (Sundaresh & Rao 2014, Electr. Power Syst.
+Res. 109), without switching nodes between types in an outer loop. The equation is piecewise
+smooth, and Newton takes the piece the iterate lies on, so a generator enters and leaves a
+limit as the iteration goes (Hintermüller, Ito & Kunisch 2002, SIAM J. Optim. 13(3)). `γ` is
+the size of the node's admittance; it scales the equation and does not change its solutions.
+
+Newton starts from 1 pu at every node, turned by the clock numbers between the node and its
+source (the flat start of Tinney & Hart 1967, IEEE Trans. PAS 86(11)). With limits it solves
+twice: first without them, which is the answer if every `Q` lies within its limits, and
+otherwise from there with them. Where generators at their limits leave two solutions, this
+start leads to the one with the high voltage.
 
 ## Flows after the solve
 
@@ -204,7 +246,8 @@ of them, its diagonal entry of `E`, exceeds (0.1 pu)², and when the factorisati
 
 Short-circuit currents follow the equivalent voltage source method of IEC 60909-0:2016.
 The short-circuit model is the grid with the following changes:
-- loads, generators, shunts, line capacitances and magnetising branches removed;
+- loads and generators without short-circuit data, shunts, line capacitances and magnetising
+  branches removed;
 - each source replaced by the feeder impedance `Z_Q = c·U_n²/S''_kQ`;
 - for maximum currents, transformer impedances multiplied by `K_T = 0.95·c_max/(1 + 0.6·x_T)`;
 - for minimum currents, line resistances raised to `[1 + 0.004·(θ − 20 °C)]·R₂₀`.
@@ -232,10 +275,29 @@ put it (Grainger & Stevenson 1994, *Power System Analysis*, unsymmetrical faults
 Every phase choice of a fault type is solved, and the worst one is kept: the largest phase
 current for maximum currents, the smallest for minimum currents.
 
-The peak current is `i_p = κ·√2·I_k''` with `κ = 1.02 + 0.98·e^(−3R/X)`. By the standard's
+Units that feed the fault enter in two ways:
+- A machine is an admittance `1/Z` of the positive and the negative sequence behind the
+  no-load voltage, with its star point unearthed. A synchronous one has
+  `Z = K_G·(R_G + j·X_d'')` with `K_G = (U_n/U_rG)·c_max/(1 + x_d''·sin φ_rG)`, and `K_G = 1`
+  for minimum currents; an asynchronous one `|Z| = U_rM²/(S_rM·I_LR/I_rM)`.
+- A converter is a source of positive-sequence current `k·I_r` without internal impedance
+  (IEC 60909-0:2016, definitions 3.25 to 3.27). It raises the voltages at the fault by
+  `Z_Tj·I_j`, and the faulted conductors carry `G·Z_Tj·I_j` more, with `G` the solution matrix
+  of the equations above (for three-phase faults Thurner & Braun 2018, arXiv:1802.01502,
+  eq. 12 and 13).
+
+A fault current is linear in each converter's current, so the sum of the magnitudes is the
+largest current any angles of the converters can give, and that is the maximum current.
+`Y` is symmetric in the phase frame, so one solve per faulted conductor gives the transfer
+impedances `Z_Tj` from every converter.
+
+The peak current is `i_p = √2·(κ·I_source + I_converters)` (Gomes Guerreiro et al. 2023, IEEE
+Access 11, eq. 2): a converter limits its current to its amplitude. Without converters that is
+`κ·√2·I_k''`, with `κ = 1.02 + 0.98·e^(−3R/X)`. By the standard's
 method C, `R/X` is that of the fault loop in a second model whose reactances are scaled to
 the equivalent frequency `0.4·f`, times 0.4. The loop impedance is `(E_t − V̄_s)/I_t` of the
-reported conductor. The thermal equivalent current is `I_th = I_k''·√(m + n)` with `n = 1`
+reported conductor; in this model a synchronous machine takes the standard's fictitious
+resistance, 0.05, 0.07 or 0.15 of `X_d''` by its rated voltage and power. The thermal equivalent current is `I_th = I_k''·√(m + n)` with `n = 1`
 and `m = [e^(4·f·T_k·ln(κ−1)) − 1]/(2·f·T_k·ln(κ−1))`.
 
 Nodes are calculated in parallel blocks, and the results do not depend on the thread count.

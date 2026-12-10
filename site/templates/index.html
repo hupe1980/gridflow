@@ -64,7 +64,7 @@
       <div><dt>A year of hourly scenarios</dt><dd>{{ s.batch_all_threads.gridflow | round(precision=2) }} s</dd><p>{{ b.scenarios }} solves of a {{ b.nodes }}-node feeder on {{ b.machine.cpus }} cores</p></div>
       <div><dt>On one core</dt><dd>{{ (pgm_1 / s.batch_1_thread.gridflow) | round(precision=1) }}× faster</dd><p>than Power Grid Model on the same batch</p></div>
       <div><dt>On all cores</dt><dd>{{ (pgm_n / s.batch_all_threads.gridflow) | round(precision=1) }}× faster</dd><p>with bitwise identical results for any thread count</p></div>
-      <div><dt>Checked against</dt><dd>2 tools</dd><p>Power Grid Model and OpenDSS, on every change</p></div>
+      <div><dt>Checked against</dt><dd>3 tools</dd><p>Power Grid Model, pandapower and OpenDSS, on every change</p></div>
     </dl>
     <p class="note"><a href="{{ get_url(path='@/docs/verification.md') }}#performance">Setup, machine and the script to reproduce →</a></p>
   </div>

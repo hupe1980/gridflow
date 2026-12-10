@@ -516,6 +516,33 @@ pub enum Winding {
     Yn,
     /// Delta.
     D,
+    /// Zigzag, star point not earthed.
+    Z,
+    /// Zigzag, star point earthed (or connected to the node's neutral).
+    Zn,
+}
+
+impl Winding {
+    /// Whether the star point is earthed or connected to the node's neutral.
+    pub(crate) const fn earthed(self) -> bool {
+        matches!(self, Winding::Yn | Winding::Zn)
+    }
+
+    /// Whether this is a zigzag winding.
+    pub(crate) const fn zigzag(self) -> bool {
+        matches!(self, Winding::Z | Winding::Zn)
+    }
+
+    /// The winding as a vector group writes it.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Winding::Y => "y",
+            Winding::Yn => "yn",
+            Winding::D => "d",
+            Winding::Z => "z",
+            Winding::Zn => "zn",
+        }
+    }
 }
 
 /// A branch side.
@@ -678,10 +705,10 @@ pub struct Transformer {
     /// Tap changer (default none).
     #[serde(default)]
     pub tap: Option<Tap>,
-    /// Star-point earthing of side 1 when it is `yn` and its node has no neutral (default solid).
+    /// Star-point earthing of side 1 when it is `yn` or `zn` and its node has no neutral (default solid).
     #[serde(default)]
     pub earthing_from: Impedance,
-    /// Star-point earthing of side 2 when it is `yn` and its node has no neutral (default solid).
+    /// Star-point earthing of side 2 when it is `yn` or `zn` and its node has no neutral (default solid).
     #[serde(default)]
     pub earthing_to: Impedance,
 }
@@ -732,7 +759,7 @@ impl Source {
 }
 
 /// How a load or generator connects its phases.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Connection {
     /// Each phase to the neutral (or to earth when the node has no neutral).
@@ -811,9 +838,49 @@ pub struct Load {
     /// Rated apparent power, the reference of a generator's control characteristic.
     #[serde(rename = "sn_va", default, skip_serializing_if = "Option::is_none")]
     pub sn: Option<crate::units::VoltAmperes>,
-    /// Grid-code control of a generator's reactive or active power (generators only).
+    /// Control of a generator's reactive or active power (generators only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<Control>,
+    /// What the element feeds into a short circuit, relative to its rated power (default
+    /// nothing). Power flow does not use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_circuit: Option<ShortCircuitModel>,
+}
+
+/// How a load or generator acts during a short circuit (IEC 60909-0:2016, clause 6).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ShortCircuitModel {
+    /// A full-size converter (photovoltaics, batteries, wind turbines with full converter):
+    /// a current source `k·I_r`, in maximum currents only.
+    Converter {
+        /// Short-circuit current over rated current, from the manufacturer (often 1.0 to 1.2).
+        k: f64,
+    },
+    /// A synchronous machine behind its subtransient impedance. Three phases.
+    Synchronous {
+        /// Subtransient reactance `x_d''` in per unit of the machine's ratings.
+        xdss_pu: f64,
+        /// Stator resistance over subtransient reactance (default 0).
+        #[serde(default)]
+        rx: f64,
+        /// Rated power factor.
+        cos_phi: f64,
+        /// Rated voltage of the machine (default: its node's).
+        #[serde(rename = "u_rated_v", default, skip_serializing_if = "Option::is_none")]
+        u_rated: Option<Volts>,
+    },
+    /// An asynchronous motor or generator behind its locked-rotor impedance, in maximum
+    /// currents only. Three phases.
+    Asynchronous {
+        /// Locked-rotor current over rated current.
+        lrc_pu: f64,
+        /// Resistance over reactance of the locked-rotor impedance.
+        rx: f64,
+        /// Rated voltage of the machine (default: its node's).
+        #[serde(rename = "u_rated_v", default, skip_serializing_if = "Option::is_none")]
+        u_rated: Option<Volts>,
+    },
 }
 
 /// Whether a generator absorbs reactive power (under-excited, inductive) or produces it
@@ -828,10 +895,10 @@ pub enum Excitation {
     Over,
 }
 
-/// A generator's steady-state grid-code control: the reactive power modes of
-/// EN 50549-1:2019, §4.7.2, and its voltage-related active power reduction, §4.7.3; the
-/// cos φ(P) standard characteristic of VDE-AR-N 4105:2018-11 (reactive power for static
-/// voltage support).
+/// A generator's steady-state control: a voltage held at its node, or a grid code's: the
+/// reactive power modes of EN 50549-1:2019, §4.7.2, and its voltage-related active power
+/// reduction, §4.7.3; the cos φ(P) standard characteristic of VDE-AR-N 4105:2018-11 (reactive
+/// power for static voltage support).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Control {
@@ -868,6 +935,20 @@ pub enum Control {
         /// Voltage in pu where the active power reaches zero.
         end_pu: f64,
     },
+    /// Voltage held at `u_pu` by the reactive power (a PV node), within the limits; at a
+    /// limit the voltage departs from the set point. `u_pu` is the mean over the generator's
+    /// connections. Generators at one node share the reactive power equally, each within its
+    /// own limits.
+    Voltage {
+        /// Set point `U/U_n`.
+        u_pu: f64,
+        /// Least reactive power produced, in var (default: no limit).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        q_min_var: Option<f64>,
+        /// Most reactive power produced, in var (default: no limit).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        q_max_var: Option<f64>,
+    },
 }
 
 impl Load {
@@ -885,7 +966,16 @@ impl Load {
             model: LoadModel::Power,
             sn: None,
             control: None,
+            short_circuit: None,
         }
+    }
+
+    /// The same element with a rated power and a contribution to short circuits.
+    #[must_use]
+    pub fn feeding_faults(mut self, sn: crate::units::VoltAmperes, model: ShortCircuitModel) -> Load {
+        self.sn = Some(sn);
+        self.short_circuit = Some(model);
+        self
     }
 
     /// The same generator with a rated power and a control.
@@ -894,6 +984,22 @@ impl Load {
         self.sn = Some(sn);
         self.control = Some(control);
         self
+    }
+
+    /// The same generator holding the voltage at its node at `u_pu`, without reactive limits.
+    #[must_use]
+    pub fn holding(mut self, u_pu: f64) -> Load {
+        self.q = PowerSpec::default();
+        self.control = Some(Control::Voltage { u_pu, q_min_var: None, q_max_var: None });
+        self
+    }
+
+    /// The set point, when the generator holds a voltage.
+    pub(crate) fn held_voltage(&self) -> Option<f64> {
+        match self.control {
+            Some(Control::Voltage { u_pu, .. }) => Some(u_pu),
+            _ => None,
+        }
     }
 
     /// The same element connected to the given phases only.

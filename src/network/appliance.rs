@@ -1,7 +1,7 @@
 //! Appliance stamps and injections: sources, shunts, loads and generators.
 
 use super::branch::from_sequence;
-use super::{Injection, Mode, Pin, Pins, Port, S_BASE, SiStamp};
+use super::{Injection, Mode, Pin, Pins, Port, S_BASE, SiStamp, Ties};
 use crate::dense::Dense;
 use crate::model::{Connection, Load, LoadModel, PowerSpec, Shunt, Side, Source, Terminal};
 use core::f64::consts::PI;
@@ -65,7 +65,7 @@ pub(crate) fn source(pins: &mut Pins<'_>, s: &Source) -> SiStamp {
         bases: vec![base; 2 * n],
         ports,
         y: yp.congruence(&c),
-        groups: Vec::new(),
+        ties: Ties::All,
     }
 }
 
@@ -85,17 +85,26 @@ pub(crate) fn shunt(pins: &Pins<'_>, s: &Shunt) -> SiStamp {
         terminals.iter().map(|&t| Port::Conductor { side: Side::From, node: s.node, terminal: t }).collect();
     stamp_pins.push(Pin::Earth);
     ports.push(Port::Internal);
+    // Without a zero-sequence admittance the star point is free: no current into earth.
+    let earthed = n == 1 || y0.norm() > 0.0;
     // Currents into earth balance the phase currents.
     let mut full = Dense::zeros(n + 1, n + 1);
     for i in 0..n {
         for j in 0..n {
             let v = y.get(i, j);
             full.add(i, j, v);
-            full.add(n, j, -v);
+            if earthed {
+                full.add(n, j, -v);
+            }
         }
     }
-    // A zero shunt ties nothing: one empty group.
-    let groups = if y.max_abs() > 0.0 { Vec::new() } else { vec![Vec::new()] };
+    let ties = if y.max_abs() > 0.0 && earthed {
+        Ties::All
+    } else {
+        // Nothing for a zero shunt; the phases among themselves without a zero sequence.
+        let phases = if y.max_abs() > 0.0 { 1..n } else { 0..0 };
+        Ties::Some { pairs: phases.map(|k| (0, k)).collect(), couplings: Vec::new() }
+    };
     SiStamp {
         kind: crate::model::ElementKind::Shunt,
         id: s.id,
@@ -103,7 +112,7 @@ pub(crate) fn shunt(pins: &Pins<'_>, s: &Shunt) -> SiStamp {
         bases: vec![base; n + 1],
         ports,
         y: full,
-        groups,
+        ties,
     }
 }
 

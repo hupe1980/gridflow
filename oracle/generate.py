@@ -207,8 +207,32 @@ def write(name: str, b: Builder, asymmetric: bool = True) -> dict:
     return data
 
 
+def regulated(q_max: float, seed: int) -> Builder:
+    """A meshed 110 kV grid with four plants holding voltages, two of them at one node; NaN: no limits."""
+    rng = np.random.default_rng(seed)
+    b = Builder()
+    nodes = [b.node(110e3) for _ in range(10)]
+    b.add("source", node=nodes[0], status=1, u_ref=1.02, u_ref_angle=0.05, sk=3e9, rx_ratio=0.1, z01_ratio=1.5)
+    for i, j in [(k, (k + 1) % 10) for k in range(10)] + [(2, 7), (4, 9)]:
+        length = rng.uniform(15.0, 50.0)
+        b.line(nodes[i], nodes[j], 0.12 * length, 0.39 * length, 9e-9 * length, i_n=600.0)
+    for n in nodes[1:]:
+        p = rng.uniform(5e6, 25e6)
+        b.add("sym_load", node=n, status=1, type=LoadGenType.const_power, p_specified=p, q_specified=0.4 * p)
+    plants = [
+        (3, 30e6, 1.03, -q_max, q_max),
+        (6, 20e6, 1.03, np.nan, np.nan),
+        (8, 15e6, 1.0, -q_max / 2, q_max / 3),
+        (8, 10e6, 1.0, -q_max, q_max),
+    ]
+    for node, p, u, q_min, q_max_ in plants:
+        gen = b.add("sym_gen", node=nodes[node], status=1, type=LoadGenType.const_power, p_specified=p, q_specified=0.0)
+        b.add("voltage_regulator", regulated_object=gen, status=1, u_ref=u, q_min=q_min, q_max=q_max_)
+    return b
+
+
 def batch(name: str, b: Builder, scenarios: int, seed: int) -> None:
-    data = write(name, b)
+    data = write(name, b, asymmetric=C.voltage_regulator not in b.data())
     rng = np.random.default_rng(seed)
     loads = data[C.sym_load]
     update = initialize_array(DatasetType.update, C.sym_load, (scenarios, len(loads)))
@@ -221,6 +245,15 @@ def batch(name: str, b: Builder, scenarios: int, seed: int) -> None:
     source["id"] = data[C.source]["id"][0]
     source["u_ref"] = rng.uniform(0.97, 1.05, (scenarios, 1))
     upd = {C.sym_load: update, C.source: source}
+    if C.voltage_regulator in data:
+        regulators = data[C.voltage_regulator]
+        at = {g["id"]: g["node"] for g in data[C.sym_gen]}
+        held = initialize_array(DatasetType.update, C.voltage_regulator, (scenarios, len(regulators)))
+        held["id"] = regulators["id"]
+        points = {n: rng.uniform(0.99, 1.04, scenarios) for n in sorted(set(at.values()))}
+        for k, g in enumerate(regulators["regulated_object"]):
+            held["u_ref"][:, k] = points[at[g]]
+        upd[C.voltage_regulator] = held
     (OUT / f"{name}.update.json").write_text(json_serialize(upd, dataset_type=DatasetType.update) + "\n")
     out = solve(data, True, upd)
     nodes = out[C.node]
@@ -241,6 +274,13 @@ def main() -> None:
         "yd11_tap_to": dict(winding_from=1, winding_to=2, clock=11, tap_side=1, tap_pos=-2, tap_size=4.0),
         "dyn5_tap_to": dict(winding_from=2, winding_to=1, clock=5, tap_side=1, tap_pos=2, tap_size=5.0),
         "dyn5_tap_from": dict(winding_from=2, winding_to=1, clock=5, tap_side=0, tap_pos=-2, tap_size=250.0),
+        "yzn5": dict(winding_from=0, winding_to=4, clock=5, tap_side=0, tap_pos=1, tap_size=250.0),
+        "ynzn11": dict(winding_from=1, winding_to=4, clock=11, i0=0.02, p0=2000.0, tap_side=1, tap_pos=-1, tap_size=5.0),
+        "yz1": dict(winding_from=0, winding_to=3, clock=1),
+        "dzn0": dict(winding_from=2, winding_to=4, clock=0),
+        "dzn10": dict(winding_from=2, winding_to=4, clock=10),
+        "znd4": dict(winding_from=4, winding_to=2, clock=4),
+        "znyn7": dict(winding_from=4, winding_to=1, clock=7),
     }
     for name, kw in groups.items():
         b = Builder()
@@ -250,12 +290,17 @@ def main() -> None:
         transformer(b, mv, lv, **kw)
         end = b.node(400.0)
         b.line(lv, end, 0.02, 0.008, 50e-9)
-        if kw.get("winding_to") == 2:
+        if kw["winding_to"] in (0, 2, 3):
             b.add("sym_load", node=end, status=1, type=LoadGenType.const_power, p_specified=200e3, q_specified=50e3)
         else:
             b.add("asym_load", node=end, status=1, type=LoadGenType.const_power, p_specified=[90e3, 40e3, 70e3], q_specified=[20e3, 5e3, 15e3])
-        write(f"trafo_{name}", b, asymmetric=kw.get("winding_to") != 2)
+        write(f"trafo_{name}", b, asymmetric=kw["winding_to"] != 2 or kw["winding_from"] == 4)
+    # With limits Power Grid Model's asymmetric calculation is experimental.
+    write("regulated_free", regulated(np.nan, 11))
+    write("regulated_shared", regulated(60e6, 12), asymmetric=False)
+    write("regulated_limited", regulated(6e6, 12), asymmetric=False)
     batch("batch_lv", mv_lv(5, False), 40, 6)
+    batch("batch_regulated", regulated(60e6, 14), 40, 15)
 
 
 if __name__ == "__main__":

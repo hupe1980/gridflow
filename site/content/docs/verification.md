@@ -1,19 +1,23 @@
 +++
 title = "Verification and performance"
-description = "Every result checked against independent tools on the same grids, and benchmarks you can reproduce."
+description = "gridflow's results compared with Power Grid Model, pandapower and OpenDSS on the same grids, and benchmarks you can reproduce."
 weight = 60
+
+[extra]
+head_title = "Verification against Power Grid Model, pandapower and OpenDSS"
 +++
 
 gridflow's results are compared with other tools on the same grids in its test suite,
 on every change. The oracles run outside the published crate: scripts in `oracle/` write
-the grids and the other tool's answers to `tests/data/oracle/`, and the Rust tests read
+the grids and the other tool's answers to `tests/data/`, and the Rust and Python tests read
 them.
 
 ## Against Power Grid Model
 
-Twelve grids, symmetric and asymmetric (Yd11 symmetric only): radial and meshed MV/LV
+Twenty-three grids, symmetric and asymmetric (Yd11 and reactive limits symmetric only): radial and meshed MV/LV
 networks, unbalanced loads, asymmetric lines, the vector groups Dyn5, Dyn11, Yd11, YNyn0
-and Yyn6 with taps on either side, and a 40-scenario batch. Compared per node: voltage magnitude and
+and Yyn6, zigzag windings (Yzn5, YNzn11, Yz1, Dzn0, Dzn10, ZNd4, ZNyn7), taps on either
+side, and two 40-scenario batches. Compared per node: voltage magnitude and
 angle; per branch: active and reactive power at both ends; per source: its power; per load,
 generator and shunt: its power, per phase in asymmetric solves.
 [Power Grid Model](https://lfenergy.org/projects/power-grid-model/) 1.13.253.
@@ -23,10 +27,25 @@ generator and shunt: its power, per phase in asymmetric solves.
 | Symmetric, every grid | 1e-11 pu voltage, 4e-11 rad angle, 6e-8 relative power |
 | Asymmetric, every grid | 5e-7 pu voltage, 4e-7 rad angle, 6e-7 relative power |
 
-Deviations above 1e-10 occur only in unbalanced grids with a Dyn or Yyn transformer that
+Deviations above 1e-10 occur only in unbalanced grids with a Dyn, Yyn or ZNyn transformer that
 draws magnetising current: the tools place the zero-sequence magnetising branch differently
 (gridflow splits it over both sides of each phase unit). Every other asymmetric case agrees
 to 4e-11 pu; the test tolerance is 1e-6 pu.
+
+### Voltage control
+
+A meshed 110 kV grid with four regulated generators, two of them at one node, against Power
+Grid Model's `voltage_regulator`: without limits (symmetric and asymmetric), within limits,
+at limits, and 40 scenarios with their own loads and set points.
+
+| | Largest deviation |
+|---|---|
+| Voltages | 1e-15 pu |
+| Powers, the generators' reactive powers included | 5e-12 relative |
+
+In the test suite 1000 random grids with random set points and limits check every result:
+no limit exceeded, the set point held where none binds, and a voltage that the limit
+explains where one does.
 
 ### State estimation
 
@@ -67,12 +86,20 @@ Model's as well.
 Power Grid Model's IEC 60909 calculation runs on three grids: an MV/LV grid with a Dyn5
 transformer, an LV feeder and a 20 kV ring with two sources. Every node is faulted with
 each fault type and phase choice, bolted and through a fault impedance, for maximum
-currents and, on the single-level grids, for minimum currents. The grids have no shunts or
+currents and, on the single-level grids, for minimum currents with the low-voltage factor of a
+6 % tolerance, which Power Grid Model takes. The grids have no shunts or
 line capacitance, and `K_T` is off, so both tools solve the same equations.
 
 | | Largest deviation |
 |---|---|
 | Fault current per conductor, 1908 values | 2e-7 relative |
+
+Contributions are checked against hand calculations with the standard's sequence formulas, for
+a converter, a synchronous generator and an asynchronous motor behind known impedances, every
+fault type within 1e-9. On random grids with several converters and machines the reported
+current equals the sum of every unit's own share, which no angles can exceed, and the currents
+of one fault in detail balance at every node. [pandapower](#short-circuit-against-pandapower) covers
+machines and converters in meshed networks.
 
 ### Hosting capacity
 
@@ -148,27 +175,71 @@ equal currents, the loading has a kink, and the comparison is with the forward d
 
 ## Against pandapower
 
-[pandapower](@/docs/pandapower.md) 3.5.6 solves five networks with its own power flow
-(pi transformer model): the public Kerber Landnetz and Vorstadtnetz, the CIGRE low- and
-medium-voltage benchmark networks with all their generators and storage, and a meshed
-medium- and low-voltage grid fed from two external grids, with taps, parallel and derated
-elements, switches of every kind, constant-impedance, constant-current, delta and
-asymmetric loads, generators, storage, shunts, and out-of-service and unsupplied parts.
-gridflow's `runpp` writes every column of every result table:
+[pandapower](@/docs/pandapower.md) 3.5.6 solves these networks with its own power flow (pi
+transformer model), and every column of every result table is compared:
+- the Kerber Landnetz and Vorstadtnetz, and the CIGRE low- and medium-voltage networks with
+  their generators and storage;
+- a meshed grid fed from two external grids, with taps, parallel and derated elements, every
+  kind of switch and load, storage, shunts and unsupplied parts;
+- a 110/20/10 kV grid with three-winding and zigzag transformers, impedances, wards and motors;
+- a 220/110 kV grid with generators, extended wards and DC lines, with and without reactive
+  limits.
 
-| | Largest deviation |
-|---|---|
-| Voltage | 1.1e-10 pu |
-| Angle | 8.5e-9° |
-| Active and reactive power | 1.0e-9 of the largest flow |
-| Current | 4.4e-10 of the largest line current |
-| Loading | 3.2e-8 percentage points |
+For time series, pandapower's `run_timeseries` (constant controllers, output writer) runs 48
+seeded steps of load, generator, storage and external-grid profiles on the Kerber Vorstadtnetz:
+
+| | `runpp` | `run_timeseries` |
+|---|---|---|
+| Voltage | 1.1e-10 pu | 1.8e-12 pu |
+| Angle | 8.5e-9° | 5.5e-11° |
+| Active and reactive power | 1.7e-9 of the largest flow | 8.5e-12 |
+| Current | 4.7e-10 of the largest line current | 3.3e-11 |
+| Loading | 3.2e-8 percentage points | 2.6e-9 |
+
+pandapower bundles 69 networks without FACTS or direct-current elements, variants included,
+from the European low-voltage feeder to the IEEE cases. On 54 of them gridflow agrees in
+every column of every result table within 1e-8, per unit for voltages and otherwise relative
+to the column's largest entry (at least 1); on case11_iwamoto, built to be
+ill-conditioned, neither finds a solution. The other 14 are refused by name: they hold
+network equivalents with negative resistances, capacitances or short-circuit voltages, or
+phase shifts that are no multiple of 30°. With `enforce_q_lims` 13 networks with
+generators agree as closely; on case24_ieee_rts pandapower
+[leaves a generator at a limit](@/docs/pandapower.md#reactive-limits) its voltage does not
+explain.
+
+Twenty [SimBench](https://simbench.de/) networks, every voltage level from low to extra high
+voltage and the combined ones, agree as closely, and the first day of quarter hours of
+1-LV-rural1, 1-MV-semiurb and 1-EHV-mixed with their own profiles within 5e-9 pu in voltage.
+The SimBench data are under the Open Database License and loaded when the check runs
+(`oracle/pandapower_check.py`), not stored in the repository.
 
 Unsupplied and out-of-service elements have the same NaN and zero entries. pandapower
 averages the constant-impedance and constant-current shares of a bus over its elements and
 applies them to everything connected there, so a voltage-dependent load sharing a bus with
 other elements is solved differently from the power pandapower reports for it; gridflow
 takes every load as given, and the test grid keeps such loads on buses of their own.
+
+### Short circuit against pandapower
+
+pandapower's `calc_sc` runs on two networks: a 110/20/10/0.4 kV industrial network with two
+external grids, two synchronous generators, two motors, an asynchronous generator, a
+three-winding transformer with a negative star reactance, parallel transformers and unsupplied
+parts; and the CIGRE medium-voltage network with a converter unit. Three-phase and two-phase
+faults at every bus, maximum currents at both low-voltage tolerances and through a fault
+resistance, minimum currents without generators:
+
+| | Largest deviation |
+|---|---|
+| `ikss_ka`, `skss_mw`, `ip_ka`, `ith_ka` | 1.3e-7 relative |
+| `rk_ohm`, `xk_ohm` | 2.4e-7 relative |
+
+On the 55 bundled networks gridflow can represent and the twenty SimBench networks, given uniform
+short-circuit data and one converter, maximum three-phase and minimum two-phase faults at every
+bus agree within 2e-10 relative, apart from the differences listed on the
+[drop-in's page](@/docs/pandapower.md#short-circuit) (`oracle/pandapower_check.py`).
+
+The converter's share in a two-phase fault is compared times √3/2; with a converter at every
+load of the Kerber Landnetz gridflow's sum of magnitudes is never below pandapower's phasor sum.
 
 ## Against OpenDSS
 
@@ -234,8 +305,9 @@ scenarios share the factorisation work and run on all cores.
 ## Reproduce
 
 ```sh
-just oracle         # regenerate tests/data/oracle (Power Grid Model, OpenDSS)
+just oracle         # regenerate tests/data (Power Grid Model, OpenDSS, pandapower), check its networks and SimBench
 cargo test          # compare
+just python         # compare the pandapower interface
 just bench          # the benchmark; writes site/data/bench.json
 ```
 

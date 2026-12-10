@@ -1,7 +1,10 @@
 +++
 title = "Operating envelopes"
-description = "Dynamic operating envelopes for distribution grids: per forecast step the import and export limit every flexible connection can use at once, from exact unbalanced power flows, in Rust, Python and the command line."
+description = "Dynamic operating envelopes: the import and export limit every flexible connection can use at once, per forecast step, from exact unbalanced power flows."
 weight = 48
+
+[extra]
+head_title = "Dynamic operating envelopes for distribution grids"
 +++
 
 A **dynamic operating envelope** is the power a flexible connection (a heat pump, a

@@ -527,7 +527,10 @@ pub(crate) fn tables(
         for idx in a.injections.clone() {
             let (Some(inj), Some(&s)) = (net.injections.get(idx), powers.get(idx)) else { continue };
             let u = volt(inj.from) - volt(inj.to);
-            let i = load_current(inj.k, inj.vn, s, u);
+            let i = match &case.drawn {
+                Some(drawn) => drawn.get(idx).copied().unwrap_or_default(),
+                None => load_current(inj.k, inj.vn, s, u),
+            };
             let part = u * i.conj() * S_BASE * scale;
             s_total += part;
             let sign = if a.kind == ElementKind::Generator { -1.0 } else { 1.0 };

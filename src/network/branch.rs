@@ -1,6 +1,6 @@
 //! Branch stamps: lines (pi model) and two-winding transformers.
 
-use super::{Mode, Owner, Pin, Pins, Port, SiStamp};
+use super::{Mode, Owner, Pin, Pins, Port, SiStamp, Ties};
 use crate::dense::Dense;
 use crate::error::{Error, Problem};
 use crate::model::{ElementKind, Line, Side, Terminal, Transformer, Winding};
@@ -74,7 +74,7 @@ pub(crate) fn line(pins: &Pins<'_>, l: &Line, frequency: f64) -> Result<Option<S
             for (i, j, v) in [(0, 0, ys + y1 / 2.0), (0, 1, -ys), (1, 0, -ys), (1, 1, ys + y1 / 2.0)] {
                 y.set(i, j, v);
             }
-            return Ok(stamp(pins, l, &[Terminal::A], y, earth));
+            return Ok(stamp(pins, l, &[Terminal::A], y, earth, Ties::All));
         }
         let (Some(r0), Some(x0)) = (s.r0, s.x0) else {
             return Err(invalid(
@@ -118,8 +118,21 @@ pub(crate) fn line(pins: &Pins<'_>, l: &Line, frequency: f64) -> Result<Option<S
         return Err(singular(l.id, if l.sequence.is_some() { "sequence" } else { "matrix" }));
     };
     let terminals: &[Terminal] = if pins.mode == Mode::Symmetric { &[Terminal::A] } else { conductors };
-    let earth = ysh.max_abs() > 0.0;
-    Ok(stamp(pins, l, terminals, pi_stamp(&ys, &ysh, earth), earth))
+    let n = terminals.len();
+    let shunt = ysh.max_abs() > 0.0;
+    // A shunt without zero sequence (c0 = 0) holds the phases together, not to earth.
+    let earthed = |k: usize| {
+        let sum: C = (0..n).map(|j| ysh.get(k, j)).sum();
+        sum.norm() > 1e-9 * ysh.max_abs()
+    };
+    let ties = if shunt && (0..n).all(earthed) {
+        Ties::All
+    } else {
+        let across = (0..n).map(|k| (k, k + n));
+        let along = (1..if shunt { n } else { 0 }).map(|k| (0, k));
+        Ties::Some { pairs: across.chain(along).collect(), couplings: Vec::new() }
+    };
+    Ok(stamp(pins, l, terminals, pi_stamp(&ys, &ysh, shunt), shunt, ties))
 }
 
 fn singular(id: i64, field: &'static str) -> Error {
@@ -134,7 +147,14 @@ fn singular(id: i64, field: &'static str) -> Error {
 
 /// The stamp of a line over `terminals` from its pi admittance matrix `y` (SI): both sides'
 /// conductors, then an earth pin when the line has a shunt admittance.
-fn stamp(pins: &Pins<'_>, l: &Line, terminals: &[Terminal], y: Dense, earth: bool) -> Option<SiStamp> {
+fn stamp(
+    pins: &Pins<'_>,
+    l: &Line,
+    terminals: &[Terminal],
+    y: Dense,
+    earth: bool,
+    ties: Ties,
+) -> Option<SiStamp> {
     let capacity = 2 * terminals.len() + 1;
     let mut stamp_pins = Vec::with_capacity(capacity);
     let mut ports = Vec::with_capacity(capacity);
@@ -156,7 +176,7 @@ fn stamp(pins: &Pins<'_>, l: &Line, terminals: &[Terminal], y: Dense, earth: boo
         ports.push(Port::Internal);
         bases.push(1.0);
     }
-    Some(SiStamp { kind: ElementKind::Line, id: l.id, pins: stamp_pins, bases, ports, y, groups: Vec::new() })
+    Some(SiStamp { kind: ElementKind::Line, id: l.id, pins: stamp_pins, bases, ports, y, ties })
 }
 
 /// Short-circuit impedance and magnetising admittance in per unit of the transformer rating:
@@ -193,7 +213,8 @@ fn tapped(t: &Transformer) -> (f64, f64) {
 /// Asymmetric: three single-phase units connected per winding (star: phase to star point;
 /// delta: phase to next phase), each `[[y/n², −y/n], [−y/n, y]]` between its winding voltages;
 /// the side-2 winding paired with side-1 winding k is the one whose balanced voltage lags by
-/// 30°·clock (Chen, Chen & Lu 1991, IEEE TPWRD 6(1); Kersting 2017, ch. 8).
+/// 30°·clock (Chen, Chen & Lu 1991, IEEE TPWRD 6(1); Kersting 2017, ch. 8). Zigzag: see
+/// [`zigzag`].
 pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStamp> {
     let (u1, u2) = tapped(t);
     let (z, ym) = rating(t);
@@ -231,33 +252,31 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
                 Port::Conductor { side: Side::To, node: t.to, terminal: Terminal::A },
             ],
             y: m,
-            groups: vec![vec![0, 1]],
+            ties: Ties::All,
         });
     }
 
     let mut stamp_pins: Vec<Pin> = Vec::new();
     let mut ports = Vec::new();
     let mut bases = Vec::new();
-    let mut groups = vec![Vec::new(), Vec::new()];
+    let mut pairs = Vec::new();
     let mut earthings: Vec<(usize, usize, C)> = Vec::new();
     // Per side: phase pin indices and the star point index.
     let mut sides: Vec<([usize; 3], Option<usize>)> = Vec::new();
-    for (s, (side, node, closed, winding, earthing, base)) in [
-        (Side::From, t.from, t.from_status, t.winding_from, t.earthing_from, b1),
-        (Side::To, t.to, t.to_status, t.winding_to, t.earthing_to, b2),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (side, node, closed, winding, other, earthing, base) in [
+        (Side::From, t.from, t.from_status, t.winding_from, t.winding_to, t.earthing_from, b1),
+        (Side::To, t.to, t.to_status, t.winding_to, t.winding_from, t.earthing_to, b2),
+    ] {
         let mut phase = [0; 3];
         for (k, &terminal) in Terminal::PHASES.iter().enumerate() {
             phase[k] = stamp_pins.len();
-            groups[s].push(stamp_pins.len());
             stamp_pins.push(side_pin(pins, node, terminal, closed));
             ports.push(Port::Conductor { side, node, terminal });
             bases.push(base);
         }
-        let star = if winding == Winding::D {
+        // Only differences of limb voltages act on a zigzag, so nothing fixes the star point of
+        // an unearthed star opposite one: it carries no pin.
+        let star = if winding == Winding::D || (winding == Winding::Y && other.zigzag()) {
             None
         } else {
             {
@@ -265,25 +284,24 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
                 let node_n = pins.of(node, Terminal::N);
                 let pin = if open {
                     Pin::Open
-                } else if winding == Winding::Yn && node_n != Pin::Open {
+                } else if winding.earthed() && node_n != Pin::Open {
                     node_n
-                } else if winding == Winding::Yn && earthing.is_solid() {
+                } else if winding.earthed() && earthing.is_solid() {
                     Pin::Earth
                 } else {
                     pins.new_free(base, Owner::Internal(ElementKind::Transformer, t.id))
                 };
                 let index = stamp_pins.len();
-                groups[s].push(index);
                 stamp_pins.push(pin);
-                ports.push(if winding == Winding::Yn && node_n != Pin::Open && !open {
+                ports.push(if winding.earthed() && node_n != Pin::Open && !open {
                     Port::Conductor { side, node, terminal: Terminal::N }
                 } else {
                     Port::Internal
                 });
                 bases.push(base);
-                if winding == Winding::Yn && node_n == Pin::Open && !earthing.is_solid() && !open {
+                if winding.earthed() && node_n == Pin::Open && !earthing.is_solid() && !open {
                     let e = stamp_pins.len();
-                    groups[s].push(e);
+                    pairs.push((index, e));
                     stamp_pins.push(Pin::Earth);
                     ports.push(Port::Internal);
                     bases.push(base);
@@ -292,6 +310,16 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
                 Some(index)
             }
         };
+        // Differences between the phases act on every winding but a star's. A star's phases are
+        // tied to its star point by the magnetising branch, by a delta on the other side, which
+        // closes the zero-sequence path, or by a zigzag's own one; else see `couplings`.
+        let star_tied = ym != C::new(0.0, 0.0) || winding.zigzag() || other == Winding::D;
+        if star.is_none() || star_tied || other.zigzag() {
+            pairs.extend([(phase[0], phase[1]), (phase[0], phase[2])]);
+        }
+        if star_tied {
+            pairs.extend(star.map(|s| (phase[0], s)));
+        }
         sides.push((phase, star));
     }
     if stamp_pins.iter().all(|p| matches!(p, Pin::Open | Pin::Earth)) {
@@ -304,6 +332,18 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
         y.add(b, b, yg);
         y.add(a, b, -yg);
         y.add(b, a, -yg);
+    }
+    if t.winding_from.zigzag() || t.winding_to.zigzag() {
+        zigzag(t, &sides, &mut y)?;
+        return Some(SiStamp {
+            kind: ElementKind::Transformer,
+            id: t.id,
+            pins: stamp_pins,
+            bases,
+            ports,
+            y,
+            ties: Ties::Some { pairs, couplings: Vec::new() },
+        });
     }
     // Windings: (plus, minus) pin indices and nominal angle of the balanced winding voltage.
     let windings = |phase: [usize; 3], star: Option<usize>, reversed: bool| -> Vec<(usize, usize, f64)> {
@@ -335,6 +375,8 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
     let ymw = ym * (t.sn.0 / 3.0) / (uw2 * uw2);
     let n = uw1 / uw2;
     let shift = f64::from(clock) * FRAC_PI_6;
+    let star_star = st1.is_some() && st2.is_some() && ym == C::new(0.0, 0.0);
+    let mut couplings = Vec::new();
     for &(p, q, angle) in &w1 {
         // w₂ = w₁/n keeps the angle; the side-2 winding whose balanced voltage lags by the
         // clock angle must therefore nominally lead w₁ by it.
@@ -343,6 +385,9 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
             let d = (a - target).rem_euclid(2.0 * PI);
             d < 1e-6 || 2.0 * PI - d < 1e-6
         })?;
+        if star_star {
+            couplings.push([p, q, x, yq]);
+        }
         let mut unit = Dense::zeros(2, 2);
         unit.set(0, 0, yw / (n * n));
         unit.set(0, 1, -yw / n);
@@ -360,5 +405,92 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
             *dst += src;
         }
     }
-    Some(SiStamp { kind: ElementKind::Transformer, id: t.id, pins: stamp_pins, bases, ports, y, groups })
+    let ties = Ties::Some { pairs, couplings };
+    Some(SiStamp { kind: ElementKind::Transformer, id: t.id, pins: stamp_pins, bases, ports, y, ties })
+}
+
+/// Adds the windings of a transformer with one zigzag side to its admittance matrix `y`.
+///
+/// Each phase of the zigzag is two half windings in series opposition on two limbs, so its
+/// voltage is the difference of two limb voltages `w` of the other side (Kersting 2017, ch. 8
+/// for the limb voltages): `v_p = (wᵢ − wⱼ)/n`, `n = 3·|w|/u_z`, where (i, j) is the pair whose
+/// balanced voltage has the phase the clock number gives. Between `v_p` and `wᵢ − wⱼ` lies the
+/// rated short-circuit impedance.
+///
+/// Zero sequence cancels in `wᵢ − wⱼ`, so the sides are uncoupled in it and the zigzag side
+/// has an impedance of its own. It is a tenth of the short-circuit impedance, a convention
+/// that reproduces Power Grid Model's results; so does the magnetising branch, which the
+/// zigzag's zero sequence does not have and the other side's has in full.
+fn zigzag(t: &Transformer, sides: &[([usize; 3], Option<usize>)], y: &mut Dense) -> Option<()> {
+    let (u1, u2) = tapped(t);
+    let (z, ym) = rating(t);
+    let on_from = t.winding_from.zigzag();
+    let (near, far) = if on_from { (0, 1) } else { (1, 0) };
+    let (uz, uo, other) = if on_from { (u1, u2, t.winding_to) } else { (u2, u1, t.winding_from) };
+    let (&(zp, zs), &(op, os)) = (sides.get(near)?, sides.get(far)?);
+    let m = y.rows;
+    let row = |terms: &[(usize, f64)]| {
+        let mut r = vec![0.0; m];
+        for &(k, a) in terms {
+            if let Some(v) = r.get_mut(k) {
+                *v += a;
+            }
+        }
+        r
+    };
+    let combine = |terms: &[(&Vec<f64>, f64)]| -> Vec<f64> {
+        (0..m).map(|k| terms.iter().map(|(r, a)| a * r.get(k).copied().unwrap_or(0.0)).sum()).collect()
+    };
+    let zs = zs?;
+    let v = zp.map(|p| row(&[(p, 1.0), (zs, -1.0)]));
+    let delta = other == Winding::D;
+    let [a, b, c] = op;
+    let w = [[a, b, c], [b, c, a], [c, a, b]].map(|[p, next, last]| match os {
+        _ if delta => row(&[(p, 1.0), (next, -1.0)]),
+        Some(star) => row(&[(p, 1.0), (star, -1.0)]),
+        None => row(&[(p, 2.0 / 3.0), (next, -1.0 / 3.0), (last, -1.0 / 3.0)]),
+    });
+    let uw = if delta { uo } else { uo / 3f64.sqrt() };
+    let n = 3.0 * uw / uz;
+    let zk = z * uz * uz / t.sn.0;
+    let yk = 1.0 / zk;
+    let mut add = |g: C, left: &[f64], right: &[f64]| {
+        for (i, &l) in left.iter().enumerate().filter(|(_, l)| **l != 0.0) {
+            for (j, &r) in right.iter().enumerate().filter(|(_, r)| **r != 0.0) {
+                y.add(i, j, g * l * r);
+            }
+        }
+    };
+    // Balanced limb voltages, in the other side's frame: star 0°, delta +30°.
+    let lead = if delta { FRAC_PI_6 } else { 0.0 };
+    let limb = |k: f64| C::from_polar(1.0, lead - 2.0 * PI / 3.0 * k);
+    let shift = f64::from(t.clock.rem_euclid(12)) * FRAC_PI_6 * if on_from { 1.0 } else { -1.0 };
+    let pairs = [(0, 1), (1, 2), (2, 0), (1, 0), (2, 1), (0, 2)];
+    for (p, k) in v.iter().zip([0.0, 1.0, 2.0]) {
+        let target = C::from_polar(3f64.sqrt(), shift - 2.0 * PI / 3.0 * k);
+        let &(i, j) =
+            pairs.iter().find(|&&(i, j)| (limb(f64::from(i)) - limb(f64::from(j)) - target).norm() < 1e-6)?;
+        let d = combine(&[(w.get(usize::try_from(i).ok()?)?, 1.0), (w.get(usize::try_from(j).ok()?)?, -1.0)]);
+        add(yk / (n * n), &d, &d);
+        add(-yk / n, &d, p);
+        add(-yk / n, p, &d);
+        add(yk, p, p);
+    }
+    // Zero sequence of the zigzag: y₀ = y + 3·(3y) = 10·y.
+    let [va, vb, vc] = &v;
+    let sum = combine(&[(va, 1.0), (vb, 1.0), (vc, 1.0)]);
+    add(3.0 * yk, &sum, &sum);
+    let gz = ym * t.sn.0 / (uz * uz) / 2.0;
+    for p in &v {
+        let e = combine(&[(p, 1.0), (&sum, -1.0 / 3.0)]);
+        add(gz, &e, &e);
+    }
+    let go = ym * (t.sn.0 / 3.0) / (uw * uw) / 2.0;
+    let [wa, wb, wc] = &w;
+    let total = combine(&[(wa, 1.0), (wb, 1.0), (wc, 1.0)]);
+    for limb in &w {
+        add(go, limb, limb);
+    }
+    add(go / 3.0, &total, &total);
+    Some(())
 }

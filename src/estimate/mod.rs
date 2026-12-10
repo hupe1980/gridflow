@@ -26,7 +26,7 @@
 
 mod forms;
 
-use crate::error::{Attempt, Error, NotConverged, SolveMethod, StopReason};
+use crate::error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
 use crate::linalg::{Factor, Ldlt, Pattern, Slots, Symmetric};
 use crate::model::{ElementKind, Id, Measurement, Model, Side, Terminal};
 use crate::network::{self, IdMap, Mode, Network, Pin, Port, S_BASE, Topology};
@@ -215,6 +215,9 @@ pub(crate) struct Estimator {
     /// Connections measured alone: (injection, P row, Q row, row factor). The starting power
     /// flow takes their measured powers.
     metered: Vec<(usize, usize, Option<usize>, f64)>,
+    /// Generators that hold a voltage and whose reactive power is not measured: (appliance,
+    /// id).
+    unmetered_holds: Vec<(usize, Id)>,
 }
 
 /// The unknowns' layout while building.
@@ -334,6 +337,7 @@ impl Estimator {
     pub fn new(model: &Model, topology: &Topology, mode: Mode) -> Result<Estimator, Error> {
         let mut net = network::build(model, topology, mode)?;
         net.controls.clear();
+        let holds = core::mem::take(&mut net.holds);
         let prep = Arc::new(Prepared::new(net));
         let net = &prep.network;
         let symmetric = net.symmetric;
@@ -589,6 +593,12 @@ impl Estimator {
                 }
             }
         }
+        let unmetered_holds = holds
+            .iter()
+            .flat_map(|h| &h.members)
+            .filter(|m| m.injections.clone().any(|j| !covered[j].1))
+            .map(|m| (m.appliance, m.id))
+            .collect();
         // Pseudo-measurements: the scheduled P and Q of every connection not measured alone.
         // A switched-off appliance keeps them (at zero, they hold its current at zero).
         let mut on = vec![false; ninj];
@@ -677,6 +687,7 @@ impl Estimator {
             symmetric,
             voltage_measured,
             metered,
+            unmetered_holds,
         })
     }
 
@@ -906,6 +917,24 @@ impl Estimator {
                 message: "no voltage is measured, so the voltage level is unknown; measure the voltage at the source (transformer secondary) or any node".into(),
             });
         }
+        let unknown: Vec<Problem> = self
+            .unmetered_holds
+            .iter()
+            .filter(|(a, _)| case.status.get(*a).copied().unwrap_or(false))
+            .map(|&(_, id)| {
+                Problem::new(
+                    ElementKind::Generator,
+                    Some(id),
+                    Some("control"),
+                    "unmeasured_reactive_power",
+                    "holds a voltage, so it has no scheduled reactive power to estimate from",
+                    "measure its active and reactive power, or give q_var instead of the voltage control",
+                )
+            })
+            .collect();
+        if !unknown.is_empty() {
+            return Err(Error::Invalid(unknown));
+        }
         let prep = &self.prep;
         let net = &prep.network;
         let (n, free) = (self.n, self.free);
@@ -1097,7 +1126,8 @@ impl Estimator {
                 if r == 0.0 { C::new(0.0, 0.0) } else { u * i.conj() * (inj.vn / r).powi(i32::from(inj.k)) }
             })
             .collect();
-        let mut estimated = Case { s, fixed, b: Vec::new(), status: case.status.clone() };
+        let mut estimated =
+            Case { s, fixed, b: Vec::new(), status: case.status.clone(), set: Vec::new(), drawn: None };
         estimated.update_b(net);
 
         let mut table = MeasurementTable::default();

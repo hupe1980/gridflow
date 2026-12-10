@@ -13,6 +13,7 @@
 pub(crate) mod appliance;
 pub(crate) mod branch;
 pub(crate) mod control;
+pub(crate) mod hold;
 
 use crate::dense::Dense;
 use crate::error::{Error, Problem};
@@ -186,9 +187,19 @@ pub(crate) struct Stamp {
     pub y: Dense,
     /// Base voltage of each pin (V).
     pub bases: Vec<f64>,
-    /// Galvanically connected groups of pin indices (for the floating-conductor check);
-    /// empty when all pins form one group.
-    pub groups: Vec<Vec<usize>>,
+    /// What the admittance ties together (for the floating-conductor check).
+    pub ties: Ties,
+}
+
+/// Which pins an element holds at a common potential: how many common-mode voltages its
+/// admittance leaves open. Pairs and couplings are pin indices.
+#[derive(Clone, Debug)]
+pub(crate) enum Ties {
+    /// All pins.
+    All,
+    /// The pins of each pair, and `[p, q, x, y]` per pair of windings without a magnetising
+    /// branch: `v_p − v_q` fixes `v_x − v_y` and nothing else.
+    Some { pairs: Vec<(usize, usize)>, couplings: Vec<[usize; 4]> },
 }
 
 /// A nonlinear current between two pins: a load or generator phase connection (ZIP model).
@@ -262,6 +273,11 @@ pub(crate) struct Network {
     pub transformer_stamps: Vec<Option<usize>>,
     /// Grid-code controls of energized generators.
     pub controls: Vec<control::Control>,
+    /// Energized generators that hold a voltage, by connection point. The state of the solver
+    /// is the free pin voltages followed by one reactive power per entry.
+    pub holds: Vec<hold::Hold>,
+    /// The start of the free pins on a grid with holds, else empty (see [`hold::flat`]).
+    pub flat: Vec<C>,
 }
 
 /// Symmetric or asymmetric assembly.
@@ -329,7 +345,7 @@ pub(crate) struct SiStamp {
     pub bases: Vec<f64>,
     pub ports: Vec<Port>,
     pub y: Dense,
-    pub groups: Vec<Vec<usize>>,
+    pub ties: Ties,
 }
 
 impl SiStamp {
@@ -362,7 +378,7 @@ impl SiStamp {
             ports: self.ports,
             y,
             bases: self.bases,
-            groups: self.groups,
+            ties: self.ties,
         }
     }
 }
@@ -466,7 +482,7 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
                             Port::Internal,
                         ],
                         y: Dense::from_fn(2, 2, |i, j| if i == j { y } else { -y }),
-                        groups: vec![vec![0, 1]],
+                        ties: Ties::All,
                     }
                     .finish(),
                 );
@@ -501,14 +517,18 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
         });
     }
     let mut controls = Vec::new();
+    let mut holds = hold::Collector::default();
     for (kind, list) in [(ElementKind::Load, &model.loads), (ElementKind::Generator, &model.generators)] {
         for l in list {
             let live = pins.energized(l.node);
             let start = injections.len();
             if live {
                 appliance::injections(&pins, l, kind == ElementKind::Generator, &mut injections);
-                if let (ElementKind::Generator, Some(c)) = (kind, &l.control) {
-                    controls.push(control::Control::new(
+                if let (ElementKind::Generator, Some(u)) = (kind, l.held_voltage()) {
+                    let own = start..injections.len();
+                    holds.add(&injections, l, u, own, appliances.len(), mode == Mode::Symmetric);
+                } else if let (ElementKind::Generator, Some(c)) = (kind, &l.control) {
+                    controls.extend(control::Control::new(
                         c,
                         l.sn.map(|x| x.0),
                         start..injections.len(),
@@ -610,6 +630,8 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
         }
     }
 
+    let holds = holds.holds;
+    let flat = if holds.is_empty() { Vec::new() } else { hold::flat(&pins) };
     Ok(Network {
         symmetric: mode == Mode::Symmetric,
         free_base: pins.free_base,
@@ -626,46 +648,81 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
         line_stamps,
         transformer_stamps,
         controls,
+        holds,
+        flat,
     })
 }
 
-/// Admittance (per unit, capacitive) that references an isolated three-wire part of the grid
-/// to earth: about the capacitance of a few metres of cable, 1 var per phase at 1 pu.
-const ISOLATED_REFERENCE: C = C::new(0.0, 1e-6);
+/// Least admittance (per unit, capacitive) that references an isolated three-wire part of the
+/// grid to earth: about the capacitance of a few metres of cable, 1 var per phase at 1 pu.
+const ISOLATED_REFERENCE: f64 = 1e-6;
+
+/// The reference relative to the admittance at its node: enough to keep rounding in the common
+/// mode below the solver's tolerance, and some 1e-7 of the short-circuit power.
+const ISOLATED_SHARE: f64 = 1e-7;
 
 /// Conductor groups that no element ties to earth or a source have an undefined common-mode
 /// voltage.
 ///
 /// A group without a node neutral is a three-wire network fed through a delta or unearthed
-/// star winding (an isolated network): its line-to-line quantities are defined, and the
-/// earth capacitance of its cables, which fixes the common mode in a real grid, is modelled
-/// by a weak symmetric reference [`ISOLATED_REFERENCE`] on each phase conductor. A group with
-/// a node neutral is refused: an unearthed neutral is a modelling error.
+/// star winding, or two of them joined by a star-star transformer, which passes the zero
+/// sequence on without earthing it (an isolated network): its line-to-line quantities are
+/// defined, and the earth capacitance of its cables, which fixes the common mode in a real
+/// grid, is modelled by a weak reference ([`ISOLATED_REFERENCE`], [`ISOLATED_SHARE`]) at each
+/// node. With three phases it acts on their mean alone and leaves the rest exact. A group with a node neutral is refused: an unearthed neutral is a modelling
+/// error.
 fn floating(pins: &Pins<'_>, stamps: &mut Vec<Stamp>) -> Result<(), Error> {
     let n = pins.free_base.len();
     let anchor = n;
     let mut uf = UnionFind::new(n + 1);
+    let place = |s: &Stamp, i: usize| match s.pins.get(i) {
+        Some(Pin::Free(f)) => Some(*f),
+        Some(Pin::Fixed(_) | Pin::Earth) => Some(anchor),
+        _ => None,
+    };
+    let mut couplings: Vec<[usize; 4]> = Vec::new();
     for s in stamps.iter() {
-        let all: Vec<usize>;
-        let groups: &[Vec<usize>] = if s.groups.is_empty() {
-            all = (0..s.pins.len()).collect();
-            core::slice::from_ref(&all)
-        } else {
-            &s.groups
-        };
-        for group in groups {
-            let mut first: Option<usize> = None;
-            for &i in group {
-                let x = match s.pins.get(i) {
-                    Some(Pin::Free(f)) => *f,
-                    Some(Pin::Fixed(_) | Pin::Earth) => anchor,
-                    _ => continue,
-                };
-                match first {
-                    None => first = Some(x),
-                    Some(f) => uf.union(f, x),
+        match &s.ties {
+            Ties::All => {
+                let mut places = (0..s.pins.len()).filter_map(|i| place(s, i));
+                if let Some(first) = places.next() {
+                    places.for_each(|x| uf.union(first, x));
                 }
             }
+            Ties::Some { pairs, couplings: c } => {
+                for &(i, j) in pairs {
+                    if let (Some(a), Some(b)) = (place(s, i), place(s, j)) {
+                        uf.union(a, b);
+                    }
+                }
+                couplings.extend(c.iter().filter_map(|&[p, q, x, y]| {
+                    Some([place(s, p)?, place(s, q)?, place(s, x)?, place(s, y)?])
+                }));
+            }
+        }
+    }
+    // A coupling with one open potential fixes it, which may settle the next one.
+    loop {
+        let before = couplings.len();
+        couplings.retain(|c| {
+            let [p, q, x, y] = c.map(|i| uf.find(i));
+            let root = uf.find(anchor);
+            let mut open = [(p, q), (x, y)]
+                .into_iter()
+                .filter(|(a, b)| a != b)
+                .flat_map(|(a, b)| [a, b])
+                .filter(|&a| a != root);
+            match (open.next(), open.next()) {
+                (Some(a), None) => {
+                    uf.union(a, anchor);
+                    false
+                }
+                (None, _) => false,
+                _ => true,
+            }
+        });
+        if couplings.len() == before {
+            break;
         }
     }
     let root = uf.find(anchor);
@@ -684,6 +741,7 @@ fn floating(pins: &Pins<'_>, stamps: &mut Vec<Stamp>) -> Result<(), Error> {
         entry.1.push(i);
     }
     let mut problems = Vec::new();
+    let mut open = Vec::new();
     for (neutral, members) in groups.into_values() {
         if let Some(id) = neutral {
             problems.push(Problem::new(
@@ -696,19 +754,65 @@ fn floating(pins: &Pins<'_>, stamps: &mut Vec<Stamp>) -> Result<(), Error> {
             ));
             continue;
         }
-        for i in members {
-            let Owner::Node(node, terminal) = pins.free_owner[i] else { continue };
-            let y = ISOLATED_REFERENCE;
+        open.extend(members);
+    }
+    if !problems.is_empty() {
+        return Err(Error::Invalid(problems));
+    }
+    if open.is_empty() {
+        return Ok(());
+    }
+    let mut diagonal = vec![0.0f64; n];
+    for s in stamps.iter() {
+        for (i, p) in s.pins.iter().enumerate() {
+            if let Pin::Free(f) = p {
+                diagonal[*f] += s.y.get(i, i).norm();
+            }
+        }
+    }
+    // The conductors of a node have consecutive pins.
+    open.sort_unstable();
+    let node_of = |i: usize| match pins.free_owner[i] {
+        Owner::Node(node, _) => Some(node),
+        Owner::Internal(..) => None,
+    };
+    for group in open.chunk_by(|&a, &b| node_of(a).is_some() && node_of(a) == node_of(b)) {
+        let strongest = group.iter().map(|&i| diagonal[i]).fold(0.0, f64::max);
+        let y = C::new(0.0, ISOLATED_REFERENCE.max(ISOLATED_SHARE * strongest));
+        let sets: Vec<&[usize]> = if group.len() == 3 { vec![group] } else { group.chunks(1).collect() };
+        for set in sets {
+            let m = set.len();
+            let mut ports = Vec::with_capacity(m + 1);
+            let mut id = 0;
+            for &i in set {
+                ports.push(match pins.free_owner[i] {
+                    Owner::Node(node, terminal) => {
+                        id = node;
+                        Port::Conductor { side: Side::From, node, terminal }
+                    }
+                    Owner::Internal(_, element) => {
+                        id = element;
+                        Port::Internal
+                    }
+                });
+            }
+            ports.push(Port::Internal);
+            // The mean of the conductors to earth: y/m between any two of them.
+            let share = y / m as f64;
             stamps.push(Stamp {
                 kind: ElementKind::Node,
-                id: node,
-                pins: vec![Pin::Free(i), Pin::Earth],
-                ports: vec![Port::Conductor { side: Side::From, node, terminal }, Port::Internal],
-                y: Dense::from_fn(2, 2, |r, c| if r == c { y } else { -y }),
-                bases: vec![pins.free_base[i]; 2],
-                groups: Vec::new(),
+                id,
+                pins: set.iter().map(|&i| Pin::Free(i)).chain([Pin::Earth]).collect(),
+                ports,
+                y: Dense::from_fn(m + 1, m + 1, |r, c| match (r == m, c == m) {
+                    (false, false) => share,
+                    (true, true) => y,
+                    _ => -share,
+                }),
+                bases: vec![pins.free_base[set[0]]; m + 1],
+                ties: Ties::All,
             });
         }
     }
-    if problems.is_empty() { Ok(()) } else { Err(Error::Invalid(problems)) }
+    Ok(())
 }

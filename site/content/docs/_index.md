@@ -1,9 +1,12 @@
 +++
 title = "Documentation"
-description = "Power flow, state estimation, short circuit, hosting capacity, operating envelopes, contingencies and sensitivities in Rust, Python and on the command line, with the methods and their verification."
+description = "Guides for power flow, state estimation, short circuit, hosting capacity, envelopes, N-1 and sensitivities in Rust, Python and the shell, with their methods."
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
+
+[extra]
+head_title = "Documentation: power flow in Rust and Python"
 +++
 
 A **power flow** (or load flow) computes the steady state of an electrical grid: given

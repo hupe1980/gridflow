@@ -218,6 +218,7 @@ fn short_circuit_options(
     kinds: Option<Vec<String>>,
     nodes: Option<Vec<i64>>,
     voltage_factor: Option<f64>,
+    lv_tolerance_percent: u8,
     transformer_correction: bool,
     temperature_c: f64,
     duration_s: f64,
@@ -239,6 +240,7 @@ fn short_circuit_options(
         kinds,
         nodes,
         voltage_factor,
+        lv_tolerance_percent,
         transformer_correction,
         temperature_c,
         duration_s,
@@ -275,7 +277,8 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
     let mut batch = Batch::new(count);
     for (component, ids, columns) in updates {
         let known: &[&str] = match component.as_str() {
-            "loads" | "generators" => &["status", "p_w", "q_var"],
+            "loads" => &["status", "p_w", "q_var"],
+            "generators" => &["status", "p_w", "q_var", "u_pu"],
             "sources" => &["u_ref_pu", "angle_rad"],
             "measurements" => &["value", "q_var"],
             "branches" => &["status", "from_status", "to_status"],
@@ -340,7 +343,10 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
                     let grid_status = status.get(&id).copied().unwrap_or(true);
                     let status =
                         column("status").map(|v| statuses(&v, grid_status, "status", id)).transpose()?;
-                    let profile = Profile { id, status, p_w: column("p_w"), q_var: column("q_var") };
+                    // An all-NaN set point (an id without voltage control in a shared array) is no
+                    // profile.
+                    let u_pu = column("u_pu").filter(|u| !u.iter().all(|x| x.is_nan()));
+                    let profile = Profile { id, status, p_w: column("p_w"), q_var: column("q_var"), u_pu };
                     batch = if component == "loads" { batch.load(profile) } else { batch.generator(profile) };
                 }
                 "branches" => {
@@ -538,7 +544,7 @@ mod _native {
             py.detach(move || grid.solve_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
         }
 
-        #[pyo3(signature = (case, kinds, nodes, voltage_factor, transformer_correction, temperature_c, duration_s, fault_r_ohm, fault_x_ohm, threads))]
+        #[pyo3(signature = (case, kinds, nodes, voltage_factor, lv_tolerance_percent, transformer_correction, temperature_c, duration_s, fault_r_ohm, fault_x_ohm, threads))]
         #[allow(clippy::too_many_arguments)]
         fn short_circuit<'py>(
             &self,
@@ -547,6 +553,7 @@ mod _native {
             kinds: Option<Vec<String>>,
             nodes: Option<Vec<i64>>,
             voltage_factor: Option<f64>,
+            lv_tolerance_percent: u8,
             transformer_correction: bool,
             temperature_c: f64,
             duration_s: f64,
@@ -559,6 +566,7 @@ mod _native {
                 kinds,
                 nodes,
                 voltage_factor,
+                lv_tolerance_percent,
                 transformer_correction,
                 temperature_c,
                 duration_s,
@@ -577,6 +585,8 @@ mod _native {
                 ("ik", "f8", col(&t.ik)),
                 ("ip", "f8", col(&t.ip)),
                 ("ith", "f8", col(&t.ith)),
+                ("rk", "f8", col(&t.rk)),
+                ("xk", "f8", col(&t.xk)),
             ])
         }
 
@@ -763,7 +773,7 @@ mod _native {
             py.detach(move || grid.sensitivities(&o)).map(Sensitivities).map_err(|e| to_py(py, &e))
         }
 
-        #[pyo3(signature = (node, kind, terminals, case, voltage_factor, transformer_correction, temperature_c, duration_s, fault_r_ohm, fault_x_ohm))]
+        #[pyo3(signature = (node, kind, terminals, case, voltage_factor, lv_tolerance_percent, transformer_correction, temperature_c, duration_s, fault_r_ohm, fault_x_ohm))]
         #[allow(clippy::too_many_arguments)]
         fn fault(
             &self,
@@ -773,6 +783,7 @@ mod _native {
             terminals: Option<&str>,
             case: &str,
             voltage_factor: Option<f64>,
+            lv_tolerance_percent: u8,
             transformer_correction: bool,
             temperature_c: f64,
             duration_s: f64,
@@ -793,6 +804,7 @@ mod _native {
                 None,
                 None,
                 voltage_factor,
+                lv_tolerance_percent,
                 transformer_correction,
                 temperature_c,
                 duration_s,
@@ -828,6 +840,11 @@ mod _native {
         #[getter]
         fn ith(&self) -> f64 {
             self.0.ith()
+        }
+        #[getter]
+        fn zk(&self) -> (f64, f64) {
+            let z = self.0.zk();
+            (z.re, z.im)
         }
     }
 

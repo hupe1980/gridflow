@@ -276,7 +276,7 @@ def test_short_circuit_table_agrees_with_power_grid_model() -> None:
     grid = gridflow.Grid.from_pgm_json((ORACLE / "sc_lv.input.json").read_text())
     expected = json.loads((ORACLE / "sc_lv.expected.json").read_text())["max"]
     table = grid.short_circuit(kinds=["three_phase", "phase_earth"], transformer_correction=False)
-    assert set(table) == {"node", "kind", "terminals", "ik", "ip", "ith"}
+    assert set(table) == {"node", "kind", "terminals", "ik", "ip", "ith", "rk", "xk"}
     assert set(table["kind"]) == {"three_phase", "phase_earth"}
     bolted = [f for f in expected if f["kind"] == "three_phase" and f["r_f"] < 1e-6]
     for f in bolted:
@@ -301,6 +301,37 @@ def test_one_fault_in_detail() -> None:
     assert va is not None and vb is not None and vc is not None
     assert abs(va - vc) < 1e-6 * abs(vb)
     assert "FaultSolution(ik=" in repr(fault)
+    row = grid.short_circuit(nodes=[node], kinds=["two_phase"], case="min")
+    assert abs(fault.zk) == pytest.approx(np.hypot(row["rk"][0], row["xk"][0]), rel=1e-6)
+
+
+def test_units_feed_a_fault_and_the_tolerance_sets_the_voltage_factor() -> None:
+    doc = {
+        "nodes": [{"id": 1, "u_rated_v": 400}],
+        "sources": [{"id": 2, "node": 1, "sk_va": 1e7}],
+        "generators": [
+            {
+                "id": 3,
+                "node": 1,
+                "p_w": 0,
+                "sn_va": 1e5,
+                "short_circuit": {"type": "converter", "k": 1.2},
+            }
+        ],
+    }
+    grid = gridflow.Grid.from_json(json.dumps(doc))
+    rated = 1e5 / np.sqrt(3) / 400
+    feeder = 1e7 / np.sqrt(3) / 400
+    table = grid.short_circuit(kinds=["three_phase"])
+    assert table["ik"][0] == pytest.approx(feeder + 1.2 * rated, rel=1e-9)
+    assert set(grid.fault(1).solution.appliances["id"]) == {2, 3}
+    for tolerance, c in ((10, 0.90), (6, 0.95)):
+        low = grid.short_circuit(
+            kinds=["three_phase"], case="min", lv_tolerance_percent=tolerance, fault_r_ohm=1e3
+        )
+        assert low["ik"][0] == pytest.approx(c * 400 / np.sqrt(3) / 1e3, rel=1e-4)
+    with pytest.raises(gridflow.Error, match="tolerance"):
+        grid.fault(1, lv_tolerance_percent=8)
 
 
 def test_short_circuit_options_are_validated() -> None:

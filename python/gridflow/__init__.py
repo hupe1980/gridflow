@@ -265,7 +265,8 @@ class FaultSolution:
     @property
     def solution(self) -> Solution:
         """Node, branch, conductor and appliance tables during the fault (method
-        ``short_circuit``); the appliance table lists the sources."""
+        ``short_circuit``); the appliance table lists the sources and the loads and
+        generators that contribute."""
         return Solution(self._native.solution())
 
     @property
@@ -287,6 +288,12 @@ class FaultSolution:
     def ith(self) -> float:
         """Thermal equivalent short-circuit current ``I_th`` (A)."""
         return self._native.ith
+
+    @property
+    def zk(self) -> complex:
+        """The impedance (Ω) that limits ``ik``, the fault impedance included and converters
+        left out."""
+        return complex(*self._native.zk)
 
     def __repr__(self) -> str:
         return f"FaultSolution(ik={self.ik:.6g} A, ip={self.ip:.6g} A)"
@@ -361,6 +368,7 @@ class BatchSolution:
     def __init__(self, native: _native.BatchSolution) -> None:
         self._native = native
         self._flow_columns: dict[str, npt.NDArray[Any]] | None = None
+        self._nodes: Table | None = None
 
     def __len__(self) -> int:
         return len(self._native)
@@ -396,14 +404,16 @@ class BatchSolution:
     @property
     def nodes(self) -> Table:
         """Row keys (node, terminal, base) and, shaped (scenarios, rows): voltage, u_pu."""
-        columns: dict[str, npt.NDArray[Any]] = {}
-        for name, kind, payload in self._native.nodes():
-            columns[name] = _column(kind, payload)
-        rows = len(columns["node"])
-        voltage = columns["voltage"].reshape(len(self), rows)
-        columns["voltage"] = voltage
-        columns["u_pu"] = np.abs(voltage) / columns["base"]
-        return Table(columns)
+        if self._nodes is None:
+            columns: dict[str, npt.NDArray[Any]] = {}
+            for name, kind, payload in self._native.nodes():
+                columns[name] = _column(kind, payload)
+            rows = len(columns["node"])
+            voltage = columns["voltage"].reshape(len(self), rows)
+            columns["voltage"] = voltage
+            columns["u_pu"] = np.abs(voltage) / columns["base"]
+            self._nodes = Table(columns)
+        return self._nodes
 
     def _flows(self) -> dict[str, npt.NDArray[Any]]:
         if self._flow_columns is None:
@@ -506,12 +516,13 @@ class Grid:
         return cls(_native.Grid.from_pgm_json(text))
 
     @classmethod
-    def from_pandapower(cls, net: Mapping[str, Any]) -> Grid:
+    def from_pandapower(cls, net: Mapping[str, Any], *, enforce_q_lims: bool = False) -> Grid:
         """Read a pandapower network (any mapping of table names to pandas DataFrames); see
-        :mod:`gridflow.pandapower`. Node ids are bus indices."""
+        :mod:`gridflow.pandapower`. Node ids are bus indices. ``enforce_q_lims``: generators
+        keep within ``min_q_mvar`` and ``max_q_mvar``."""
         from .pandapower import from_net
 
-        return from_net(net)
+        return from_net(net, enforce_q_lims=enforce_q_lims)
 
     def to_json(self) -> str:
         """The grid as gridflow JSON."""
@@ -554,9 +565,10 @@ class Grid:
         ``loads``, ``generators``, ``sources`` and ``branches`` to ``{"id": ids, field: array}``,
         where each array has one row per scenario and one column per id (and a third axis of
         three values for per-phase powers); NaN keeps the grid's value. Fields: ``p_w``,
-        ``q_var``, ``status`` (loads, generators), ``u_ref_pu``, ``angle_rad`` (sources) and
-        ``status``, ``from_status``, ``to_status`` (lines, links, transformers: 0 open, 1
-        closed). A scenario that switches branches is solved on its own topology.
+        ``q_var``, ``status`` (loads, generators), ``u_pu`` (generators that hold a voltage),
+        ``u_ref_pu``, ``angle_rad`` (sources) and ``status``, ``from_status``, ``to_status``
+        (lines, links, transformers: 0 open, 1 closed). A scenario that switches
+        branches is solved on its own topology.
         """
         args = (symmetry, method, tolerance, max_iterations, acceleration, threads, taps)
         if isinstance(updates, str):
@@ -609,6 +621,7 @@ class Grid:
         kinds: Iterable[FaultKind] | None = None,
         nodes: Iterable[int] | None = None,
         voltage_factor: float | None = None,
+        lv_tolerance_percent: int = 10,
         transformer_correction: bool = True,
         temperature_c: float = 20.0,
         duration_s: float = 1.0,
@@ -618,13 +631,19 @@ class Grid:
     ) -> Table:
         """Short-circuit currents by the IEC 60909 equivalent voltage source: one row per node
         and fault type with ``node``, ``kind``, ``terminals`` (the worst faulted conductors),
-        ``ik``, ``ip`` and ``ith`` in amperes.
+        ``ik``, ``ip`` and ``ith`` in amperes, and the impedance ``rk``, ``xk`` (Ω) that
+        limits ``ik``.
 
         ``case="max"`` takes ``c_max`` and the transformer correction ``K_T``; ``"min"``
-        takes ``c_min`` and conductor resistances at ``temperature_c``. ``voltage_factor``
-        overrides the standard's ``c``. The fault impedance lies between the conductors of a
-        two-conductor fault, from the joined conductors to earth in an earth fault, and from
-        each phase to the star point of a three-phase fault.
+        takes ``c_min`` and conductor resistances at ``temperature_c``. Up to 1 kV the
+        factors are 1.10 and 0.90 at ``lv_tolerance_percent=10``, 1.05 and 0.95 at 6;
+        ``voltage_factor`` overrides them everywhere. Loads and generators with
+        ``short_circuit`` data contribute: synchronous machines always, converters and
+        asynchronous machines to maximum currents.
+
+        The fault impedance lies between the conductors of a two-conductor fault, from the
+        joined conductors to earth in an earth fault, and from each phase to the star point
+        of a three-phase fault.
         """
         return Table._from_native(
             self._native.short_circuit(
@@ -632,6 +651,7 @@ class Grid:
                 None if kinds is None else list(kinds),
                 None if nodes is None else [int(n) for n in nodes],
                 voltage_factor,
+                lv_tolerance_percent,
                 transformer_correction,
                 temperature_c,
                 duration_s,
@@ -792,6 +812,7 @@ class Grid:
         terminals: str | None = None,
         case: FaultCase = "max",
         voltage_factor: float | None = None,
+        lv_tolerance_percent: int = 10,
         transformer_correction: bool = True,
         temperature_c: float = 20.0,
         duration_s: float = 1.0,
@@ -811,6 +832,7 @@ class Grid:
                 terminals,
                 case,
                 voltage_factor,
+                lv_tolerance_percent,
                 transformer_correction,
                 temperature_c,
                 duration_s,

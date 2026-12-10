@@ -29,6 +29,7 @@ fn state(grid: &Grid, node: Id, phase: Option<Terminal>, s: (f64, f64), o: &Opti
         model: LoadModel::Power,
         sn: None,
         control: None,
+        short_circuit: None,
     });
     let sol = Grid::new(model).unwrap().solve(o).unwrap();
     let nodes = sol.nodes();
@@ -127,6 +128,13 @@ fn single_phase_sites_agree_with_differences() {
 #[test]
 fn inverter_controls_respond_in_the_sensitivities() {
     check("tests/data/oracle/controls_feeder.gridflow.json", None, Symmetry::Auto);
+}
+
+#[test]
+fn held_voltages_respond_in_the_sensitivities() {
+    check("tests/data/oracle/regulated_free.input.json", None, Symmetry::Symmetric);
+    check("tests/data/oracle/regulated_free.input.json", None, Symmetry::Asymmetric);
+    check("tests/data/oracle/regulated_limited.input.json", None, Symmetry::Symmetric);
 }
 
 /// A watt of load lowers the voltage at its own node, and the operating point is the power flow.
