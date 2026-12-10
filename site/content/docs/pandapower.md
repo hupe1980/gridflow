@@ -32,12 +32,12 @@ The network's tables are read as data: pandapower itself is not imported, so any
 of table names to pandas DataFrames works. gridflow is not affiliated with pandapower; the
 two agree on the same networks (see [verification](@/docs/verification.md#against-pandapower)).
 
-On the Kerber Vorstadtnetz (294 buses) gridflow's `runpp` is 3.5 times as fast as
-pandapower's (2.8 ms against 9.7 ms), conversion included. A quarter-hour year of
-SimBench 1-MV-semiurb takes 0.78 s on 14 cores and 2.2 s on one, against 3 minutes
-for pandapower's `run_timeseries`. The IEEE 118-bus case with 53 generators takes 3.7 ms
-against 9.9 ms, and a year of hourly steps within reactive limits 0.48 s against about
-115 s (see the [benchmark](@/docs/verification.md#performance)).
+On the Kerber Vorstadtnetz (294 buses) `runpp` takes 2.7 ms against pandapower's 9.0 ms,
+conversion included, and `calc_sc` 4.6 ms against 25 ms. A quarter-hour year of SimBench
+1-MV-semiurb takes 0.67 s on 14 cores and 2.1 s on one, against 3 minutes for pandapower's
+`run_timeseries`. The IEEE 118-bus case with 53 generators takes 3.6 ms against 9.8 ms, and a
+year of hourly steps within reactive limits 0.45 s against about 105 s (see the
+[benchmark](@/docs/verification.md#performance)).
 
 ## Ids
 

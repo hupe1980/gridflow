@@ -97,7 +97,7 @@ a = "Yes. gridflow.Grid.from_pandapower(net) loads a pandapower or SimBench netw
 
 [[extra.faq]]
 q = "How fast is it?"
-a = "A year of hourly scenarios (8760 power flows) of a 1000-node feeder solves in 0.75 s on one core and 0.12 s on fourteen, 2–3 times as fast as Power Grid Model on the same machine. A quarter-hour year of SimBench 1-MV-semiurb takes 0.78 s, against 3 minutes for pandapower's run_timeseries. A single solve takes about 0.5 ms. The verification page has every benchmark and the script to reproduce it."
+a = "A year of hourly scenarios (8760 power flows) of a 1000-node feeder solves in 0.73 s on one core and 0.12 s on fourteen, 2–3 times as fast as Power Grid Model on the same machine. A quarter-hour year of SimBench 1-MV-semiurb takes 0.67 s, against 3 minutes for pandapower's run_timeseries. A single solve takes about 0.5 ms. The verification page has every benchmark and the script to reproduce it."
 
 [[extra.faq]]
 q = "How do I know the results are right?"
@@ -133,7 +133,7 @@ a = "Yes. Grid.envelopes gives, for every step of a forecast, the import and exp
 
 [[extra.faq]]
 q = "Does it do N-1 contingency analysis?"
-a = "Yes. Grid.contingencies takes every line and transformer (or chosen branches) out of service in turn and solves an exact power flow on the remaining topology, with tap regulators and inverter controls acting. Per outage it reports the lowest and highest voltage, the highest loading, the nodes and load that lose supply and whether a limit is broken; an outage that does not converge is flagged, not dropped. Every line of a 1000-node feeder takes 58 ms on fourteen cores."
+a = "Yes. Grid.contingencies takes every line and transformer (or chosen branches) out of service in turn and solves an exact power flow on the remaining topology, with tap regulators and inverter controls acting. Per outage it reports the lowest and highest voltage, the highest loading, the nodes and load that lose supply and whether a limit is broken; an outage that does not converge is flagged, not dropped. Every line of a 1000-node feeder takes 56 ms on fourteen cores."
 
 [[extra.faq]]
 q = "Does it give voltage sensitivities?"
