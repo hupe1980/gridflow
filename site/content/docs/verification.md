@@ -217,6 +217,10 @@ limit](@/docs/pandapower.md#reactive-limits) its voltage does not explain.
 Twenty [SimBench](https://simbench.de/) networks, every voltage level from low to extra high
 voltage and the combined ones, agree as closely, and the first day of quarter hours of
 1-LV-rural1, 1-MV-semiurb and 1-EHV-mixed with their own profiles within 5e-9 pu in voltage.
+Read from the text of their [JSON files](@/docs/pandapower.md#without-pandapower), the bundled networks
+give the same grids as from their tables. Twenty-six SimBench grids read from their
+[CSV tables](@/docs/simbench.md), up to the one of 37,786 buses with every voltage level and the
+scenarios with storage and DC lines, give pandapower's voltages within 5e-11 pu.
 The SimBench data are under the Open Database License and loaded when the check runs
 (`oracle/pandapower_check.py`), not stored in the repository.
 

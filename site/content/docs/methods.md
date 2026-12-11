@@ -111,13 +111,15 @@ the fixed point stops. With a generator that [holds a voltage](#voltage-control)
 Newton alone. Heavily loaded and meshed grids converge either way.
 
 **Linear algebra.** A sparse LU in the style of KLU (Davis & Palamadai Natarajan 2010,
-ACM TOMS 37(3), Alg. 907), built from [faer](https://github.com/sarah-quinones/faer-rs):
-an approximate minimum degree ordering of the columns on the pattern of A + Aᵀ (Amestoy,
-Davis & Duff 1996, SIAM J. Matrix Anal. Appl. 17(4)), then a left-looking factorisation
-with partial pivoting (Gilbert & Peierls 1988, SIAM J. Sci. Stat. Comput. 9(5)). Network
-matrices are very sparse and nearly symmetric, which is where this beats supernodal
-methods. The ordering is computed once per grid and symmetry and reused by every solve and
-every scenario; a zero or non-finite pivot is reported as a singular grid, not solved.
+ACM TOMS 37(3), Alg. 907): an approximate minimum degree ordering of the columns on the
+pattern of A + Aᵀ (Amestoy, Davis & Duff 1996, SIAM J. Matrix Anal. Appl. 17(4)), then a
+left-looking factorisation (Gilbert & Peierls 1988, SIAM J. Sci. Stat. Comput. 9(5)) whose
+pivots stay on the diagonal unless a much larger entry stands below it (Duff, Erisman & Reid
+2017, *Direct Methods for Sparse Matrices*, §5.2.3). Network matrices are very sparse and
+nearly symmetric, which is where this beats supernodal methods. The ordering is computed once
+per grid and symmetry and reused by every solve and every scenario; a zero or non-finite pivot
+is reported as a singular grid, not solved. Right-hand sides are solved eight at a time. The
+arithmetic never asks the processor what it supports, so a build computes the same on each.
 
 ## Convergence
 
@@ -162,15 +164,16 @@ start leads to the one with the high voltage.
 
 Branch currents are the element matrices times the solved voltages, so they are exact for
 the converged state. A source's power is the current balance at its node, exact even for a
-very stiff source. Currents through links, which have no impedance, are the minimum-norm
-split of what each merged node passes on: the equal-admittance Laplacian
+very stiff source. Links have no impedance, so their currents follow from what each merged
+node passes on: where they form a tree, summed from its ends inward; around a loop, as the
+minimum-norm split of the equal-admittance Laplacian
 `L·φ = −d`, `f_uv = φ_u − φ_v` (Dörfler, Simpson-Porco & Bullo 2018, Proc. IEEE 106(5),
 §II.B).
 
 ## Batches
 
-A batch changes loads, generators, source voltages and branch statuses per scenario.
-Scenarios with the same branch statuses (a switching state) share the network and its
+A batch changes loads, generators, source voltages, branch statuses and line parameters per
+scenario. Scenarios with the same statuses and impedances (a state) share the network and its
 factorisation; each state's network is built when it is solved and dropped after. States
 with many scenarios are solved one after another over all threads, the rest in parallel,
 one state per thread. Scenarios run in blocks of 32: every fixed-point
@@ -178,7 +181,8 @@ iteration solves all unconverged scenarios of a block with one multi-right-hand-
 triangular solve, and converged scenarios drop out (scenario-batched fixed point: Salazar
 Duque, Giraldo, Vergara & Nguyen 2024, IJEPES 162, 110275). Scenarios that stop are retried
 with Newton. Blocks are spread over threads. A block's arithmetic never depends on the
-thread count, so results are bitwise identical for any number of threads.
+thread count, so results are bitwise identical for any number of threads. Between systems
+the last digits [may differ](@/docs/batches.md#switching).
 
 ## Tap regulation
 

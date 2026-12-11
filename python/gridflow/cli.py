@@ -7,6 +7,9 @@
     gridflow contingencies grid.json --violated    # N-1: outages that break a limit
     gridflow envelopes grid.json --batch day.json  # import and export envelopes per step
 
+A grid is a file of gridflow, Power Grid Model or pandapower JSON, or a folder of SimBench CSV
+tables.
+
 Output is an aligned table on a terminal and CSV otherwise (``--format`` chooses); complex
 columns become ``_re`` and ``_im`` columns. A grid that cannot be loaded or solved prints
 every problem to stderr and exits with status 1.
@@ -123,14 +126,15 @@ def _parser() -> argparse.ArgumentParser:
         prog="gridflow",
         description="Power flow, state estimation, short circuit, hosting capacity, "
         "contingencies, operating envelopes and sensitivities for distribution grids. "
-        "GRID is gridflow JSON or Power Grid Model input JSON (detected).",
+        "GRID is a file of gridflow, Power Grid Model or pandapower JSON, or a folder of SimBench "
+        "CSV tables (detected).",
     )
     p.add_argument("--version", action="version", version=f"gridflow {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def command(name: str, help: str) -> argparse.ArgumentParser:
         c = sub.add_parser(name, help=help, description=help)
-        c.add_argument("grid", metavar="GRID", help="grid file (gridflow or Power Grid Model JSON)")
+        c.add_argument("grid", metavar="GRID", help="grid file or SimBench folder")
         c.add_argument(
             "-f",
             "--format",

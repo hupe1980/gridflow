@@ -1,15 +1,15 @@
 //! Batches: many scenarios of one grid, solved and read.
 //!
 //! Scenarios are grouped by the network they are solved on: the grid's, the grid at other tap
-//! positions, or a switching state. A switching state is the grid's model with its branch
-//! statuses, its topology and its network; it is built when its scenarios are solved or read
-//! and dropped after, so a study of thousands of states holds a few networks at a time.
+//! positions, or a state with other branch statuses or line parameters. A state is the grid's
+//! model with these, its topology and its network; it is built when its scenarios are solved or
+//! read and dropped after, so a study of thousands of states holds a few networks at a time.
 
 use crate::model::Model;
 use crate::network::{self, Mode, Topology};
 use crate::regulate::{self, RegulatorTable};
 use crate::results::{self, BatchFlows, BatchNodes};
-use crate::solve::batch::{BLOCK, Plan, par_blocks, solve_subset, switched};
+use crate::solve::batch::{BLOCK, Plan, par_blocks, solve_subset};
 use crate::solve::{self, Case, Prepared};
 use crate::{Batch, ElementKind, Error, Grid, Limits, Options, Solution, SolveMethod, Symmetry};
 use num_complex::Complex64;
@@ -41,7 +41,7 @@ impl Net<'_> {
     }
 }
 
-/// Which network a scenario ends on: a switching state of the plan and tap positions
+/// Which network a scenario ends on: a state of the plan and tap positions
 /// (transformer index, position) other than the grid's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct NetKey {
@@ -78,7 +78,7 @@ fn par_items<T: Send>(count: usize, threads: Option<usize>, f: impl Fn(usize) ->
 }
 
 impl Grid {
-    /// The network of switching state `state` of `plan` (0: the grid's).
+    /// The network of state `state` of `plan` (0: the grid's).
     pub(crate) fn net<'a>(
         &'a self,
         symmetry: Symmetry,
@@ -94,14 +94,22 @@ impl Grid {
             });
         }
         let Some(s) = plan.states().get(state as usize) else {
-            return Err(Error::Unsupported { what: format!("switching state {state}") });
+            return Err(Error::Unsupported { what: format!("state {state}") });
         };
-        let model = switched(&self.inner.model, s);
-        let topology = Topology::new(&model);
+        let model = plan.model(&self.inner.model, s);
+        let topology = if s.switching.is_empty() {
+            Cow::Borrowed(&self.inner.topology)
+        } else {
+            Cow::Owned(Topology::new(&model))
+        };
+        if s.switching.is_empty() && !plan.changes_impedances() {
+            let (prep, base) = (self.prepared(symmetry)?, Cow::Borrowed(plan.base()));
+            return Ok(Net { model: Cow::Owned(model), topology, prep, base });
+        }
         let network = network::build(&model, &topology, mode_of(symmetry, &model))?;
         let prep = Arc::new(Prepared::like(network, &*self.prepared(symmetry)?));
         let base = Case::base(&prep.network, &model);
-        Ok(Net { model: Cow::Owned(model), topology: Cow::Owned(topology), prep, base: Cow::Owned(base) })
+        Ok(Net { model: Cow::Owned(model), topology, prep, base: Cow::Owned(base) })
     }
 
     /// `net` with the given tap positions.
@@ -124,13 +132,13 @@ impl Grid {
 
     /// Solve every scenario of a batch. A scenario that fails does not fail the batch.
     ///
-    /// Scenarios that switch branches ([`crate::BranchProfile`]) are solved on the network of
-    /// their switching state, with taps regulated on it; one network is built per distinct
-    /// state.
+    /// Scenarios that switch branches ([`crate::BranchProfile`]) or change line parameters
+    /// ([`crate::LineProfile`]) are solved on their own network, with taps regulated on it; one
+    /// network is built per distinct state.
     ///
     /// # Errors
     /// [`Error::Invalid`] when an update refers to an unknown element or has invalid values;
-    /// the errors of [`Grid::solve`] that concern the grid's own network. A switching state
+    /// the errors of [`Grid::solve`] that concern the grid's own network. A state
     /// whose network cannot be built fails its scenarios only.
     pub fn solve_batch(
         &self,
@@ -389,8 +397,8 @@ impl Grid {
     ///
     /// # Errors
     /// [`Error::Invalid`] for profiles that refer to unknown elements or measurements or have
-    /// invalid values; [`Error::Unsupported`] for source and branch profiles (the source
-    /// voltage is estimated; the estimator is built for the grid's topology); the errors of
+    /// invalid values; [`Error::Unsupported`] for source, branch and line profiles (the source
+    /// voltage is estimated; the estimator is built for the grid's own network); the errors of
     /// [`Grid::estimate`] that concern the network itself.
     pub fn estimate_batch(
         &self,
@@ -409,6 +417,11 @@ impl Grid {
         if !batch.branches().is_empty() {
             return Err(Error::Unsupported {
                 what: "branch profiles in an estimate: the estimator is built for the grid's topology".into(),
+            });
+        }
+        if !batch.lines().is_empty() {
+            return Err(Error::Unsupported {
+                what: "line profiles in an estimate: the estimator is built for the grid's lines".into(),
             });
         }
         let symmetry = self.estimation_symmetry(options.symmetry);
@@ -493,8 +506,8 @@ pub struct BatchSolution {
     grid: Grid,
     /// The grid's network.
     prep: Arc<Prepared>,
-    /// Networks other than the grid's: a switching state or other tap positions, with the
-    /// network kept for the unswitched grid at other positions (switched ones are rebuilt).
+    /// Networks other than the grid's: a state or other tap positions, with the network kept for
+    /// the grid as given at other positions (those of states are rebuilt).
     nets: Vec<(NetKey, Option<Arc<Prepared>>)>,
     /// Per scenario: 0 for the grid's network, `i` for `nets[i − 1]` (empty: all the grid's).
     net_of: Vec<u32>,
@@ -615,11 +628,24 @@ impl BatchSolution {
 
     /// `f` of each network and its scenarios (at most [`BLOCK`] at a time), on the batch's
     /// threads; per scenario in order, `None` where its network could not be built.
-    fn per_network<T: Send>(&self, f: impl Fn(&Net<'_>, &[usize]) -> Vec<T> + Sync) -> Vec<Option<T>> {
+    /// With `rows_only`, `f` needs the rows of the voltages alone, which line parameters leave
+    /// as they are.
+    fn per_network<T: Send>(
+        &self,
+        rows_only: bool,
+        f: impl Fn(&Net<'_>, &[usize]) -> Vec<T> + Sync,
+    ) -> Vec<Option<T>> {
         let n = self.results.len();
         let mut by_net: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        let given = |i: u32| {
+            let key = i.checked_sub(1).and_then(|j| self.nets.get(j as usize)).map(|(key, _)| key);
+            key.filter(|key| key.taps.is_empty())
+                .and_then(|key| self.plan.states().get(key.state as usize))
+                .is_some_and(|s| s.switching.is_empty())
+        };
         for k in 0..n {
-            by_net.entry(self.net_index(k)).or_default().push(k);
+            let i = self.net_index(k);
+            by_net.entry(if rows_only && given(i) { 0 } else { i }).or_default().push(k);
         }
         let items: Vec<(u32, &[usize])> =
             by_net.iter().flat_map(|(&i, ks)| ks.chunks(BLOCK).map(move |c| (i, c))).collect();
@@ -710,7 +736,7 @@ impl BatchSolution {
             all.appliance_id = net.appliances.iter().map(|a| a.id).collect();
             all.appliance_kind = net.appliances.iter().map(|a| a.kind).collect();
             // Per converged scenario its rows (the row keys are `all`'s).
-            let rows = self.per_network(|net, ks| {
+            let rows = self.per_network(false, |net, ks| {
                 let cases = self.cases(net, ks);
                 ks.iter()
                     .zip(&cases)
@@ -748,7 +774,7 @@ impl BatchSolution {
         with_loading: bool,
         f: impl Fn(&[Complex64], &[f64]) -> T + Sync,
     ) -> Vec<Option<T>> {
-        self.per_network(|net, ks| {
+        self.per_network(!with_loading, |net, ks| {
             let mut rows = Rows::default();
             ks.iter()
                 .map(|&k| {

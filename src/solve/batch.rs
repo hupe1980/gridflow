@@ -1,8 +1,8 @@
 //! Batches: many scenarios of one grid, solved in lockstep.
 //!
 //! Scenarios change load and generator powers and statuses and source voltages, so the
-//! admittance matrix and its factorisation are shared; scenarios that switch branches are
-//! grouped by switching state, one network per state. A batch holds one dense profile per
+//! admittance matrix and its factorisation are shared; scenarios that switch branches or
+//! change line parameters are grouped by state, one network per state. A batch holds one dense profile per
 //! changed element: a value per scenario for each field it changes. Scenarios run in fixed
 //! blocks of [`BLOCK`] columns: each fixed-point iteration solves all active columns of a
 //! block with one multi-right-hand-side triangular solve, converged columns drop out, and
@@ -14,10 +14,11 @@
 use super::fixed_point::{Column, State};
 use super::{Case, Converged, Method, Options, Prepared, inject, newton_attempt};
 use crate::error::{Error, NotConverged, Problem, SolveMethod};
-use crate::model::{Control, ElementKind, Id, Load, Model, Terminal};
+use crate::model::{Control, ElementKind, Id, Line, Load, Model, Terminal};
 use crate::network::{IdMap, S_BASE, appliance};
-use faer::MatMut;
+use crate::units::{Amperes, Farads, Ohms};
 use num_complex::Complex64 as C;
+use std::hash::Hasher;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -159,6 +160,122 @@ impl BranchProfile {
     }
 }
 
+/// The parameters of a line over the scenarios of a [`Batch`]: one value per scenario for each
+/// field given. A field left `None` keeps the grid's value in every scenario; a NaN keeps it
+/// in that scenario. For a line given by sequence parameters.
+///
+/// ```
+/// use gridflow::{Batch, LineProfile};
+/// // Line 12 as it is, and as a thicker cable.
+/// let cable = LineProfile::new(12)
+///     .r1_ohm(vec![f64::NAN, 0.125])
+///     .x1_ohm(vec![f64::NAN, 0.08])
+///     .i_rated_a(vec![f64::NAN, 357.0]);
+/// let batch = Batch::new(2).line(cable);
+/// assert_eq!(batch.lines().len(), 1);
+/// ```
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineProfile {
+    /// The line.
+    pub id: Id,
+    /// Positive-sequence resistance (Ω) of the whole line.
+    pub r1_ohm: Option<Vec<f64>>,
+    /// Positive-sequence reactance (Ω).
+    pub x1_ohm: Option<Vec<f64>>,
+    /// Positive-sequence capacitance (F).
+    pub c1_f: Option<Vec<f64>>,
+    /// Zero-sequence resistance (Ω).
+    pub r0_ohm: Option<Vec<f64>>,
+    /// Zero-sequence reactance (Ω).
+    pub x0_ohm: Option<Vec<f64>>,
+    /// Zero-sequence capacitance (F).
+    pub c0_f: Option<Vec<f64>>,
+    /// Rated current (A).
+    pub i_rated_a: Option<Vec<f64>>,
+}
+
+impl LineProfile {
+    /// A profile of the line `id` that changes nothing yet.
+    #[must_use]
+    pub fn new(id: Id) -> LineProfile {
+        LineProfile { id, ..LineProfile::default() }
+    }
+
+    /// Set the positive-sequence resistance (Ω) per scenario.
+    #[must_use]
+    pub fn r1_ohm(mut self, values: Vec<f64>) -> LineProfile {
+        self.r1_ohm = Some(values);
+        self
+    }
+
+    /// Set the positive-sequence reactance (Ω) per scenario.
+    #[must_use]
+    pub fn x1_ohm(mut self, values: Vec<f64>) -> LineProfile {
+        self.x1_ohm = Some(values);
+        self
+    }
+
+    /// Set the positive-sequence capacitance (F) per scenario.
+    #[must_use]
+    pub fn c1_f(mut self, values: Vec<f64>) -> LineProfile {
+        self.c1_f = Some(values);
+        self
+    }
+
+    /// Set the zero-sequence resistance (Ω) per scenario.
+    #[must_use]
+    pub fn r0_ohm(mut self, values: Vec<f64>) -> LineProfile {
+        self.r0_ohm = Some(values);
+        self
+    }
+
+    /// Set the zero-sequence reactance (Ω) per scenario.
+    #[must_use]
+    pub fn x0_ohm(mut self, values: Vec<f64>) -> LineProfile {
+        self.x0_ohm = Some(values);
+        self
+    }
+
+    /// Set the zero-sequence capacitance (F) per scenario.
+    #[must_use]
+    pub fn c0_f(mut self, values: Vec<f64>) -> LineProfile {
+        self.c0_f = Some(values);
+        self
+    }
+
+    /// Set the rated current (A) per scenario.
+    #[must_use]
+    pub fn i_rated_a(mut self, values: Vec<f64>) -> LineProfile {
+        self.i_rated_a = Some(values);
+        self
+    }
+
+    /// Every field by name, the rated current last.
+    fn fields(&self) -> [(&'static str, Option<&Vec<f64>>); 7] {
+        [
+            ("r1_ohm", self.r1_ohm.as_ref()),
+            ("x1_ohm", self.x1_ohm.as_ref()),
+            ("c1_f", self.c1_f.as_ref()),
+            ("r0_ohm", self.r0_ohm.as_ref()),
+            ("x0_ohm", self.x0_ohm.as_ref()),
+            ("c0_f", self.c0_f.as_ref()),
+            ("i_rated_a", self.i_rated_a.as_ref()),
+        ]
+    }
+
+    /// Set the values of scenario `k` in `line`.
+    fn apply(&self, line: &mut Line, k: usize) {
+        let [r1, x1, c1, r0, x0, c0, i_rated] =
+            self.fields().map(|(_, v)| v.and_then(|v| v.get(k)).copied().filter(|v| !v.is_nan()));
+        if let Some(s) = &mut line.sequence {
+            (s.r1, s.x1) = (r1.map_or(s.r1, Ohms), x1.map_or(s.x1, Ohms));
+            (s.c1, s.c0) = (c1.map_or(s.c1, Farads), c0.map_or(s.c0, Farads));
+            (s.r0, s.x0) = (r0.map(Ohms).or(s.r0), x0.map(Ohms).or(s.x0));
+        }
+        line.i_rated = i_rated.map(Amperes).or(line.i_rated);
+    }
+}
+
 /// How a measurement changes over the scenarios of a [`Batch`] (for
 /// [`crate::Grid::estimate_batch`]); a NaN keeps the grid's value in that scenario.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -211,6 +328,7 @@ pub struct Batch {
     generators: Vec<Profile>,
     sources: Vec<SourceProfile>,
     branches: Vec<BranchProfile>,
+    lines: Vec<LineProfile>,
     measurements: Vec<MeasurementProfile>,
 }
 
@@ -246,6 +364,13 @@ impl Batch {
     #[must_use]
     pub fn branch(mut self, profile: BranchProfile) -> Batch {
         self.branches.push(profile);
+        self
+    }
+
+    /// Add a line profile: the parameters of a line per scenario.
+    #[must_use]
+    pub fn line(mut self, profile: LineProfile) -> Batch {
+        self.lines.push(profile);
         self
     }
 
@@ -296,6 +421,12 @@ impl Batch {
     #[must_use]
     pub fn branches(&self) -> &[BranchProfile] {
         &self.branches
+    }
+
+    /// The line profiles.
+    #[must_use]
+    pub fn lines(&self) -> &[LineProfile] {
+        &self.lines
     }
 
     /// Scenario `k` alone, as a batch of one: a step of a [`crate::Simulation`]. Measurement
@@ -361,6 +492,20 @@ impl Batch {
                     to_status: p.to_status.as_deref().map(flags),
                 })
                 .collect(),
+            lines: self
+                .lines
+                .iter()
+                .map(|p| LineProfile {
+                    id: p.id,
+                    r1_ohm: p.r1_ohm.as_deref().map(pick),
+                    x1_ohm: p.x1_ohm.as_deref().map(pick),
+                    c1_f: p.c1_f.as_deref().map(pick),
+                    r0_ohm: p.r0_ohm.as_deref().map(pick),
+                    x0_ohm: p.x0_ohm.as_deref().map(pick),
+                    c0_f: p.c0_f.as_deref().map(pick),
+                    i_rated_a: p.i_rated_a.as_deref().map(pick),
+                })
+                .collect(),
             measurements: Vec::new(),
         }
     }
@@ -419,6 +564,21 @@ pub(crate) fn branch_index(model: &Model) -> IdMap<Id, BranchRef> {
 /// of their from and to sides. The empty state is the grid as given.
 pub(crate) type Switching = Vec<(BranchRef, bool, bool)>;
 
+/// What distinguishes the network of some scenarios from the grid's. The default is the grid
+/// as given.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NetState {
+    pub switching: Switching,
+    /// The first scenario with these line parameters, when they differ from the grid's.
+    pub lines: Option<usize>,
+}
+
+impl From<Switching> for NetState {
+    fn from(switching: Switching) -> NetState {
+        NetState { switching, lines: None }
+    }
+}
+
 /// `model` with the switching state applied.
 pub(crate) fn switched(model: &Model, state: &[(BranchRef, bool, bool)]) -> Model {
     let mut out = model.clone();
@@ -460,9 +620,11 @@ pub(crate) struct Plan {
     measured: IdMap<usize, usize>,
     base: Case,
     symmetric: bool,
-    /// Distinct switching states, the grid as given first.
-    states: Vec<Switching>,
-    /// Per scenario: its switching state (empty: all the grid's).
+    /// Per line profile of the batch: the index of its line.
+    lines: Vec<usize>,
+    /// Distinct states, the grid as given first.
+    states: Vec<NetState>,
+    /// Per scenario: its state (empty: all the grid's).
     state_of: Vec<u32>,
 }
 
@@ -754,7 +916,8 @@ impl Plan {
                 }
             }
         }
-        let (states, state_of) = switching_states(model, &batch, n, &mut problems);
+        let branches = resolved_branches(model, &batch, &mut problems);
+        let lines = resolved_lines(model, &batch, &mut problems);
         if problems.len() > 100 {
             problems.truncate(100);
             problems.push(Problem::new(
@@ -769,6 +932,7 @@ impl Plan {
         if !problems.is_empty() {
             return Err(Error::Invalid(problems));
         }
+        let (states, state_of) = states(model, &batch, &branches, &lines);
         Ok(Plan {
             batch,
             slots,
@@ -776,14 +940,15 @@ impl Plan {
             measured,
             base: Case::base(net, model),
             symmetric: net.symmetric,
+            lines,
             states,
             state_of,
         })
     }
 
-    /// Replace the switching states: `state_of[k]` indexes `states`, whose first entry is the
+    /// Replace the states: `state_of[k]` indexes `states`, whose first entry is the
     /// grid as given.
-    pub fn set_states(&mut self, states: Vec<Switching>, state_of: Vec<u32>) {
+    pub fn set_states(&mut self, states: Vec<NetState>, state_of: Vec<u32>) {
         self.states = states;
         self.state_of = state_of;
     }
@@ -808,12 +973,30 @@ impl Plan {
         &self.base
     }
 
-    /// The distinct switching states, the grid as given first.
-    pub fn states(&self) -> &[Switching] {
+    /// The distinct states, the grid as given first.
+    pub fn states(&self) -> &[NetState] {
         &self.states
     }
 
-    /// The switching state of scenario `k`.
+    /// `model` in `state`.
+    pub fn model(&self, model: &Model, state: &NetState) -> Model {
+        let mut out = switched(model, &state.switching);
+        if let Some(k) = state.lines {
+            for (profile, &i) in self.batch.lines.iter().zip(&self.lines) {
+                if let Some(line) = out.lines.get_mut(i) {
+                    profile.apply(line, k);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether line profiles change impedances or capacitances, not ratings alone.
+    pub fn changes_impedances(&self) -> bool {
+        self.batch.lines.iter().any(|p| p.fields()[..6].iter().any(|(_, v)| v.is_some()))
+    }
+
+    /// The state of scenario `k`.
     pub fn state_of(&self, k: usize) -> u32 {
         self.state_of.get(k).copied().unwrap_or(0)
     }
@@ -977,21 +1160,19 @@ fn per_phase(values: Option<&Vec<f64>>, grid: &[f64], j: usize, k: usize, n: usi
     v.filter(|x| !x.is_nan()).unwrap_or(grid)
 }
 
-/// Check the branch profiles of `batch` (problems into `problems`) and reduce them to
-/// distinct switching states, the grid as given first, with the state of each scenario.
-fn switching_states(
+/// Check the branch profiles of `batch` (problems into `problems`) and find their branches,
+/// with the grid's statuses.
+fn resolved_branches(
     model: &Model,
     batch: &Batch,
-    n: usize,
     problems: &mut Vec<Problem>,
-) -> (Vec<Switching>, Vec<u32>) {
-    let mut states = vec![Switching::new()];
+) -> Vec<(BranchRef, (bool, bool))> {
+    let n = batch.scenarios;
     if batch.branches.is_empty() {
-        return (states, Vec::new());
+        return Vec::new();
     }
     let index = branch_index(model);
     let mut seen = std::collections::HashSet::new();
-    // (branch, grid statuses, profile)
     let mut resolved = Vec::new();
     for profile in &batch.branches {
         let id = profile.id;
@@ -1030,30 +1211,156 @@ fn switching_states(
                 ));
             }
         }
-        resolved.push((branch, grid, profile));
+        resolved.push((branch, grid));
     }
-    if !problems.is_empty() {
+    resolved
+}
+
+/// Check the line profiles of `batch` (problems into `problems`, the rules of the line's own
+/// fields per scenario) and find their lines.
+fn resolved_lines(model: &Model, batch: &Batch, problems: &mut Vec<Problem>) -> Vec<usize> {
+    let n = batch.scenarios;
+    if batch.lines.is_empty() {
+        return Vec::new();
+    }
+    let index: IdMap<Id, usize> = model.lines.iter().enumerate().map(|(i, l)| (l.id, i)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut resolved = Vec::new();
+    for profile in &batch.lines {
+        let id = profile.id;
+        let mut problem = |field: &'static str, rule: &'static str, message: String, fix: &str| {
+            problems.push(Problem::new(ElementKind::Line, Some(id), Some(field), rule, message, fix));
+        };
+        let Some((i, line)) = index.get(&id).and_then(|&i| Some((i, model.lines.get(i)?))) else {
+            problem(
+                "id",
+                "unknown_element",
+                format!("there is no line {id}"),
+                "give parameters of lines of the grid; transformers and links are compared by switching",
+            );
+            continue;
+        };
+        if line.sequence.is_none() {
+            problem(
+                "id",
+                "matrix_line",
+                format!("line {id} is given by matrices"),
+                "give parameters of lines with sequence parameters",
+            );
+            continue;
+        }
+        if !seen.insert(id) {
+            problem(
+                "id",
+                "duplicate_profile",
+                format!("line {id} has two profiles"),
+                "give one profile per line",
+            );
+        }
+        let mut fits = true;
+        for (field, values) in profile.fields() {
+            let given = values.map_or(n, Vec::len);
+            if given != n {
+                fits = false;
+                problem(
+                    field,
+                    "wrong_length",
+                    format!(
+                        "{} for {}",
+                        crate::validate::plural(given, "value"),
+                        crate::validate::plural(n, "scenario")
+                    ),
+                    "give one value per scenario; NaN keeps the grid's value",
+                );
+            }
+        }
+        resolved.push(i);
+        for k in (0..n).take_while(|_| fits) {
+            // Enough to report; the list is cut to 100 problems.
+            if problems.len() > 100 {
+                return resolved;
+            }
+            let mut line = line.clone();
+            profile.apply(&mut line, k);
+            for mut p in crate::validate::line_parameters(&line) {
+                p.field = p.field.map(|f| f.strip_prefix("sequence.").unwrap_or(f));
+                p.message = format!("scenario {k}: {}", p.message);
+                problems.push(p);
+            }
+        }
+    }
+    resolved
+}
+
+/// Reduce the scenarios to distinct states, the grid as given first, with the state of each
+/// scenario. Line parameters are compared by value, found by their hash, so nothing is kept
+/// but the first scenario of each set.
+fn states(
+    model: &Model,
+    batch: &Batch,
+    branches: &[(BranchRef, (bool, bool))],
+    lines: &[usize],
+) -> (Vec<NetState>, Vec<u32>) {
+    let mut states = vec![NetState::default()];
+    if branches.is_empty() && lines.is_empty() {
         return (states, Vec::new());
     }
-    let mut known: std::collections::HashMap<Switching, u32> = std::collections::HashMap::new();
-    known.insert(Switching::new(), 0);
-    let mut state_of = Vec::with_capacity(n);
-    for k in 0..n {
+    // Per field given: the grid's value and the values per scenario.
+    let mut fields: Vec<(f64, &[f64])> = Vec::new();
+    for (profile, line) in batch.lines.iter().zip(lines.iter().filter_map(|&i| model.lines.get(i))) {
+        let own = line.sequence.as_ref().map_or([f64::NAN; 6], |s| {
+            let z = |z: Option<Ohms>| z.map_or(f64::NAN, |z| z.0);
+            [s.r1.0, s.x1.0, s.c1.0, z(s.r0), z(s.x0), s.c0.0]
+        });
+        let own = own.into_iter().chain([line.i_rated.map_or(f64::NAN, |i| i.0)]);
+        fields.extend(own.zip(profile.fields()).filter_map(|(own, (_, v))| Some((own, v?.as_slice()))));
+    }
+    let value = |(own, values): (f64, &[f64]), k: usize| {
+        values.get(k).copied().filter(|v| !v.is_nan()).unwrap_or(own).to_bits()
+    };
+    let given = |k: usize| fields.iter().all(|&f| value(f, k) == f.0.to_bits());
+    let same = |a: usize, b: usize| fields.iter().all(|&f| value(f, a) == value(f, b));
+    let hash = |k: usize| {
+        let mut h = std::hash::DefaultHasher::new();
+        for &f in &fields {
+            h.write_u64(value(f, k));
+        }
+        h.finish()
+    };
+    // By switching and hash of the line parameters; several entries only where hashes meet.
+    let mut known: std::collections::HashMap<(Switching, u64), Vec<u32>> = std::collections::HashMap::new();
+    let mut state_of = Vec::with_capacity(batch.scenarios);
+    for k in 0..batch.scenarios {
         let pick =
             |v: &Option<Vec<bool>>, grid: bool| v.as_ref().and_then(|v| v.get(k)).copied().unwrap_or(grid);
-        let state: Switching = resolved
+        let switching: Switching = branches
             .iter()
-            .filter_map(|&(branch, (gf, gt), p)| {
+            .zip(&batch.branches)
+            .filter_map(|(&(branch, (gf, gt)), p)| {
                 let (f, t) = (pick(&p.from_status, gf), pick(&p.to_status, gt));
                 (f != gf || t != gt).then_some((branch, f, t))
             })
             .collect();
-        let next = u32::try_from(states.len()).unwrap_or(u32::MAX);
-        let at = *known.entry(state).or_insert_with_key(|state| {
-            states.push(state.clone());
+        let lines = (!given(k)).then_some(k);
+        if lines.is_none() && switching.is_empty() {
+            state_of.push(0);
+            continue;
+        }
+        let found = known.entry((switching.clone(), lines.map_or(0, hash))).or_default();
+        let at =
+            found.iter().copied().find(|&s| match (states.get(s as usize).and_then(|s| s.lines), lines) {
+                (None, None) => true,
+                (Some(a), Some(b)) => same(a, b),
+                _ => false,
+            });
+        state_of.push(at.unwrap_or_else(|| {
+            let next = u32::try_from(states.len()).unwrap_or(u32::MAX);
+            found.push(next);
             next
-        });
-        state_of.push(at);
+        }));
+        if at.is_none() {
+            states.push(NetState { switching, lines });
+        }
     }
     (states, state_of)
 }
@@ -1088,7 +1395,7 @@ fn block(prep: &Prepared, cases: &[Case], options: &Options) -> Vec<Result<Conve
     for c in cases {
         rhs.extend_from_slice(&c.b);
     }
-    factor.solve(MatMut::from_column_major_slice_mut(&mut rhs, n, k));
+    factor.solve(&mut rhs);
     let mut columns: Vec<Column> =
         rhs.chunks(n).map(|x0| Column::new(x0.to_vec(), options.acceleration)).collect();
     let limit = options.limit(SolveMethod::FixedPoint);
@@ -1102,7 +1409,7 @@ fn block(prep: &Prepared, cases: &[Case], options: &Options) -> Vec<Result<Conve
                 *o += *b;
             }
         }
-        factor.solve(MatMut::from_column_major_slice_mut(&mut g[..n * active.len()], n, active.len()));
+        factor.solve(&mut g[..n * active.len()]);
         for (slot, &c) in active.iter().enumerate() {
             columns[c].advance(&g[slot * n..(slot + 1) * n], options.tolerance, limit);
         }

@@ -22,7 +22,9 @@ node  terminal  voltage_re  voltage_im        u      u_pu         angle    base 
    3  a           -192.593    -107.506  220.567  0.955083      -2.63247  230.94  true
 ```
 
-The grid file is gridflow JSON or Power Grid Model input JSON; the format is detected.
+The grid is a file of gridflow JSON, [Power Grid Model](@/docs/power-grid-model.md) input JSON or
+[pandapower](@/docs/pandapower.md#without-pandapower) JSON, or a folder of
+[SimBench](@/docs/simbench.md) tables; the format is detected.
 `python -m gridflow` runs the same command.
 
 ## Commands

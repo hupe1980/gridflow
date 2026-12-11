@@ -1,0 +1,78 @@
++++
+title = "SimBench grids"
+description = "Open the CSV tables of a SimBench grid in Rust, Python or from the command line, with every element found by its name."
+weight = 57
+
+[extra]
+head_title = "SimBench CSV grids in Rust and Python"
++++
+
+[SimBench](https://simbench.de/) publishes benchmark grids from low to extra-high voltage as folders
+of CSV tables: `Node.csv`, `Line.csv`, `LineType.csv` and so on. gridflow reads such a folder as it is,
+without pandapower or the simbench package:
+
+```python
+import gridflow
+
+grid = gridflow.load("1-LV-rural1--0-sw")          # the folder
+ids = gridflow.simbench_ids("1-LV-rural1--0-sw")   # table -> name -> id
+grid.solve().u_pu(ids["Node"]["LV1.101 Bus 4"])
+```
+
+```bash
+gridflow solve 1-LV-rural1--0-sw --table branches
+```
+
+In Rust the tables come as pairs of name and text, so they can also come from memory or a browser:
+
+```rust
+use gridflow::{Grid, Limits, pandapower, simbench};
+
+let mut texts = Vec::new();
+for table in simbench::tables() {
+    if let Ok(text) = std::fs::read_to_string(format!("1-LV-rural1--0-sw/{table}.csv")) {
+        texts.push((table, text));
+    }
+}
+let tables = texts.iter().map(|(name, text)| (*name, text.as_str()));
+let net = simbench::Network::from_csv(tables, &Limits::default())?;
+let grid = Grid::new(net.to_model(&pandapower::Options::default())?)?;
+let node = net.id("Node", "LV1.101 Bus 4");
+```
+
+`Grid::from_simbench_csv(tables)` does the same in one call when no names are needed.
+`Grid.from_simbench_csv` in Python also takes a mapping of table names to texts, and
+`enforce_q_lims=True` keeps power plants within `qMin` and `qMax`.
+
+One folder is one grid. The complete data set holds every grid beside its equivalents; cut a grid out
+of it with SimBench's own tools.
+
+## What is read
+
+| Table | Becomes |
+|---|---|
+| `Node` | node, numbered by row from 0; auxiliary nodes included |
+| `Line` with `LineType` | sequence line with its length and rating |
+| `Line` with `DCLineType` | generators at the two ends, each holding its node's `vmSetp` |
+| `Transformer` with `TransformerType` | transformer at `tappos` |
+| `Switch` | link, closed where `cond` is 1 |
+| `ExternalNet`, `PowerPlant`, `RES` | by `calc_type`: `vavm` a source and `pvm` a generator at the node's `vmSetp`, `pq` a generator, `Ward` and `xWard` a load and a shunt |
+| `Load`, `Shunt` | load, shunt |
+| `Storage` | battery with `eStore` and `chargeLevel`; positive `pStor` charges it |
+
+Elements follow pandapower's [element models](@/docs/pandapower.md#what-is-read). `autoTap` starts no
+regulator; add [regulators](@/docs/regulation.md) to the grid to control its taps. Batteries take the
+default efficiencies: `etaStore` and `sdStore` are not read, nor are profiles, study cases, coordinates
+and measurements.
+
+The voltages agree with pandapower's on the same grids (see
+[verification](@/docs/verification.md#against-pandapower)). One difference comes from the simbench
+package: simbench 1.6.3 leaves `tap_changer_type` blank, and pandapower 3 then ignores the tap positions.
+Set `net.trafo["tap_changer_type"] = "Ratio"` there to compare.
+
+## What is refused
+
+A node or type that does not exist (`unknown_node`, `unknown_type`), a name given twice
+(`duplicate_id`), blank or unreadable numbers (`not_finite`, `not_a_number`), an unknown `calc_type`,
+transformer types with a `dVa` (`phase_shifter`) and three-winding transformers
+(`unsupported_element`). All problems come at once in one error that names table, row and element.

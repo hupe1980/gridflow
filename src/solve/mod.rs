@@ -6,7 +6,7 @@ pub(crate) mod fixed_point;
 pub(crate) mod newton;
 
 use crate::error::{Attempt, Error, NotConverged, SolveMethod, StopReason};
-use crate::linalg::{Factor, Pattern};
+use crate::lu::{Factor, Pattern};
 use crate::model::{Connection, Model, PowerSpec, Terminal};
 use crate::network::{Network, Owner, Pin, hold};
 use fixed_point::{Column, State};
@@ -422,7 +422,7 @@ pub(crate) fn attempt(
 /// The no-load solution `Y_LL⁻¹·b`.
 pub(crate) fn no_load(prep: &Prepared, case: &Case) -> Option<Vec<C>> {
     let mut x = case.b.clone();
-    prep.factor()?.solve_vec(&mut x);
+    prep.factor()?.solve(&mut x);
     x.iter().all(|z| z.re.is_finite() && z.im.is_finite()).then_some(x)
 }
 
@@ -557,7 +557,7 @@ pub(crate) fn run(prep: &Prepared, case: &Case, options: &Options) -> Result<Con
         for (gi, bi) in g.iter_mut().zip(&case.b) {
             *gi += *bi;
         }
-        factor.solve_vec(&mut g);
+        factor.solve(&mut g);
         column.advance(&g, options.tolerance, limit);
     }
     if column.state == State::Converged {

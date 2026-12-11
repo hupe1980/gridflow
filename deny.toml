@@ -8,11 +8,7 @@ exclude-dev = true
 [advisories]
 unmaintained = "all"
 yanked = "deny"
-ignore = [
-    # paste (unmaintained, proc-macro, compile time only) through faer → gemm 0.19; no runtime
-    # code. Drop when gemm moves off it.
-    { id = "RUSTSEC-2024-0436", reason = "compile-time macro via faer/gemm; no maintained alternative in faer 0.24" },
-]
+ignore = []
 
 [licenses]
 # Exactly what the graph needs; a new licence is added deliberately, never by wildcard.

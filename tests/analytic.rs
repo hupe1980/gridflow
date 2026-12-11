@@ -2,8 +2,8 @@
 
 mod common;
 
-use gridflow::model::{Connection, Line, Load, Node, SequenceParameters, Source};
-use gridflow::units::{kv, kvar, kw, ohm};
+use gridflow::model::{Connection, Impedance, Line, Link, Load, Node, PowerSpec, SequenceParameters, Source};
+use gridflow::units::{Vars, Volts, Watts, kv, kvar, kw, ohm};
 use gridflow::{Error, Grid, Method, Model, Options, Side, SolveMethod, StopReason, Symmetry, Terminal};
 
 /// Source, one line, one constant-power load: the far voltage solves
@@ -353,4 +353,62 @@ fn a_zigzag_star_point_connects_to_the_neutral() {
     let c = sol.conductors();
     let n = (0..c.len()).find(|&k| c.id[k] == 20 && c.terminal[k] == Terminal::N).unwrap();
     assert!(c.current[n].norm() > 30.0, "{}", c.current[n]);
+}
+
+/// Links of no impedance: a tree carries what its nodes draw; a loop splits it so that the
+/// currents around it cancel, as equal impedances would.
+#[test]
+fn link_currents_balance_every_node_of_trees_and_loops() {
+    // 1 - 2 - 3 - 4 - 2 is a loop with the tail 1; 4 - 5 twice; 5 - 6 - 7 a tree; 8 apart.
+    let ends = [(1, 2), (2, 3), (3, 4), (4, 2), (4, 5), (4, 5), (5, 6), (6, 7)];
+    let mut model = Model {
+        nodes: (1..=8).map(|i| Node::four_wire(i, Volts(400.0))).collect(),
+        links: (20..).zip(ends).map(|(id, (a, b))| Link::new(id, a, b)).collect(),
+        sources: vec![Source::new(40, 1)],
+        loads: (2..=7)
+            .map(|i| {
+                let mut load = Load::new(50 + i, i, Watts(1e3 * i as f64), Vars(100.0));
+                load.p = PowerSpec::PerPhase(vec![500.0 * i as f64, 0.0, 900.0]);
+                load.q = PowerSpec::PerPhase(vec![10.0, -20.0 * i as f64, 0.0]);
+                load
+            })
+            .collect(),
+        ..Model::default()
+    };
+    model.nodes[0] = model.nodes[0].clone().earthed(Terminal::N, Impedance::SOLID);
+    let mut balanced = model.clone();
+    balanced.nodes = (1..=8).map(|i| Node::new(i, Volts(400.0))).collect();
+    for load in &mut balanced.loads {
+        load.p = PowerSpec::Total(1e3 * load.node as f64);
+        load.q = PowerSpec::Total(100.0);
+    }
+    for model in [model, balanced] {
+        let grid = Grid::new(model).unwrap();
+        let sol = grid.solve(&Options::default()).unwrap();
+        let (b, c) = (sol.branches(), sol.connections());
+        for node in 2..=7 {
+            // What the links bring is what the load takes.
+            let (mut p, mut q) = (0.0, 0.0);
+            for k in 0..b.len() {
+                if b.to[k] == node {
+                    (p, q) = (p - b.p_to[k], q - b.q_to[k]);
+                } else if b.from[k] == node {
+                    (p, q) = (p - b.p_from[k], q - b.q_from[k]);
+                }
+            }
+            for k in (0..c.len()).filter(|&k| c.node[k] == node) {
+                (p, q) = (p - c.p[k], q - c.q[k]);
+            }
+            assert!(p.abs() < 1e-6 && q.abs() < 1e-6, "node {node}: {p} W, {q} var");
+        }
+        let current = |link: i64, terminal: Terminal| {
+            let c = sol.conductors();
+            let at = (0..c.len())
+                .find(|&k| c.id[k] == link && c.side[k] == Side::From && c.terminal[k] == terminal);
+            c.current[at.unwrap()]
+        };
+        let around = current(21, Terminal::A) + current(22, Terminal::A) + current(23, Terminal::A);
+        assert!(around.norm() < 1e-9 && current(21, Terminal::A).norm() > 1.0, "{around}");
+        assert!((current(24, Terminal::A) - current(25, Terminal::A)).norm() < 1e-9);
+    }
 }

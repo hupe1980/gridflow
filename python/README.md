@@ -18,7 +18,7 @@ pip install gridflow  # Python 3.11+, wheels for Linux, macOS and Windows
 import numpy as np
 import gridflow
 
-grid = gridflow.load("feeder.json")  # gridflow JSON or Power Grid Model input
+grid = gridflow.load("feeder.json")  # or Power Grid Model, pandapower, SimBench
 solution = grid.solve()
 solution.u_pu(3)  # 0.9551 (per unit)
 solution.nodes.to_pandas()  # one row per node terminal
@@ -57,7 +57,8 @@ step = sim.step(900, {"loads": {"id": [40], "p_w": [80e3]}})  # your control bet
 step.solution.nodes, step.movements, step.batteries, step.temperatures
 ```
 
-A pandapower or SimBench network loads in one call, and gridflow stands in for
+pandapower and SimBench files load with `gridflow.load`, without pandapower. A pandapower network in
+memory loads in one call too, and gridflow stands in for
 `pandapower.runpp`, its time series and its `calc_sc`, writing the same result tables:
 
 ```py

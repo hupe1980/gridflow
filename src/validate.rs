@@ -773,6 +773,60 @@ fn same_voltage(a: &Node, b: &Node) -> bool {
     (a.u_rated.0 - b.u_rated.0).abs() <= 1e-9 * a.u_rated.0.abs().max(b.u_rated.0.abs())
 }
 
+/// The problems of a line's rating and sequence parameters.
+pub(crate) fn line_parameters(l: &Line) -> Vec<Problem> {
+    let (mut c, k) = (Check { problems: Vec::new() }, K::Line);
+    if let Some(i) = l.i_rated {
+        c.positive(k, l.id, "i_rated_a", i.0);
+    }
+    if let Some(s) = &l.sequence {
+        for (field, v) in [("sequence.r1_ohm", s.r1.0), ("sequence.c1_f", s.c1.0), ("sequence.c0_f", s.c0.0)]
+        {
+            c.non_negative(k, l.id, field, v);
+        }
+        for (field, v) in [("sequence.x1_ohm", s.x1.0), ("sequence.tan1", s.tan1), ("sequence.tan0", s.tan0)]
+        {
+            c.finite(k, l.id, field, v);
+        }
+        if s.r1.0 == 0.0 && s.x1.0 == 0.0 {
+            c.push(
+                k,
+                Some(l.id),
+                Some("sequence.r1_ohm"),
+                "zero_impedance",
+                "r1 and x1 are both zero",
+                "give the line impedance, or use a link for a zero-impedance connection",
+            );
+        }
+        match (s.r0, s.x0) {
+            (Some(r0), Some(x0)) => {
+                c.non_negative(k, l.id, "sequence.r0_ohm", r0.0);
+                c.finite(k, l.id, "sequence.x0_ohm", x0.0);
+                if r0.0 == 0.0 && x0.0 == 0.0 {
+                    c.push(
+                        k,
+                        Some(l.id),
+                        Some("sequence.r0_ohm"),
+                        "zero_impedance",
+                        "r0 and x0 are both zero",
+                        "give the zero-sequence impedance",
+                    );
+                }
+            }
+            (None, None) => {}
+            _ => c.push(
+                k,
+                Some(l.id),
+                Some("sequence.r0_ohm"),
+                "incomplete",
+                "only one of r0_ohm and x0_ohm is given",
+                "give both zero-sequence values or neither",
+            ),
+        }
+    }
+    c.problems
+}
+
 fn line(c: &mut Check, nodes: &HashMap<Id, &Node>, l: &Line) {
     let k = K::Line;
     let a = c.node(nodes, k, l.id, "from", l.from);
@@ -799,59 +853,12 @@ fn line(c: &mut Check, nodes: &HashMap<Id, &Node>, l: &Line) {
             );
         }
     }
-    if let Some(i) = l.i_rated {
-        c.positive(k, l.id, "i_rated_a", i.0);
-    }
     if let Some(length) = l.length {
         c.non_negative(k, l.id, "length_m", length.0);
     }
+    c.problems.extend(line_parameters(l));
     match (&l.sequence, &l.matrix) {
-        (Some(s), None) => {
-            for (field, v) in
-                [("sequence.r1_ohm", s.r1.0), ("sequence.c1_f", s.c1.0), ("sequence.c0_f", s.c0.0)]
-            {
-                c.non_negative(k, l.id, field, v);
-            }
-            for (field, v) in
-                [("sequence.x1_ohm", s.x1.0), ("sequence.tan1", s.tan1), ("sequence.tan0", s.tan0)]
-            {
-                c.finite(k, l.id, field, v);
-            }
-            if s.r1.0 == 0.0 && s.x1.0 == 0.0 {
-                c.push(
-                    k,
-                    Some(l.id),
-                    Some("sequence.r1_ohm"),
-                    "zero_impedance",
-                    "r1 and x1 are both zero",
-                    "give the line impedance, or use a link for a zero-impedance connection",
-                );
-            }
-            match (s.r0, s.x0) {
-                (Some(r0), Some(x0)) => {
-                    c.non_negative(k, l.id, "sequence.r0_ohm", r0.0);
-                    c.finite(k, l.id, "sequence.x0_ohm", x0.0);
-                    if r0.0 == 0.0 && x0.0 == 0.0 {
-                        c.push(
-                            k,
-                            Some(l.id),
-                            Some("sequence.r0_ohm"),
-                            "zero_impedance",
-                            "r0 and x0 are both zero",
-                            "give the zero-sequence impedance",
-                        );
-                    }
-                }
-                (None, None) => {}
-                _ => c.push(
-                    k,
-                    Some(l.id),
-                    Some("sequence.r0_ohm"),
-                    "incomplete",
-                    "only one of r0_ohm and x0_ohm is given",
-                    "give both zero-sequence values or neither",
-                ),
-            }
+        (Some(_), None) => {
             for node in [a, b].into_iter().flatten() {
                 if !has_phases(node) {
                     c.push(

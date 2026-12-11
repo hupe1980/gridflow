@@ -92,7 +92,7 @@ pip install gridflow
 ```python
 import gridflow
 
-grid = gridflow.load("feeder.json")      # gridflow JSON or Power Grid Model input
+grid = gridflow.load("feeder.json")      # or Power Grid Model, pandapower, SimBench
 solution = grid.solve()
 print(solution)                          # Solution(symmetric, fixed_point, 5 iterations, losses 3919.5 W)
 print(solution.u_pu(3))                  # 0.9551…

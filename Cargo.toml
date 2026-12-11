@@ -14,8 +14,6 @@ categories = ["science", "mathematics", "simulation"]
 include = ["/src", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
 [dependencies]
-# Sparse LU (MIT). No default features: no rayon (deterministic, wasm), no rand, no npy.
-faer = { version = "0.24", default-features = false, features = ["std", "sparse-linalg"] }
 num-complex = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
@@ -52,4 +50,4 @@ must_use_candidate = "allow"
 members = ["python"]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"

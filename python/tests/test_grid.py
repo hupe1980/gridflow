@@ -617,7 +617,7 @@ def test_the_simulation_guide_runs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_cable_types_compare_in_one_batch() -> None:
-    """The recipe of the batch guide: candidates side by side, one closed per scenario."""
+    """Candidates side by side, one closed per scenario."""
     model = json.loads(FEEDER.read_text())
     line = model["lines"].pop()
     types = {
@@ -632,3 +632,57 @@ def test_cable_types_compare_in_one_batch() -> None:
         assert batch.nodes["u_pu"][k] == pytest.approx(alone.nodes["u_pu"], abs=1e-9)
         loading = batch.solution(k).branches["loading"]
         assert loading[k] == pytest.approx(alone.branches["loading"][0])
+
+
+def test_line_parameters_per_scenario_equal_grids_built_with_them() -> None:
+    model = json.loads(FEEDER.read_text())
+    line = model["lines"][0]
+    grid = gridflow.Grid.from_json(json.dumps(model))
+    r, x = np.array([[0.0627], [0.0375], [np.nan]]), np.array([[0.0242], [0.0240], [np.nan]])
+    rated = np.array([[200.0], [300.0], [np.nan]])
+    lines = {"id": [line["id"]], "r1_ohm": r, "x1_ohm": x, "i_rated_a": rated}
+    batch = grid.solve_batch({"lines": lines})
+    for k in range(2):
+        sequence = {**line["sequence"], "r1_ohm": r[k, 0], "x1_ohm": x[k, 0]}
+        changed = {**line, "sequence": sequence, "i_rated_a": rated[k, 0]}
+        alone = gridflow.Grid.from_json(
+            json.dumps({**model, "lines": [changed, *model["lines"][1:]]})
+        ).solve()
+        np.testing.assert_allclose(batch.nodes["u_pu"][k], alone.nodes["u_pu"], rtol=1e-9)
+        np.testing.assert_allclose(
+            batch.branches["loading"][k], alone.branches["loading"], rtol=1e-7
+        )
+    np.testing.assert_allclose(batch.nodes["u_pu"][2], grid.solve().nodes["u_pu"], rtol=1e-9)
+    with pytest.raises(gridflow.Error, match="scenario 1"):
+        grid.solve_batch({"lines": {"id": [line["id"]], "r1_ohm": [[0.1], [-0.1]]}})
+    with pytest.raises(ValueError, match="lines has no field"):
+        grid.solve_batch({"lines": {"id": [line["id"]], "length_m": [[0.1]]}})
+
+
+SIMBENCH = {
+    "Node": "id;type;vmSetp;vaSetp;vmR\nGrid;busbar;1.02;0.0;0.4\nEnd;busbar;NULL;NULL;0.4\n",
+    "Line": "id;nodeA;nodeB;type;length\nL1;Grid;End;NAYY;0.2\n",
+    "LineType": "id;r;x;b;iMax;type\nNAYY;0.2067;0.0804248;260.752;270;cable\n",
+    "ExternalNet": "id;node;calc_type\nSupply;Grid;vavm\n",
+    "Load": "id;node;profile;pLoad;qLoad;sR\nHouse;End;H0-A;0.02;0.004;0.0204\n",
+}
+
+
+def test_simbench_tables_load_from_texts_and_folders(tmp_path: Path) -> None:
+    for name, text in SIMBENCH.items():
+        (tmp_path / f"{name}.csv").write_text(text, encoding="utf-8")
+    (tmp_path / "LoadProfile.csv").write_text("not read", encoding="utf-8")
+    ids = gridflow.simbench_ids(tmp_path)
+    assert ids["Node"] == {"Grid": 0, "End": 1}
+    sol = gridflow.load(tmp_path).solve()
+    assert sol.u_pu(ids["Node"]["End"]) == pytest.approx(
+        gridflow.Grid.from_simbench_csv(SIMBENCH).solve().u_pu(1), abs=1e-12
+    )
+    assert 1.0 < sol.nodes["u_pu"][1] < 1.02
+    with pytest.raises(gridflow.Error, match='Line "L1": type "NAYX"') as e:
+        gridflow.Grid.from_simbench_csv(
+            {**SIMBENCH, "Line": SIMBENCH["Line"].replace("NAYY", "NAYX")}
+        )
+    assert e.value.problems[0]["rule"] == "unknown_type"
+    with pytest.raises(FileNotFoundError, match=r"Node\.csv"):
+        gridflow.load(tmp_path.parent)

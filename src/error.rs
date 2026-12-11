@@ -13,7 +13,7 @@ use core::fmt;
 pub enum Error {
     /// The input is not well-formed (JSON syntax, wrong types, unknown fields).
     Parse {
-        /// The input format: `gridflow` or `power-grid-model`.
+        /// The input format: `gridflow`, `power-grid-model`, `pandapower` or `SimBench`.
         format: &'static str,
         /// What the parser reports.
         message: String,
@@ -34,6 +34,14 @@ pub enum Error {
     },
     /// The grid has problems; all of them are listed.
     Invalid(Vec<Problem>),
+    /// A pandapower or SimBench network has elements or values gridflow cannot represent; all
+    /// of them are listed.
+    Import {
+        /// The input format: `pandapower` or `SimBench`.
+        format: &'static str,
+        /// Every element and value, by table and index.
+        problems: Vec<ImportProblem>,
+    },
     /// No method reached the tolerance.
     NotConverged(Box<NotConverged>),
     /// The measurements do not determine the state of the grid.
@@ -58,7 +66,7 @@ impl Error {
             Error::Parse { .. } => "parse",
             Error::Limit { .. } => "limit",
             Error::Unsupported { .. } => "unsupported",
-            Error::Invalid(_) => "invalid",
+            Error::Invalid(_) | Error::Import { .. } => "invalid",
             Error::NotConverged(_) => "not_converged",
             Error::NotObservable { .. } => "not_observable",
             Error::Regulation { .. } => "regulation",
@@ -101,6 +109,10 @@ impl fmt::Display for Error {
                     write!(f, "\n  - {p}")?;
                 }
                 Ok(())
+            }
+            Error::Import { format, problems } => {
+                write!(f, "the {format} network cannot be converted:")?;
+                grouped(problems, f)
             }
             Error::NotConverged(nc) => nc.fmt(f),
             Error::NotObservable { message } => write!(f, "the grid is not observable: {message}"),
@@ -154,6 +166,47 @@ impl fmt::Display for Problem {
             write!(f, ", {field}")?;
         }
         write!(f, ": {} [{}]; fix: {}", Escaped(&self.message), self.rule, Escaped(&self.fix))
+    }
+}
+
+/// One element or value of a foreign network that gridflow cannot represent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportProblem {
+    /// The table, as the format names it.
+    pub table: &'static str,
+    /// The index of the row in pandapower, its number from 0 in SimBench; `None` for the table
+    /// as a whole or an index that is no number.
+    pub index: Option<i64>,
+    /// The column (`None` for the element as a whole).
+    pub field: Option<&'static str>,
+    /// A stable snake-case code of the rule broken, e.g. `unsupported_element`.
+    pub rule: &'static str,
+    /// What is wrong.
+    pub message: String,
+    /// How to fix it.
+    pub fix: String,
+}
+
+/// The problems with each table and rule named once, by its first row.
+fn grouped(problems: &[ImportProblem], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    const SHOWN: usize = 10;
+    let mut groups: Vec<(&ImportProblem, usize)> = Vec::new();
+    for p in problems {
+        match groups.iter_mut().find(|(first, _)| (first.table, first.rule) == (p.table, p.rule)) {
+            Some((_, n)) => *n += 1,
+            None => groups.push((p, 1)),
+        }
+    }
+    for (p, n) in groups.iter().take(SHOWN) {
+        write!(f, "\n  - {}", Escaped(&p.message))?;
+        if *n > 1 {
+            write!(f, " (and {} more {} rows)", n - 1, p.table)?;
+        }
+        write!(f, "; fix: {}", Escaped(&p.fix))?;
+    }
+    match groups.len().saturating_sub(SHOWN) {
+        0 => Ok(()),
+        more => write!(f, "\n  - {more} more kinds of problems"),
     }
 }
 

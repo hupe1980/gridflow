@@ -1,6 +1,6 @@
 """pandapower's bundled networks and SimBench: every network gridflow can represent agrees
-with pandapower, with and without reactive limits and in short circuit, and SimBench time
-series agree.
+with pandapower, with and without reactive limits and in short circuit, SimBench time series
+agree, and so do networks read from pandapower's JSON text and SimBench's CSV tables.
 
 Run: uv run --project oracle python oracle/pandapower_check.py
 Networks are loaded from the installed packages at run time and nothing is written
@@ -12,6 +12,7 @@ reason than those of BEYOND.
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import random
 import sys
@@ -23,6 +24,8 @@ import pandapower.networks as pn
 import pandapower.shortcircuit as sc
 import pandas as pd
 import simbench as sb
+from simbench.networks import extract_simbench_grids_from_csv as sbx
+from simbench.networks.simbench_code import get_simbench_code_and_parameters
 
 import gridflow
 import gridflow.pandapower as gpp
@@ -41,6 +44,16 @@ CODES = [
     "1-HVMV-urban-all-0-sw",
     "1-EHV-mixed--0-sw",
     "1-EHVHV-mixed-all-0-sw",
+]
+# Scenarios with storage and DC lines, and the whole grid of every level.
+CSV_CODES = [
+    *CODES,
+    "1-LV-semiurb4--2-sw",
+    "1-MV-comm--2-sw",
+    "1-HV-urban--2-sw",
+    "1-EHV-mixed--2-sw",
+    "1-MVLV-rural-all-1-sw",
+    "1-EHVHVMVLV-mixed-all-2-sw",
 ]
 STEPS = 96
 # Why gridflow refuses a network: equivalents that are no physical line or transformer
@@ -125,13 +138,18 @@ def worst_result(got: dict[str, pd.DataFrame], want: dict[str, pd.DataFrame]) ->
     return out
 
 
+def reference(net: pp.pandapowerNet, **options: bool) -> None:
+    """pandapower's power flow as exact as it gets."""
+    try:
+        pp.runpp(net, trafo_model="pi", tolerance_mva=1e-10, **options)
+    except pp.LoadflowNotConverged:  # large networks stop short of it
+        pp.runpp(net, trafo_model="pi", tolerance_mva=1e-8, **options)
+
+
 def runpp(net: pp.pandapowerNet, **options: bool) -> float | str:
     """The largest deviation, or why there is nothing to compare."""
     try:
-        try:
-            pp.runpp(net, trafo_model="pi", tolerance_mva=1e-10, **options)
-        except pp.LoadflowNotConverged:  # large networks stop short of it
-            pp.runpp(net, trafo_model="pi", tolerance_mva=1e-8, **options)
+        reference(net, **options)
     except pp.LoadflowNotConverged:
         try:
             gpp.runpp(net, **options)
@@ -228,6 +246,55 @@ def taps() -> float:
     return max(worst(ratio, symmetrical), worst(ratio, net.res_bus.vm_pu))
 
 
+def difference(a: object, b: object) -> float:
+    """The largest relative difference of two JSON values; infinite for other differences."""
+    if isinstance(a, dict) and isinstance(b, dict) and a.keys() == b.keys():
+        return max((difference(a[k], b[k]) for k in a), default=0.0)
+    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        return max((difference(x, y) for x, y in zip(a, b, strict=True)), default=0.0)
+    if isinstance(a, float) and isinstance(b, float) and a != b:
+        return abs(a - b) / max(abs(a), abs(b))
+    return 0.0 if a == b else np.inf
+
+
+def from_text(net: pp.pandapowerNet) -> float:
+    """A network read from the text of its file is the one read from its tables, up to the
+    15 decimals pandapower writes."""
+    a = gridflow.Grid.from_pandapower(net).to_json()
+    b = gridflow.Grid.from_pandapower_json(pp.to_json(net)).to_json()
+    return difference(json.loads(a), json.loads(b))
+
+
+def csv_texts(code: str) -> dict[str, str]:
+    """The tables of a SimBench grid as the texts of its CSV files."""
+    _, parameters = get_simbench_code_and_parameters(code)
+    path = sbx.complete_data_path(parameters[5])
+    data = sbx.get_extracted_csv_data(sbx.get_relevant_subnets(parameters, path), path)
+    return {
+        name: table.to_csv(sep=";", index=False, na_rep="NULL")
+        for name, table in data.items()
+        if isinstance(table, pd.DataFrame) and len(table.columns) and "Profile" not in name
+    }
+
+
+def simbench_csv(code: str) -> float:
+    """Voltages from the CSV tables. The simbench package leaves ``tap_changer_type`` blank,
+    which makes pandapower 3 ignore the tap positions; they count here."""
+    texts = csv_texts(code)
+    nodes = gridflow.simbench_ids(texts)["Node"]
+    model = json.loads(gridflow.Grid.from_simbench_csv(texts).to_json())
+    for source in model["sources"]:
+        source["sk_va"] = 1e13
+    grid = gridflow.Grid.from_json(json.dumps(model))
+    solved = gpp._solve_ideal(grid, model, {}, 1).nodes
+    u = dict(zip(solved["node"].tolist(), solved["u_pu"][0].tolist(), strict=True))
+    net = sb.get_simbench_net(code)
+    net.trafo["tap_changer_type"] = "Ratio"
+    reference(net)
+    got = np.array([u[nodes[name]] for name in net.bus.name])
+    return worst(np.where(got > 0, got, np.nan), net.res_bus.vm_pu)
+
+
 def main() -> int:
     failed, beyond = False, 0
     nets = bundled()
@@ -238,6 +305,8 @@ def main() -> int:
         if len(net.gen)
     ]
     checks += [(c, lambda c=c: runpp(sb.get_simbench_net(c))) for c in CODES]
+    checks += [(f"{name} as a file", lambda net=net: from_text(net)) for name, net in nets]
+    checks += [(f"{c} as CSV tables", lambda c=c: simbench_csv(c)) for c in CSV_CODES]
     # Last on the bundled networks: it changes them.
     checks += [(f"{name} short circuit", lambda net=net: short_circuit(net)) for name, net in nets]
     checks += [

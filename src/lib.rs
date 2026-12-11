@@ -12,11 +12,12 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! A [`Grid`] is built from a [`Model`] (gridflow's own JSON, or the Power Grid Model input
-//! format), validated once — every problem reported at once — and solved as often as needed:
-//! symmetric or asymmetric, one scenario or a [`Batch`], whose scenarios may also switch
-//! branches ([`BranchProfile`]). Every node is a set of conductor terminals (a, b, c, n);
-//! neutral and earthing are modelled, never assumed. Generators can follow a grid-code
+//! A [`Grid`] is built from a [`Model`] or read from gridflow's JSON, Power Grid Model input,
+//! [`pandapower`] JSON or [`simbench`] CSV. It is validated once, every problem reported at
+//! once, and solved as often as needed: symmetric or asymmetric, one scenario or a [`Batch`],
+//! whose scenarios may also switch branches ([`BranchProfile`]) and change line parameters
+//! ([`LineProfile`]). Every node is a set of conductor terminals (a, b, c, n); neutral and
+//! earthing are modelled, never assumed. Generators can follow a grid-code
 //! [`Control`](model::Control) (cos φ, cos φ(P), Q(U), P(U)); a [`Regulator`] moves a
 //! transformer's tap to hold a voltage band ([`Taps`]). [`Grid::estimate`] finds the state
 //! that best fits the grid's measurements; [`Grid::short_circuit`] and [`Grid::fault`] give
@@ -39,28 +40,31 @@ mod envelope;
 mod error;
 mod estimate;
 mod hosting;
+mod ldlt;
 mod limits;
-mod linalg;
+mod lu;
 pub mod model;
 mod network;
+pub mod pandapower;
 mod pgm;
 mod regulate;
 mod results;
 mod sensitivity;
 mod short_circuit;
+pub mod simbench;
 mod simulation;
 mod solve;
 mod thermal;
 pub mod units;
 mod validate;
 
-/// The version of this crate, such as `0.10.0`.
+/// The version of this crate, such as `0.11.0`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use batch::BatchSolution;
 pub use contingency::{ContingencyOptions, ContingencyTable};
 pub use envelope::{EnvelopeOptions, EnvelopeTable};
-pub use error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
+pub use error::{Attempt, Error, ImportProblem, NotConverged, Problem, SolveMethod, StopReason};
 pub use estimate::{Estimate, MeasurementTable, Quantity};
 pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
 pub use limits::Limits;
@@ -77,7 +81,7 @@ pub use short_circuit::{
     Fault, FaultCase, FaultKind, FaultSolution, ShortCircuitOptions, ShortCircuitTable, TerminalSet,
 };
 pub use simulation::{BatteryTable, Simulation, Step, TapMovement, TemperatureTable};
-pub use solve::batch::{Batch, BranchProfile, MeasurementProfile, Profile, SourceProfile};
+pub use solve::batch::{Batch, BranchProfile, LineProfile, MeasurementProfile, Profile, SourceProfile};
 pub use solve::{Method, Options, Symmetry, Taps};
 pub use thermal::ThermalSeries;
 
@@ -201,6 +205,46 @@ impl Grid {
     pub fn from_pgm_json_with(text: &str, limits: &Limits) -> Result<Grid, Error> {
         let (model, voltage_regulators) = pgm::input(text, limits)?;
         Grid::assemble(model, voltage_regulators, limits)
+    }
+
+    /// Read a pandapower network from the JSON text `pandapower.to_json` writes (format
+    /// versions 2 and 3). Node ids are bus indices, every other id is
+    /// [`pandapower::element_id`].
+    ///
+    /// # Errors
+    /// [`Error::Limit`]; [`Error::Parse`] for text that is no pandapower network, an encrypted
+    /// one included; [`Error::Import`] with every element and value gridflow cannot represent;
+    /// the errors of [`Grid::new`].
+    pub fn from_pandapower_json(text: &str) -> Result<Grid, Error> {
+        Grid::from_pandapower_json_with(text, &pandapower::Options::default(), &Limits::default())
+    }
+
+    /// Read a pandapower network with reactive limits or tap controllers, under the given
+    /// limits.
+    ///
+    /// # Errors
+    /// As [`Grid::from_pandapower_json`].
+    pub fn from_pandapower_json_with(
+        text: &str,
+        options: &pandapower::Options,
+        limits: &Limits,
+    ) -> Result<Grid, Error> {
+        let net = pandapower::Network::from_json(text, limits)?;
+        Grid::with_limits(net.to_model(options)?, limits)
+    }
+
+    /// Read a SimBench grid from pairs of a table's name and the text of its CSV file, such as
+    /// `("Node", text)`. [`simbench::Network::id`] gives the ids of its elements by name.
+    ///
+    /// # Errors
+    /// [`Error::Limit`]; [`Error::Parse`] for a text that is no table; [`Error::Import`] with
+    /// every unknown node or type and every value gridflow cannot represent; the errors of
+    /// [`Grid::new`].
+    pub fn from_simbench_csv<'a>(
+        tables: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Grid, Error> {
+        let net = simbench::Network::from_csv(tables, &Limits::default())?;
+        Grid::new(net.to_model(&pandapower::Options::default())?)
     }
 
     /// Read a Power Grid Model batch update dataset for this grid.

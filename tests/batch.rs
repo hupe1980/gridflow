@@ -3,7 +3,11 @@
 mod common;
 
 use gridflow::model::PowerSpec;
-use gridflow::{Batch, Grid, Method, Options, Profile, SourceProfile, Symmetry, Terminal};
+use gridflow::units::{Amperes, Farads, Ohms};
+use gridflow::{
+    Batch, BranchProfile, EnvelopeOptions, Grid, LineProfile, Method, Options, Profile, SourceProfile,
+    Symmetry, Terminal,
+};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -181,4 +185,173 @@ fn an_all_failed_batch_keeps_its_row_keys() {
     assert!(nodes.voltage.iter().all(|v| v.re.is_nan()));
     let flows = result.flows();
     assert!(!flows.branch_id.is_empty() && flows.p_from.iter().all(|x| x.is_nan()));
+}
+
+/// Line parameters per scenario: some the grid's (blank), some repeated, some of their own.
+fn draws(grid: &Grid, count: usize, zero: bool) -> Batch {
+    let factor = |k: usize, j: usize| match k % 4 {
+        0 => f64::NAN,
+        1 => 1.5,
+        _ => 0.6 + ((k * 5 + j * 3) % 11) as f64 / 10.0,
+    };
+    let mut batch = Batch::new(count);
+    for (j, l) in grid.model().lines.iter().enumerate() {
+        let s = l.sequence.as_ref().unwrap();
+        let of = |v: f64| (0..count).map(|k| v * factor(k, j)).collect::<Vec<f64>>();
+        let mut profile = LineProfile::new(l.id).r1_ohm(of(s.r1.0)).x1_ohm(of(s.x1.0)).c1_f(of(s.c1.0));
+        if zero {
+            profile = profile.r0_ohm(of(s.r0.unwrap().0)).x0_ohm(of(s.x0.unwrap().0)).c0_f(of(s.c0.0));
+        }
+        if let Some(i) = l.i_rated {
+            profile = profile.i_rated_a(of(i.0));
+        }
+        batch = batch.line(profile);
+    }
+    batch
+}
+
+/// The grid with the line parameters and statuses of scenario `k` in its model.
+fn built(grid: &Grid, batch: &Batch, k: usize) -> Grid {
+    let mut model = grid.model().clone();
+    for p in batch.lines() {
+        let line = model.lines.iter_mut().find(|l| l.id == p.id).unwrap();
+        let at = |v: &Option<Vec<f64>>| v.as_ref().map(|v| v[k]).filter(|v| !v.is_nan());
+        let s = line.sequence.as_mut().unwrap();
+        s.r1 = at(&p.r1_ohm).map_or(s.r1, Ohms);
+        s.x1 = at(&p.x1_ohm).map_or(s.x1, Ohms);
+        s.c1 = at(&p.c1_f).map_or(s.c1, Farads);
+        s.r0 = at(&p.r0_ohm).map(Ohms).or(s.r0);
+        s.x0 = at(&p.x0_ohm).map(Ohms).or(s.x0);
+        s.c0 = at(&p.c0_f).map_or(s.c0, Farads);
+        line.i_rated = at(&p.i_rated_a).map(Amperes).or(line.i_rated);
+    }
+    for p in batch.branches() {
+        let line = model.lines.iter_mut().find(|l| l.id == p.id).unwrap();
+        line.from_status = p.from_status.as_ref().unwrap()[k];
+        line.to_status = p.to_status.as_ref().unwrap()[k];
+    }
+    Grid::new(model).unwrap()
+}
+
+#[test]
+fn line_parameters_equal_grids_built_with_them() {
+    let count = 23;
+    for (name, symmetry) in [
+        ("batch_lv.input.json", Symmetry::Asymmetric),
+        ("mv_mesh.input.json", Symmetry::Symmetric),
+        ("batch_regulated.input.json", Symmetry::Symmetric),
+    ] {
+        let grid = Grid::from_pgm_json(&read(name)).unwrap();
+        let mut batch = draws(&grid, count, symmetry == Symmetry::Asymmetric);
+        if name.starts_with("mv_mesh") {
+            let id = grid.model().lines[2].id;
+            batch = batch.branch(BranchProfile::new(id).status((0..count).map(|k| k % 3 != 0).collect()));
+        }
+        let options = Options { symmetry, tolerance: 1e-12, ..Options::default() };
+        let solution = grid.solve_batch(batch.clone(), &options).unwrap();
+        assert_eq!(solution.failed(), 0, "{name}");
+        let (nodes, flows) = (solution.nodes(), solution.flows());
+        let (rows, branches) = (nodes.rows(), flows.branch_id.len());
+        let mut changed = 0;
+        for k in 0..count {
+            let alone = built(&grid, &batch, k).solve(&options).unwrap();
+            let one = solution.solution(k).unwrap();
+            common::check(&built(&grid, &batch, k), &one);
+            assert_eq!(one.regulators().tap, alone.regulators().tap);
+            for (r, (a, b)) in alone.nodes().voltage.iter().zip(&one.nodes().voltage).enumerate() {
+                let base = nodes.base[r];
+                assert!((a - b).norm() / base < 1e-12, "{name}, scenario {k}, row {r}");
+                assert!((b - nodes.voltage[k * rows + r]).norm() / base < 1e-14);
+            }
+            for (r, (a, b)) in alone.branches().loading.iter().zip(&one.branches().loading).enumerate() {
+                let (a, b) = (a.unwrap_or(0.0), b.unwrap_or(0.0));
+                let row = flows.loading[k * branches + r];
+                assert!((a - b).abs() < 1e-9 && (row.is_nan() || (b - row).abs() < 1e-12), "{name} {k} {r}");
+            }
+            changed += usize::from(alone.nodes().voltage != grid.solve(&options).unwrap().nodes().voltage);
+        }
+        assert!(changed > count / 2, "{name}: {changed} scenarios differ from the grid");
+    }
+}
+
+#[test]
+fn ratings_alone_change_loadings_alone() {
+    let grid = Grid::from_pgm_json(&read("mv_mesh.input.json")).unwrap();
+    let line = grid.model().lines[0].id;
+    let batch = Batch::new(3).line(LineProfile::new(line).i_rated_a(vec![100.0, f64::NAN, 200.0]));
+    let solution = grid.solve_batch(batch, &Options::default()).unwrap();
+    let of = |k: usize| solution.solution(k).unwrap();
+    assert_eq!(of(0).nodes().voltage, of(1).nodes().voltage);
+    let loading = |k: usize| of(k).branches().loading[0].unwrap();
+    assert!((loading(0) - 2.0 * loading(2)).abs() < 1e-12);
+    assert_eq!(solution.flows().loading[0], loading(0));
+}
+
+#[test]
+fn line_parameters_obey_the_rules_of_a_line() {
+    let grid = Grid::from_pgm_json(&read("mv_mesh.input.json")).unwrap();
+    let ids: Vec<i64> = grid.model().lines.iter().map(|l| l.id).collect();
+    let nan = f64::NAN;
+    let batch = Batch::new(3)
+        .line(LineProfile::new(ids[0]).r1_ohm(vec![0.1, -0.1, nan]).i_rated_a(vec![0.0, 1.0, f64::INFINITY]))
+        .line(LineProfile::new(ids[1]).r1_ohm(vec![0.0, 0.1, 0.1]).x1_ohm(vec![0.0, 0.0, nan]))
+        .line(LineProfile::new(ids[2]).c1_f(vec![1e-9]))
+        .line(LineProfile::new(ids[0]))
+        .line(LineProfile::new(-7));
+    let error = grid.solve_batch(batch, &Options::default()).unwrap_err();
+    let found: Vec<(i64, &str, &str)> =
+        error.problems().iter().map(|p| (p.id.unwrap(), p.field.unwrap(), p.rule)).collect();
+    assert_eq!(
+        found,
+        [
+            (ids[0], "i_rated_a", "not_positive"),
+            (ids[0], "r1_ohm", "negative"),
+            (ids[0], "i_rated_a", "not_finite"),
+            (ids[1], "r1_ohm", "zero_impedance"),
+            (ids[2], "c1_f", "wrong_length"),
+            (ids[0], "id", "duplicate_profile"),
+            (-7, "id", "unknown_element"),
+        ]
+    );
+    assert!(error.to_string().contains("scenario 1: -0.1 must not be negative"), "{error}");
+
+    // One zero-sequence value where the grid has none; a line of matrices; many at once.
+    let mut model = grid.model().clone();
+    for l in &mut model.lines {
+        let s = l.sequence.as_mut().unwrap();
+        (s.r0, s.x0) = (None, None);
+    }
+    let bare = Grid::new(model).unwrap();
+    let one = Batch::new(1).line(LineProfile::new(ids[0]).r0_ohm(vec![0.1]));
+    assert_eq!(bare.solve_batch(one, &Options::default()).unwrap_err().problems()[0].rule, "incomplete");
+    let many = Batch::new(5000).line(LineProfile::new(ids[0]).r1_ohm(vec![-1.0; 5000]));
+    assert_eq!(grid.solve_batch(many, &Options::default()).unwrap_err().problems().len(), 101);
+    let feeder = Grid::from_pgm_json(&read("asym_lines.input.json")).unwrap();
+    let matrix = feeder.model().lines.iter().find(|l| l.matrix.is_some()).unwrap().id;
+    let batch = Batch::new(1).line(LineProfile::new(matrix).i_rated_a(vec![100.0]));
+    assert_eq!(feeder.solve_batch(batch, &Options::default()).unwrap_err().problems()[0].rule, "matrix_line");
+}
+
+#[test]
+fn studies_with_a_fixed_network_refuse_line_parameters() {
+    let grid = Grid::from_json(&std::fs::read_to_string("examples/measured.json").unwrap()).unwrap();
+    let batch = Batch::new(1).line(LineProfile::new(grid.model().lines[0].id).r1_ohm(vec![0.1]));
+    let error = grid.estimate_batch(batch.clone(), &Options::default()).unwrap_err();
+    assert!(error.to_string().contains("line profiles"), "{error}");
+    let error = grid.simulation(&Options::default()).unwrap().step(60.0, &batch).unwrap_err();
+    assert_eq!(error.problems()[0].rule, "line_parameters");
+}
+
+#[test]
+fn envelopes_take_line_parameters() {
+    let grid = Grid::from_pgm_json(&read("batch_lv.input.json")).unwrap();
+    let batch = draws(&grid, 3, false);
+    let options = EnvelopeOptions::default();
+    let all = grid.envelopes(Some(&batch), &options).unwrap();
+    for k in 0..3 {
+        let alone = built(&grid, &batch, k).envelopes(None, &options).unwrap();
+        assert_eq!(all.import_limit[k], alone.import_limit[0]);
+        assert!((all.import_w[k] - alone.import_w[0]).abs() <= 2e-3 * alone.import_w[0].abs().max(1.0));
+    }
+    assert!((all.import_w[0] - all.import_w[1]).abs() > 1.0);
 }

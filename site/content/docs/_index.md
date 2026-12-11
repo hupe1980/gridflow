@@ -25,7 +25,7 @@ capacity](@/docs/hosting-capacity.md), [operating envelopes](@/docs/envelopes.md
 [contingencies](@/docs/contingencies.md) (N-1),
 [sensitivities](@/docs/sensitivities.md) and the
 [command line](@/docs/cli.md). Grids load from [Power Grid Model](@/docs/power-grid-model.md)
-files and [pandapower](@/docs/pandapower.md) networks as they are.
+files, [pandapower](@/docs/pandapower.md) networks and [SimBench](@/docs/simbench.md) grids as they are.
 
 Start with [getting started](@/docs/getting-started.md); the [grid model](@/docs/model.md)
 is the reference for the JSON format, [methods](@/docs/methods.md) explains how a result is

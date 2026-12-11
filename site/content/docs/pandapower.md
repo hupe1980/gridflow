@@ -1,6 +1,6 @@
 +++
 title = "pandapower networks"
-description = "Load pandapower and SimBench networks with their batteries and tap controllers, or replace runpp, run_timeseries and calc_sc and keep the result tables."
+description = "Open pandapower JSON files in Rust or Python, or replace runpp, run_timeseries and calc_sc with gridflow and keep the result tables."
 weight = 56
 
 [extra]
@@ -39,6 +39,28 @@ conversion included, and `calc_sc` 4.6 ms against 25 ms. A quarter-hour year of 
 year of hourly steps within reactive limits 0.45 s against about 105 s (see the
 [benchmark](@/docs/verification.md#performance)).
 
+## Without pandapower
+
+The file `pandapower.to_json(net, "net.json")` writes is all gridflow needs, in Rust, on the command
+line and in Python without pandapower or pandas:
+
+```rust
+let grid = gridflow::Grid::from_pandapower_json(&std::fs::read_to_string("net.json")?)?;
+```
+
+```bash
+gridflow solve net.json
+```
+
+```python
+grid = gridflow.load("net.json")       # or Grid.from_pandapower_json(text, tap_control=True)
+```
+
+Files of pandapower 2 and 3 are read. An encrypted one is refused: write it without a key.
+`Grid::from_pandapower_json_with` takes the options `enforce_q_lims` and `tap_control` and the limits
+on the input's size, and `gridflow::pandapower::Network` takes tables from other sources. The folders of
+CSV tables SimBench publishes have [a page of their own](@/docs/simbench.md).
+
 ## Ids
 
 A node's id is its bus index, so `nodes=[…]` and the `node` columns of results use bus
@@ -75,6 +97,8 @@ ids = gpp.element_id("load", net.load.index)
 result = grid.solve_batch({"loads": {"id": ids, "p_w": p_w, "q_var": q_var}})
 ```
 
+In Rust it is `gridflow::pandapower::element_id("load", 7)`.
+
 ## What is read
 
 - Lines: per-km values times length, divided over `parallel` (capacitance multiplied);
@@ -90,7 +114,7 @@ result = grid.solve_batch({"loads": {"id": ids, "p_w": p_w, "q_var": q_var}})
   `trafo_characteristic_table`, short-circuit voltages included; pandapower 2's
   `tap_phase_shifter`. Transformers that share a table each take the row of their own
   position; pandapower 3.5.6 gives them all the same one. A tap position without a tap
-  changer type (as in SimBench) leaves the rated ratio, as in pandapower.
+  changer type (as in the networks of the simbench package) leaves the rated ratio, as in pandapower.
 - Iron losses above `i0 · sn` leave a purely resistive magnetising branch, as in pandapower.
 - Three-winding transformers: their star equivalent, three transformers around an internal
   node, with the same taps at the terminal or the star point and the iron losses on
@@ -102,6 +126,8 @@ result = grid.solve_batch({"loads": {"id": ids, "p_w": p_w, "q_var": q_var}})
 - Loads: `p_mw`, `q_mvar` times `scaling`; star connected unless `type` is `delta` (any
   other type is a description); constant power, or all constant impedance, or all constant
   current.
+- Shunts: their powers times `step`, or those of their step in `shunt_characteristic_table` with
+  `step_dependency_table`.
 - Wards: a constant power and a constant impedance. Motors: their electrical power at the
   given loading, efficiency and power factor, constant.
 - Generators (`gen`): `p_mw` times `scaling`, [holding](@/docs/model.md#voltage-control)
@@ -209,8 +235,7 @@ sign.
 With `tap_control=True` every `DiscreteTapControl` in service becomes a
 [regulator](@/docs/regulation.md) with the same side and band, in every calculation with the
 grid. Tap controllers of another kind, of taps with an angle or a table and of three-winding
-transformers are refused;
-controllers of other elements are ignored.
+transformers are refused; controllers of other elements are ignored.
 
 pandapower's tables hold no efficiencies and no delays, so the defaults apply (0.95 each way,
 15 s and 2 s), and no thermal data. Set them in the grid's [JSON](@/docs/model.md):
@@ -277,11 +302,12 @@ between their directions or join rated voltages (`impedance`); loads mixing cons
 current and impedance (`mixed_zip`); closed bus-bus switches with an impedance
 (`switch_impedance`); tap changer types other than those above and regulated phase shifters
 (`phase_shifter`); a position its tap table does not hold and impedances by spline
-(`tap_table`); a second tap changer off its neutral position (`second_tap`); transformer
+(`tap_table`, `step_table` for shunts); a second tap changer off its neutral position (`second_tap`); transformer
 derating (`derating`); a clock number that contradicts the windings, or a phase shift that is
 another multiple of 30° (`vector_group`); three-winding transformers whose star equivalent has a
 negative resistance (`negative_resistance`); conductance without capacitance (`conductance`);
-indices outside 0 to 10⁹ (`index_range`) and missing values (`not_finite`); energy data of
+indices outside 0 to 10⁹ (`index_range`), missing values (`not_finite`) and text in place of a
+number (`not_a_number`); energy data of
 storage that contradicts itself (`out_of_range`). Out-of-service rows of these are left out.
 
 `runpp` is pandapower's power flow without its control loop: controllers are ignored and

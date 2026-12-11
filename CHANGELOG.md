@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.11.0 (2026-12-11)
+
+pandapower and SimBench files in Rust, line parameters per scenario, and large switched grids up to
+240 times faster.
+
+- `Grid::from_pandapower_json` and `gridflow::pandapower`: the JSON files pandapower 2 and 3 write, with the
+  ids and refusals of `Grid.from_pandapower`, which uses the same converter. Python
+  `Grid.from_pandapower_json`.
+- `Grid::from_simbench_csv` and `gridflow::simbench`: SimBench grids from their CSV tables, with
+  `Network::id` and `Network::ids` from names to ids. Python `Grid.from_simbench_csv` and `simbench_ids`.
+- `gridflow.load` and the command line detect both.
+- `LineProfile`, `Batch::line` (Python `updates["lines"]`): impedances, capacitances and rating of a line
+  per scenario, to compare cable types or draw unknown ones.
+- `Error::Import` with `ImportProblem`: everything an imported network holds that gridflow cannot
+  represent, by table, row, field and rule.
+- pandapower shunts with `step_dependency_table` take their powers from `shunt_characteristic_table`.
+- Grids with many switches solve much faster: the SimBench grid of every voltage level (105,615 nodes,
+  73,511 switches) in 0.06 s instead of 15 s.
+- Changed: gridflow brings its own sparse LU; `faer` and its dependencies are gone, the unmaintained `paste`
+  (RUSTSEC-2024-0436) among them. Results no longer depend on what the processor supports.
+- Changed: text in a pandapower column of numbers raises `gridflow.Error` by row (`not_a_number`), not
+  `ValueError`.
+- Fixed: a pandapower switch without a bus or element ended in an unrelated error; it is a named problem.
+- Fixed: a negative `i0_percent` of a pandapower three-winding transformer lost its magnetising current.
+- Fixed: a pandapower machine with a rating of zero was refused outside short circuits.
+
 ## 0.10.0 (2026-12-11)
 
 Phase-shifting transformers, sensitivities to tap positions, line lengths, and power flows that

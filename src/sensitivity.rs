@@ -27,7 +27,6 @@ use crate::results::loading_slopes;
 use crate::solve::{Options, Symmetry, newton, pin_voltage};
 use crate::units::Volts;
 use crate::{Complex64 as C, Grid, Solution};
-use faer::MatMut;
 
 /// On which phases a site's power is added.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -384,7 +383,7 @@ pub(crate) fn sensitivities(grid: &Grid, options: &SensitivityOptions) -> Result
                         }
                     }
                     if let Some(f) = &factor {
-                        f.solve(MatMut::from_column_major_slice_mut(&mut rhs, unknowns, block.len()));
+                        f.solve(&mut rhs);
                     }
                     if rhs.iter().any(|v| !v.is_finite()) {
                         return vec![None; block.len()];

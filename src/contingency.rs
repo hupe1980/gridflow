@@ -14,7 +14,7 @@ use crate::model::{ElementKind, Id, Terminal};
 use crate::network::Topology;
 use crate::results::BatchNodes;
 use crate::solve::Options;
-use crate::solve::batch::{Batch, BranchRef, Plan, Switching, branch_index, switched};
+use crate::solve::batch::{Batch, BranchRef, NetState, Plan, branch_index, switched};
 use crate::{Complex64, Grid, Limits};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -142,8 +142,8 @@ fn contingencies_within(
     let symmetry = options.solve.symmetry.resolve(model);
     let prep = grid.prepared(symmetry)?;
     let mut plan = Plan::new(&prep, model, Arc::new(Batch::new(n)))?;
-    let mut states: Vec<Switching> = vec![Switching::new()];
-    states.extend(outages.iter().map(|&b| vec![(b, false, false)]));
+    let mut states = vec![NetState::default()];
+    states.extend(outages.iter().map(|&b| NetState::from(vec![(b, false, false)])));
     plan.set_states(states, (0..u32::try_from(n).unwrap_or(u32::MAX)).collect());
 
     // Row layout: node rows, phase rows with their neutral, branch rows.

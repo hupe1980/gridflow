@@ -6,7 +6,7 @@ use crate::model::{ElementKind, Id, Model, Side, Terminal};
 use crate::network::{IdMap, Network, Pin, Port, S_BASE, Topology, control};
 use crate::solve::{Case, Symmetry, load_current, pin_voltage};
 use num_complex::Complex64;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// Node voltages: one row per node terminal (asymmetric) or per node (symmetric, phase a).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -687,28 +687,33 @@ pub(crate) fn tables(
         let loading = l.i_rated.map(|r| f.i[0].max(f.i[1]) / r.0);
         push(&mut branches, l.id, ElementKind::Line, l.from, l.to, f, loading, energized);
     }
-    let link_flows =
-        if model.links.is_empty() { HashMap::new() } else { links(net, model, topology, &at_node) };
-    for l in &model.links {
+    let link_flows = if track_nodes { links(net, model, topology, &at_node) } else { Vec::new() };
+    // The first row of each node; its terminals follow.
+    let mut first_row: IdMap<Id, usize> = IdMap::default();
+    if track_nodes {
+        for (k, r) in net.rows.iter().enumerate() {
+            first_row.entry(r.node).or_insert(k);
+        }
+    }
+    for (l, flow) in model.links.iter().zip(&link_flows) {
         let energized = topology.node_energized(l.from) || topology.node_energized(l.to);
         let mut f = zero();
-        if let Some(flows) = link_flows.get(&l.id) {
+        if let Some(currents) = flow {
             let mut power = Complex64::new(0.0, 0.0);
-            let base = model_base(model, topology, l.from);
-            for &(terminal, current) in flows {
-                let row = net.rows.iter().position(|r| r.node == l.from && r.terminal == terminal);
-                let v = row.and_then(|r| nodes.voltage.get(r)).copied().unwrap_or_default();
-                power += v * current.conj() * if net.symmetric { 3.0 } else { 1.0 };
+            let first = first_row.get(&l.from).copied().unwrap_or(net.rows.len());
+            let rows = net.rows.iter().zip(&nodes.voltage).skip(first).take_while(|(r, _)| r.node == l.from);
+            for (r, v) in rows {
+                let current = currents[r.terminal as usize];
+                power += v * current.conj() * scale;
                 f.i[0] = f.i[0].max(current.norm());
                 f.i[1] = f.i[0];
                 for side in [Side::From, Side::To] {
                     conductors.id.push(l.id);
                     conductors.side.push(side);
-                    conductors.terminal.push(terminal);
+                    conductors.terminal.push(r.terminal);
                     conductors.current.push(if side == Side::From { current } else { -current });
                 }
             }
-            let _ = base;
             f.p = [power.re, -power.re];
             f.q = [power.im, -power.im];
         }
@@ -850,41 +855,85 @@ fn model_base(model: &Model, topology: &Topology, node: Id) -> f64 {
     topology.index.get(&node).and_then(|&i| model.nodes.get(i)).map_or(1.0, |n| n.u_rated.0 / 3f64.sqrt())
 }
 
-/// Link currents (A) per link and terminal, from the current each node of a merged cluster
-/// must pass on: the equal-admittance Laplacian `L·φ = −d`, `f_uv = φ_u − φ_v` (the
-/// minimum-norm split of a zero-impedance mesh; Power Grid Model docs, link: "topological
-/// nodes"; Dörfler, Simpson-Porco & Bullo 2018, Proc. IEEE 106(5), §II.B).
+/// Currents (A) per terminal (a, b, c, n) of each link, from the current every node of a merged
+/// cluster must pass on; `None` for a link that is open or without supply.
+///
+/// A link that is the last one of its node carries what the node draws, which settles every
+/// tree from its leaves inward. What remains are loops of zero impedance: there the
+/// equal-admittance Laplacian `L·φ = −d`, `f_uv = φ_u − φ_v`, the minimum-norm split (Power
+/// Grid Model docs, link: "topological nodes"; Dörfler, Simpson-Porco & Bullo 2018, Proc. IEEE
+/// 106(5), §II.B).
 fn links(
     net: &Network,
     model: &Model,
     topology: &Topology,
     at_node: &IdMap<(Id, Terminal), Complex64>,
-) -> HashMap<Id, Vec<(Terminal, Complex64)>> {
-    let mut out = HashMap::new();
-    let closed: Vec<_> = model.links.iter().filter(|l| l.from_status && l.to_status).collect();
-    let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, &t) in topology.topo.iter().enumerate() {
-        clusters.entry(t).or_default().push(i);
-    }
-    for (t, members) in clusters {
-        if members.len() < 2 || !topology.energized.get(t).copied().unwrap_or(false) {
-            continue;
+) -> Vec<Option<[Complex64; 4]>> {
+    let mut flows = vec![None; model.links.len()];
+    let mut ends: Vec<Option<(usize, usize)>> = model
+        .links
+        .iter()
+        .map(|l| {
+            let &a = topology.index.get(&l.from).filter(|_| l.from_status && l.to_status)?;
+            let &b = topology.index.get(&l.to)?;
+            topology.energized.get(*topology.topo.get(a)?)?.then_some((a, b))
+        })
+        .collect();
+    // Per node the number of its links, the exclusive or of their indices, which is the index
+    // of the last one left, and the current it draws.
+    let n = topology.topo.len();
+    let (mut degree, mut last) = (vec![0_usize; n], vec![0_usize; n]);
+    for (k, &(a, b)) in ends.iter().enumerate().filter_map(|(k, e)| Some((k, e.as_ref()?))) {
+        for i in [a, b] {
+            degree[i] += 1;
+            last[i] ^= k;
         }
-        let local: HashMap<Id, usize> =
-            members.iter().enumerate().filter_map(|(k, &i)| Some((model.nodes.get(i)?.id, k))).collect();
-        let edges: Vec<_> =
-            closed.iter().filter(|l| local.contains_key(&l.from) && local.contains_key(&l.to)).collect();
-        let n = members.len();
-        let terminals: Vec<Terminal> = if net.symmetric {
-            vec![Terminal::A]
-        } else {
-            members.first().and_then(|&i| model.nodes.get(i)).map(|n| n.terminals.clone()).unwrap_or_default()
-        };
-        // Grounded Laplacian over nodes 1..n (node 0 is the reference).
-        let mut entries = Vec::new();
-        let mut values = Vec::new();
-        for l in &edges {
-            let (a, b) = (local[&l.from], local[&l.to]);
+    }
+    let mut draws = vec![[Complex64::default(); 4]; n];
+    for (node, draws) in
+        model.nodes.iter().zip(&mut draws).zip(&degree).filter(|(_, d)| **d > 0).map(|(x, _)| x)
+    {
+        for (terminal, d) in [Terminal::A, Terminal::B, Terminal::C, Terminal::N].into_iter().zip(draws) {
+            *d = at_node.get(&(node.id, terminal)).copied().unwrap_or_default();
+        }
+    }
+    for start in 0..n {
+        let mut leaf = start;
+        while degree[leaf] == 1 {
+            let k = last[leaf];
+            let Some((a, b)) = ends[k].take() else { break };
+            let d = draws[leaf];
+            let other = if a == leaf { b } else { a };
+            flows[k] = Some(if a == leaf { d.map(|d| -d) } else { d });
+            degree[leaf] = 0;
+            degree[other] -= 1;
+            last[other] ^= k;
+            for (sum, d) in draws[other].iter_mut().zip(d) {
+                *sum += d;
+            }
+            leaf = other;
+        }
+    }
+    let mut loops: BTreeMap<usize, Vec<(usize, usize, usize)>> = BTreeMap::new();
+    for (k, e) in ends.iter().enumerate() {
+        if let &Some((a, b)) = e {
+            loops.entry(topology.topo[a]).or_default().push((k, a, b));
+        }
+    }
+    let columns = if net.symmetric { 1 } else { 4 };
+    for edges in loops.into_values() {
+        // A node's place in the Laplacian, grounded at the first one.
+        let mut place: BTreeMap<usize, usize> = BTreeMap::new();
+        for &(_, a, b) in &edges {
+            for i in [a, b] {
+                let next = place.len();
+                place.entry(i).or_insert(next);
+            }
+        }
+        let size = place.len() - 1;
+        let (mut entries, mut values) = (Vec::new(), Vec::new());
+        for &(_, a, b) in &edges {
+            let (a, b) = (place[&a], place[&b]);
             for (x, y, v) in [(a, a, 1.0), (b, b, 1.0), (a, b, -1.0), (b, a, -1.0)] {
                 if x > 0 && y > 0 {
                     entries.push((x - 1, y - 1));
@@ -892,36 +941,27 @@ fn links(
                 }
             }
         }
-        for k in 0..n.saturating_sub(1) {
-            entries.push((k, k));
-            values.push(0.0);
-        }
-        let Ok(pattern) = crate::linalg::Pattern::new(n - 1, &entries) else { continue };
+        let Ok(pattern) = crate::lu::Pattern::new(size, &entries) else { continue };
         let Ok(factor) = pattern.factor::<f64>(&values) else { continue };
-        let cols = 2 * terminals.len();
-        let mut rhs = vec![0.0; (n - 1) * cols];
-        for (k, &i) in members.iter().enumerate().skip(1) {
-            let Some(node) = model.nodes.get(i) else { continue };
-            for (c, &term) in terminals.iter().enumerate() {
-                let d = at_node.get(&(node.id, term)).copied().unwrap_or_default();
-                rhs[(2 * c) * (n - 1) + k - 1] = -d.re;
-                rhs[(2 * c + 1) * (n - 1) + k - 1] = -d.im;
+        let mut phi = vec![0.0; 2 * columns * size];
+        for (&i, &at) in place.iter().filter(|(_, at)| **at > 0) {
+            for (c, d) in draws[i].iter().enumerate().take(columns) {
+                phi[2 * c * size + at - 1] = -d.re;
+                phi[(2 * c + 1) * size + at - 1] = -d.im;
             }
         }
-        factor.solve(faer::MatMut::from_column_major_slice_mut(&mut rhs, n - 1, cols));
-        let phi = |k: usize, c: usize| -> Complex64 {
-            if k == 0 {
-                Complex64::new(0.0, 0.0)
-            } else {
-                Complex64::new(rhs[(2 * c) * (n - 1) + k - 1], rhs[(2 * c + 1) * (n - 1) + k - 1])
-            }
+        factor.solve(&mut phi);
+        let at = |i: usize, c: usize| match place[&i] {
+            0 => Complex64::default(),
+            at => Complex64::new(phi[2 * c * size + at - 1], phi[(2 * c + 1) * size + at - 1]),
         };
-        for l in edges {
-            let (a, b) = (local[&l.from], local[&l.to]);
-            let flows =
-                terminals.iter().enumerate().map(|(c, &term)| (term, phi(a, c) - phi(b, c))).collect();
-            out.insert(l.id, flows);
+        for (k, a, b) in edges {
+            let mut flow = [Complex64::default(); 4];
+            for (c, f) in flow.iter_mut().enumerate().take(columns) {
+                *f = at(a, c) - at(b, c);
+            }
+            flows[k] = Some(flow);
         }
     }
-    out
+    flows
 }

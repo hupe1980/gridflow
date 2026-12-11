@@ -4,13 +4,15 @@
 //! no unsafe code and no array crate are needed.
 #![forbid(unsafe_code)]
 
+use gridflow::pandapower::{self, Controller, Network, Purpose, Table, WindingSide};
+use gridflow::simbench;
 use gridflow::{
     Batch, BatchSolution as RsBatch, BranchProfile, ContingencyOptions, Cooling, Direction, ElementKind,
     EnvelopeOptions, Error as RsError, Estimate as RsEstimate, Fault, FaultCase, FaultKind,
-    FaultSolution as RsFaultSolution, Grid as RsGrid, HostingOptions, MeasurementProfile, Method, Model,
-    Options, Profile, Sensitivities as RsSensitivities, SensitivityOptions, ShortCircuitOptions, Side,
-    Simulation as RsSimulation, SitePhase, Solution as RsSolution, SourceProfile, Step as RsStep, Symmetry,
-    Taps, Terminal, Thermal,
+    FaultSolution as RsFaultSolution, Grid as RsGrid, HostingOptions, Limits, LineProfile,
+    MeasurementProfile, Method, Model, Options, Profile, Sensitivities as RsSensitivities,
+    SensitivityOptions, ShortCircuitOptions, Side, Simulation as RsSimulation, SitePhase,
+    Solution as RsSolution, SourceProfile, Step as RsStep, Symmetry, Taps, Terminal, Thermal,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -37,6 +39,18 @@ fn to_py(py: Python<'_>, e: &RsError) -> PyErr {
         let _ = d.set_item("message", &p.message);
         let _ = d.set_item("fix", &p.fix);
         let _ = problems.append(d);
+    }
+    if let RsError::Import { problems: found, .. } = e {
+        for p in found {
+            let d = PyDict::new(py);
+            let _ = d.set_item("element", p.table);
+            let _ = d.set_item("id", p.index);
+            let _ = d.set_item("field", p.field);
+            let _ = d.set_item("rule", p.rule);
+            let _ = d.set_item("message", &p.message);
+            let _ = d.set_item("fix", &p.fix);
+            let _ = problems.append(d);
+        }
     }
     let _ = value.setattr("problems", problems);
     err
@@ -309,6 +323,42 @@ fn terminal(name: &str) -> PyResult<Terminal> {
     }
 }
 
+/// A pandapower table: name, index, columns of numbers and columns of text.
+type TableArg<'py> =
+    (String, Bound<'py, PyBytes>, Vec<(String, Bound<'py, PyBytes>)>, Vec<(String, Vec<Option<String>>)>);
+
+/// A pandapower controller in service: index, class, whether it moves taps, table and indices
+/// of its transformers, side and voltage band.
+type ControllerArg = (i64, String, bool, String, Option<Vec<i64>>, String, f64, f64);
+
+fn network(f_hz: f64, tables: Vec<TableArg<'_>>, controllers: Vec<ControllerArg>) -> Network {
+    let mut net = Network::new(f_hz);
+    for (name, index, numbers, texts) in tables {
+        let mut table = Table::new(f64s(index.as_bytes()));
+        for (column, values) in numbers {
+            table = table.numbers(&column, f64s(values.as_bytes()));
+        }
+        for (column, values) in texts {
+            table = table.texts(&column, values);
+        }
+        net = net.table(&name, table);
+    }
+    for (index, class, moves_taps, element, element_index, side, vm_lower_pu, vm_upper_pu) in controllers {
+        net = net.controller(Controller {
+            index,
+            in_service: true,
+            class,
+            moves_taps,
+            element,
+            element_index,
+            side,
+            vm_lower_pu,
+            vm_upper_pu,
+        });
+    }
+    net
+}
+
 /// One component's updates for all scenarios: ids and, per field, `ids × scenarios × width`
 /// values (id-major, so each element's profile is one contiguous run).
 type Update<'py> = (String, Bound<'py, PyBytes>, Vec<(String, Bound<'py, PyBytes>, usize)>);
@@ -323,9 +373,10 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
             "sources" => &["u_ref_pu", "angle_rad"],
             "measurements" => &["value", "q_var"],
             "branches" => &["status", "from_status", "to_status"],
+            "lines" => &["r1_ohm", "x1_ohm", "c1_f", "r0_ohm", "x0_ohm", "c0_f", "i_rated_a"],
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "unknown component {other:?}: use loads, generators, sources, branches or measurements"
+                    "unknown component {other:?}: use loads, generators, sources, branches, lines or measurements"
                 )));
             }
         };
@@ -405,6 +456,18 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
                     profile.to_status = side("to_status", gt)?;
                     batch = batch.branch(profile);
                 }
+                "lines" => {
+                    batch = batch.line(LineProfile {
+                        id,
+                        r1_ohm: column("r1_ohm"),
+                        x1_ohm: column("x1_ohm"),
+                        c1_f: column("c1_f"),
+                        r0_ohm: column("r0_ohm"),
+                        x0_ohm: column("x0_ohm"),
+                        c0_f: column("c0_f"),
+                        i_rated_a: column("i_rated_a"),
+                    });
+                }
                 "measurements" => {
                     // One value per scenario, or one per phase of a phase-resolved sensor
                     // (its measurements in model order).
@@ -454,6 +517,11 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
     Ok(batch)
 }
 
+fn simbench_network(py: Python<'_>, tables: &[(String, String)]) -> PyResult<simbench::Network> {
+    let tables = tables.iter().map(|(name, text)| (name.as_str(), text.as_str()));
+    simbench::Network::from_csv(tables, &Limits::default()).map_err(|e| to_py(py, &e))
+}
+
 #[pymodule]
 mod _native {
     use super::*;
@@ -462,6 +530,44 @@ mod _native {
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add("__version__", env!("CARGO_PKG_VERSION"))?;
         m.add("Error", m.py().get_type::<Error>())
+    }
+
+    /// The pandapower tables with ids and the id of their first element.
+    #[pyfunction]
+    fn pandapower_offsets() -> Vec<(&'static str, i64)> {
+        pandapower::offsets().collect()
+    }
+
+    /// The pandapower tables the conversion reads besides the controllers.
+    #[pyfunction]
+    fn pandapower_tables() -> Vec<&'static str> {
+        pandapower::tables().to_vec()
+    }
+
+    /// How the conversion reads a column of a pandapower table: `number`, `text` or not.
+    #[pyfunction]
+    fn pandapower_column(column: &str) -> Option<&'static str> {
+        use pandapower::ColumnKind;
+        pandapower::column_kind(column).map(|kind| match kind {
+            ColumnKind::Number => "number",
+            ColumnKind::Text => "text",
+        })
+    }
+
+    /// The SimBench tables a grid is read from.
+    #[pyfunction]
+    fn simbench_tables() -> Vec<&'static str> {
+        simbench::tables().collect()
+    }
+
+    /// Table, name and id of every element of a SimBench grid.
+    #[pyfunction]
+    fn simbench_ids(
+        py: Python<'_>,
+        tables: Vec<(String, String)>,
+    ) -> PyResult<Vec<(&'static str, String, i64)>> {
+        let net = simbench_network(py, &tables)?;
+        Ok(net.ids().map(|(table, name, id)| (table, name.to_owned(), id)).collect())
     }
 
     /// A validated grid.
@@ -478,6 +584,72 @@ mod _native {
         #[staticmethod]
         fn from_pgm_json(py: Python<'_>, text: &str) -> PyResult<Grid> {
             RsGrid::from_pgm_json(text).map(Grid).map_err(|e| to_py(py, &e))
+        }
+
+        #[staticmethod]
+        fn from_pandapower_json(
+            py: Python<'_>,
+            text: &str,
+            enforce_q_lims: bool,
+            tap_control: bool,
+        ) -> PyResult<Grid> {
+            let options = pandapower::Options { enforce_q_lims, tap_control, ..Default::default() };
+            RsGrid::from_pandapower_json_with(text, &options, &Limits::default())
+                .map(Grid)
+                .map_err(|e| to_py(py, &e))
+        }
+
+        #[staticmethod]
+        fn from_simbench(
+            py: Python<'_>,
+            tables: Vec<(String, String)>,
+            enforce_q_lims: bool,
+        ) -> PyResult<Grid> {
+            let options = pandapower::Options { enforce_q_lims, ..Default::default() };
+            simbench_network(py, &tables)?
+                .to_model(&options)
+                .and_then(RsGrid::new)
+                .map(Grid)
+                .map_err(|e| to_py(py, &e))
+        }
+
+        /// A pandapower network from its tables. `power_flow` (constant power, side of the iron
+        /// losses) or `short_circuit` (case, voltage tolerance) for pandapower's own calculation.
+        #[staticmethod]
+        #[allow(clippy::too_many_arguments)]
+        fn from_pandapower(
+            py: Python<'_>,
+            f_hz: f64,
+            tables: Vec<TableArg<'_>>,
+            controllers: Vec<ControllerArg>,
+            enforce_q_lims: bool,
+            tap_control: bool,
+            power_flow: Option<(bool, String)>,
+            short_circuit: Option<(String, u8)>,
+        ) -> PyResult<Grid> {
+            let purpose = match (power_flow, short_circuit) {
+                (Some((constant_power, losses)), _) => Purpose::PowerFlow {
+                    constant_power,
+                    losses: match losses.as_str() {
+                        "hv" => WindingSide::Hv,
+                        "mv" => WindingSide::Mv,
+                        "lv" => WindingSide::Lv,
+                        other => {
+                            return Err(PyValueError::new_err(format!(
+                                "trafo3w_losses must be hv, mv or lv, not {other:?}"
+                            )));
+                        }
+                    },
+                },
+                (None, Some((case, lv_tolerance_percent))) => Purpose::ShortCircuit {
+                    case: if case == "min" { FaultCase::Min } else { FaultCase::Max },
+                    lv_tolerance_percent,
+                },
+                (None, None) => Purpose::Grid,
+            };
+            let options = pandapower::Options { enforce_q_lims, tap_control, purpose };
+            let net = network(f_hz, tables, controllers);
+            net.to_model(&options).and_then(RsGrid::new).map(Grid).map_err(|e| to_py(py, &e))
         }
 
         fn to_json(&self) -> String {

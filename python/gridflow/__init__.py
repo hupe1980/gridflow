@@ -8,7 +8,8 @@ crate ``gridflow``.
     >>> sol.u_pu(3)  # doctest: +SKIP
     0.955...
 
-Grids load from gridflow JSON or Power Grid Model input JSON; every problem of a grid is
+Grids load from gridflow JSON, Power Grid Model input JSON, pandapower JSON or a folder of
+SimBench tables; every problem of a grid is
 reported at once as a :class:`gridflow.Error`. Tap regulators choose their positions in
 ``Grid.solve``. ``Grid.estimate`` turns the grid's measurements into an :class:`Estimate`.
 ``Grid.short_circuit`` and ``Grid.fault`` compute short-circuit currents (IEC 60909);
@@ -51,6 +52,7 @@ __all__ = [
     "__version__",
     "load",
     "read_text",
+    "simbench_ids",
     "transformer_temperature",
 ]
 
@@ -699,6 +701,26 @@ class Grid:
 
         return from_net(net, enforce_q_lims=enforce_q_lims, tap_control=tap_control)
 
+    @classmethod
+    def from_pandapower_json(
+        cls, text: str, *, enforce_q_lims: bool = False, tap_control: bool = False
+    ) -> Grid:
+        """Read the text ``pandapower.to_json(net)`` gives, without pandapower; ids and options
+        as for :meth:`from_pandapower`."""
+        return cls(_native.Grid.from_pandapower_json(text, enforce_q_lims, tap_control))
+
+    @classmethod
+    def from_simbench_csv(
+        cls,
+        source: str | os.PathLike[str] | Mapping[str, str],
+        *,
+        enforce_q_lims: bool = False,
+    ) -> Grid:
+        """Read a SimBench grid: the folder of its CSV tables (``Node.csv``, ``Line.csv``, …),
+        or a mapping of table names to their texts. :func:`simbench_ids` gives the ids of its
+        elements. ``enforce_q_lims``: generators keep within ``qMin`` and ``qMax``."""
+        return cls(_native.Grid.from_simbench(_simbench(source), enforce_q_lims))
+
     def to_json(self) -> str:
         """The grid as gridflow JSON."""
         return self._native.to_json()
@@ -737,13 +759,15 @@ class Grid:
         :meth:`solve`).
 
         ``updates`` is a Power Grid Model batch update (JSON text) or a mapping of
-        ``loads``, ``generators``, ``sources`` and ``branches`` to ``{"id": ids, field: array}``,
-        where each array has one row per scenario and one column per id (and a third axis of
-        three values for per-phase powers); NaN keeps the grid's value. Fields: ``p_w``,
-        ``q_var``, ``status`` (loads, generators), ``u_pu`` (generators that hold a voltage),
-        ``u_ref_pu``, ``angle_rad`` (sources) and ``status``, ``from_status``, ``to_status``
-        (lines, links, transformers: 0 open, 1 closed). A scenario that switches
-        branches is solved on its own topology.
+        ``loads``, ``generators``, ``sources``, ``branches`` and ``lines`` to
+        ``{"id": ids, field: array}``, where each array has one row per scenario and one
+        column per id (and a third axis of three values for per-phase powers); NaN keeps the
+        grid's value. Fields: ``p_w``, ``q_var``, ``status`` (loads, generators), ``u_pu``
+        (generators that hold a voltage), ``u_ref_pu``, ``angle_rad`` (sources), ``status``,
+        ``from_status``, ``to_status`` (``branches``: lines, links, transformers; 0 open,
+        1 closed), and ``r1_ohm``, ``x1_ohm``, ``c1_f``, ``r0_ohm``, ``x0_ohm``, ``c0_f``,
+        ``i_rated_a`` (``lines``: values of the whole line, as in the grid). A scenario that
+        switches branches is solved on its own topology.
         """
         args = (symmetry, method, tolerance, max_iterations, acceleration, threads, taps)
         if isinstance(updates, str):
@@ -1078,13 +1102,41 @@ def read_text(path: str | os.PathLike[str]) -> str:
     return text
 
 
+def _simbench(source: str | os.PathLike[str] | Mapping[str, str]) -> list[tuple[str, str]]:
+    """The texts of SimBench tables by name."""
+    if isinstance(source, Mapping):
+        return list(source.items())
+    folder = os.fspath(source)
+    paths = {name: os.path.join(folder, f"{name}.csv") for name in _native.simbench_tables()}
+    if not os.path.isfile(paths["Node"]):
+        raise FileNotFoundError(f"{folder}: no SimBench grid, for there is no Node.csv")
+    return [(name, read_text(path)) for name, path in paths.items() if os.path.isfile(path)]
+
+
+def simbench_ids(
+    source: str | os.PathLike[str] | Mapping[str, str],
+) -> dict[str, dict[str, int]]:
+    """The ids that :meth:`Grid.from_simbench_csv` gives the elements of a SimBench grid, by
+    table and name: ``simbench_ids(folder)["Node"]["LV1.101 Bus 4"]``."""
+    ids: dict[str, dict[str, int]] = {}
+    for table, name, i in _native.simbench_ids(_simbench(source)):
+        ids.setdefault(table, {})[name] = i
+    return ids
+
+
 def load(path: str | os.PathLike[str]) -> Grid:
-    """Read a grid file: gridflow JSON or Power Grid Model input JSON (detected)."""
+    """Read a grid: a file of gridflow JSON, Power Grid Model input JSON or pandapower JSON, or
+    a folder of SimBench tables (detected)."""
+    if os.path.isdir(path):
+        return Grid.from_simbench_csv(path)
     text = read_text(path)
     try:
         head = json.loads(text)
     except json.JSONDecodeError:
         return Grid.from_json(text)  # raises gridflow.Error with the position
-    if isinstance(head, dict) and "version" in head and "data" in head:
-        return Grid.from_pgm_json(text)
+    if isinstance(head, dict):
+        if "version" in head and "data" in head:
+            return Grid.from_pgm_json(text)
+        if head.get("_class") == "pandapowerNet":
+            return Grid.from_pandapower_json(text)
     return Grid.from_json(text)

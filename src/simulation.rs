@@ -410,6 +410,14 @@ impl Simulation {
                 "give Batch::new(1), or one scenario of a longer batch with Batch::scenario",
             );
         }
+        if !inputs.lines().is_empty() {
+            bad(
+                "inputs",
+                "line_parameters",
+                "lines keep their parameters over a simulation".into(),
+                "give the line its parameters in the grid",
+            );
+        }
         if problems.is_empty() { Ok(()) } else { Err(Error::Invalid(problems)) }
     }
 
@@ -461,7 +469,8 @@ impl Simulation {
                 model.transformers.get(t).and_then(|t| t.tap).is_some_and(|tap| tap.pos != position)
             })
             .collect();
-        let key = (plan.states().get(switching as usize).cloned().unwrap_or_default(), taps);
+        let key =
+            (plan.states().get(switching as usize).map(|s| s.switching.clone()).unwrap_or_default(), taps);
         if key == Key::default() {
             return Ok(Arc::clone(&self.base));
         }

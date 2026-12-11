@@ -13,7 +13,7 @@ license = "MIT OR Apache-2.0"
 # Copies of the repository's files (`just python` checks they are identical).
 license-files = ["licenses/*"]
 authors = [{ name = "hupe1980" }]
-keywords = ["power-flow", "load-flow", "state-estimation", "short-circuit", "hosting-capacity", "operating-envelopes", "contingency-analysis", "sensitivity", "time-series", "battery", "transformer-ageing", "pandapower", "cli", "power-grid", "distribution-grid", "energy"]
+keywords = ["power-flow", "load-flow", "state-estimation", "short-circuit", "hosting-capacity", "operating-envelopes", "contingency-analysis", "sensitivity", "time-series", "battery", "transformer-ageing", "pandapower", "simbench", "cli", "power-grid", "distribution-grid", "energy"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

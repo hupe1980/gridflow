@@ -1,6 +1,6 @@
 +++
 title = "Batches"
-description = "Solve thousands of power flows of one grid at once: load and generation profiles, source voltages, switching states and time series, on all cores."
+description = "Solve thousands of power flows of one grid at once: load and generation profiles, source voltages, switching states, line parameters and time series, on all cores."
 weight = 40
 
 [extra]
@@ -9,8 +9,8 @@ head_title = "Time-series power flow in batches"
 
 A batch solves one grid for many scenarios, such as a year of quarter-hours or a set of
 switching states. Each scenario changes load and generator powers and statuses, source
-voltages and branch statuses; the network, its factorisation and the threads are shared
-by every scenario of the same switching state. With
+voltages, branch statuses and [line parameters](#comparing-cable-types); the network, its
+factorisation and the threads are shared by every scenario with the same branches. With
 [tap regulators](@/docs/regulation.md) every scenario chooses its own tap positions. A scenario
 that does not converge does not fail the batch: it carries its own error.
 
@@ -43,6 +43,7 @@ for k in 0..result.len() {
 | `SourceProfile::u_ref_pu` | one per scenario | pu |
 | `SourceProfile::angle_rad` | one per scenario | rad |
 | `BranchProfile::status`, `from_status`, `to_status` | one per scenario | closed or open; `status` sets both sides |
+| `LineProfile` | one per scenario | [line parameters](#comparing-cable-types) |
 
 ## Switching
 
@@ -64,12 +65,13 @@ builds on this. State estimation keeps the grid's topology and refuses branch pr
 - `taps(k)`: the tap position of every regulator in scenario `k`.
 
 A scenario that failed is NaN throughout. Results are bitwise identical for any
-`Options::threads` on one kind of processor. Between processors (x86-64, ARM, WebAssembly) the last
-digits differ, far below the tolerance: compare results with a tolerance, not bit for bit.
+`Options::threads` with one build on one system. Between systems (Linux, macOS, Windows,
+WebAssembly) the last digits may differ, far below the tolerance, because sines and cosines come
+from the system: compare results with a tolerance, not bit for bit.
 
 ## Python
 
-Pass a mapping of `loads`, `generators`, `sources` and `branches` to their ids and NumPy
+Pass a mapping of `loads`, `generators`, `sources`, `branches` and `lines` to their ids and NumPy
 arrays shaped `(scenarios, ids)`, or `(scenarios, ids, phases)` for per-phase powers.
 Generators that hold a voltage also take `u_pu`.
 Branch statuses are 1 (closed), 0 (open) or NaN (the grid's):
@@ -102,22 +104,44 @@ df.groupby("id")["loading"].max()         # the highest loading of each branch o
 
 ## Comparing cable types
 
-Branch parameters are the same in every scenario, but a switching state can choose between
-branches. To compare types for a line, put one line per type between the same nodes
-and close one of them per scenario:
+A line profile gives a line other parameters per scenario: impedances, capacitances and the rating, each
+of the whole line as in the grid. That compares cable types, or draws the parameters of a cable nobody
+knows, without a grid per case:
 
 ```python
-import json
-
-types = {101: {"r1_ohm": 0.0627, "x1_ohm": 0.0242}, 102: {"r1_ohm": 0.0375, "x1_ohm": 0.0240}}
-model = json.loads(grid.to_json())
-line = model["lines"].pop()            # the line to replace
-model["lines"] += [{**line, "id": i, "sequence": t} for i, t in types.items()]
-
-candidates = gridflow.Grid.from_json(json.dumps(model))
-result = candidates.solve_batch({"branches": {"id": list(types), "status": np.eye(len(types))}})
-result.nodes["u_pu"].min(axis=1)       # lowest voltage per cable type
+types = {                       # R, X in Ω/km and the rating in A
+    "NAYY 4x150": (0.206, 0.080, 270.0),
+    "NAYY 4x240": (0.125, 0.080, 364.0),
+}
+km = 0.302
+r, x, rated = np.array(list(types.values())).T
+result = grid.solve_batch({"lines": {
+    "id": [30],
+    "r1_ohm": r[:, None] * km,      # shape (scenarios, lines)
+    "x1_ohm": x[:, None] * km,
+    "i_rated_a": rated[:, None],
+}})
+result.nodes["u_pu"].min(axis=1)    # lowest voltage per cable type
+result.branches["loading"][:, 0]    # loading against each type's rating
 ```
+
+```rust
+let line = LineProfile::new(30).r1_ohm(vec![0.062, 0.038]).x1_ohm(vec![0.024, 0.024]);
+let result = grid.solve_batch(Batch::new(2).line(line), &Options::default())?;
+```
+
+| Profile field | |
+|---|---|
+| `r1_ohm`, `x1_ohm`, `c1_f` | positive sequence |
+| `r0_ohm`, `x0_ohm`, `c0_f` | zero sequence |
+| `i_rated_a` | the rating that loadings refer to |
+
+Every scenario equals a grid built with its values. Scenarios with the same values share one
+network, and ratings alone need no new network. Line profiles combine with loads and switching, and
+apply in envelopes; state estimation and simulations refuse them, and so do lines given as matrices.
+
+Another transformer is a matter of switching: put one per type between the same nodes and close one of
+them per scenario.
 
 ## Solving a kept grid again
 

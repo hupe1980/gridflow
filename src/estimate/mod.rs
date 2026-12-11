@@ -16,7 +16,7 @@
 //! (Armijo, factor ½; Dennis & Schnabel 1996, §6.3). The start is the power flow of the
 //! measured or else scheduled powers, solved to a loose tolerance. The system is factorised
 //! as a block `LDLᵀ` in an order from the admittance pattern, each pin's voltage pivoted
-//! together with its Kirchhoff multipliers (`linalg::Symmetric`); the factorisation is kept
+//! together with its Kirchhoff multipliers (`ldlt::Symmetric`); the factorisation is kept
 //! while the steps contract fast (the chord method; Kelley 1995, *Iterative Methods for Linear
 //! and Nonlinear Equations*, ch. 5), and each step is solved to a forcing term (inexact Newton;
 //! Dembo, Eisenstat & Steihaug 1982). The normalized residual of measurement
@@ -27,7 +27,8 @@
 mod forms;
 
 use crate::error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
-use crate::linalg::{Factor, Ldlt, Pattern, Slots, Symmetric};
+use crate::ldlt::{Ldlt, Slots, Symmetric};
+use crate::lu::{Factor, Pattern};
 use crate::model::{ElementKind, Id, Measurement, Model, Side, Terminal};
 use crate::network::{self, IdMap, Mode, Network, Pin, Port, S_BASE, Topology};
 use crate::results::Solution;
@@ -1205,7 +1206,7 @@ impl Gain {
                     rhs[c * size + v] += gv;
                 }
             }
-            factor.solve(faer::MatMut::from_column_major_slice_mut(&mut rhs, size, range.len()));
+            factor.solve(&mut rhs);
             range
                 .enumerate()
                 .map(|(c, k)| {
@@ -1240,7 +1241,7 @@ impl Solver<'_> {
             *self = Solver::Lu(estimator.lu(kkt)?);
         }
         if let Solver::Lu(lu) = self {
-            lu.solve_vec(b);
+            lu.solve(b);
         }
         Ok(())
     }

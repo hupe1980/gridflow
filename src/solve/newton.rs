@@ -18,10 +18,9 @@
 use super::fixed_point::State;
 use super::{Case, Prepared, inject, pin_voltage};
 use crate::error::StopReason;
-use crate::linalg::Pattern;
+use crate::lu::Pattern;
 use crate::network::hold::{self, Target};
 use crate::network::{Injection, Pin, control};
-use faer::MatMut;
 use num_complex::Complex64 as C;
 
 /// The real Jacobian pattern: 2×2 blocks of `Y_LL`, then of every load connection and control,
@@ -37,13 +36,52 @@ pub(crate) fn pattern(prep: &Prepared) -> Option<Pattern> {
             entries.extend([(2 * a, 2 * b), (2 * a, 2 * b + 1), (2 * a + 1, 2 * b), (2 * a + 1, 2 * b + 1)]);
         }
     }
-    let mut coupled = Vec::new();
-    control::pattern(net, &mut coupled);
-    for (a, b) in coupled {
+    let mut pairs = Vec::new();
+    control::pattern(net, &mut pairs);
+    // Controls couple the phases of a node, which the admittance matrix need not.
+    let coupled = !pairs.is_empty();
+    for (a, b) in pairs {
         entries.extend([(2 * a, 2 * b), (2 * a, 2 * b + 1), (2 * a + 1, 2 * b), (2 * a + 1, 2 * b + 1)]);
     }
+    let border = entries.len();
     hold::pattern(net, &mut entries);
-    Pattern::new(size(prep), &entries).ok()
+    let order = if coupled { None } else { order(prep, &entries[border..]) };
+    match order {
+        Some(order) => Pattern::with_order(size(prep), &entries, order),
+        None => Pattern::new(size(prep), &entries),
+    }
+    .ok()
+}
+
+/// The order of the admittance matrix for the Jacobian, whose blocks have its pattern: the two
+/// unknowns of a pin together, a held voltage's reactive power right after the last pin its
+/// equations in `border` touch, where it adds no fill.
+fn order(prep: &Prepared, border: &[(usize, usize)]) -> Option<Vec<usize>> {
+    let pins = prep.pin_order()?;
+    let mut step = vec![0; pins.len()];
+    for (k, &p) in pins.iter().enumerate() {
+        step[p] = k;
+    }
+    let n = 2 * pins.len();
+    let mut last = vec![0; size(prep) - n];
+    for &(r, c) in border {
+        for (q, pin) in [(r, c), (c, r)] {
+            if q >= n && pin < n {
+                last[q - n] = last[q - n].max(step[pin / 2]);
+            }
+        }
+    }
+    let mut after: Vec<(usize, usize)> = last.into_iter().zip(n..).collect();
+    after.sort_unstable();
+    let mut after = after.into_iter().peekable();
+    let mut order = Vec::with_capacity(size(prep));
+    for (k, &p) in pins.iter().enumerate() {
+        order.extend([2 * p, 2 * p + 1]);
+        while let Some((_, q)) = after.next_if(|&(last, _)| last == k) {
+            order.push(q);
+        }
+    }
+    Some(order)
 }
 
 /// The number of real unknowns: two per free pin, one per held voltage.
@@ -241,7 +279,7 @@ pub(crate) fn solve(
         for (r, phi) in rhs[2 * n..].iter_mut().zip(&phi) {
             *r = -phi;
         }
-        factor.solve(MatMut::from_column_major_slice_mut(&mut rhs, unknowns, 1));
+        factor.solve(&mut rhs);
         if rhs.iter().any(|x| !x.is_finite()) {
             out.state = State::Failed(StopReason::Singular);
             out.iterations += 1;

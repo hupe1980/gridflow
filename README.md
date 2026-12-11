@@ -38,37 +38,35 @@ solution.nodes.to_pandas()
 gridflow solve examples/feeder.json --table branches   # the command line, from pip install
 ```
 
-Use it for low-voltage planning, hosting capacity for solar, heat pumps and electric
-vehicles, regulated distribution transformers, time series over a year of load profiles,
-neutral-current and unbalance studies, estimating the state of low-voltage grids from
-smart meters, short-circuit currents for protection settings and switchgear ratings,
-dynamic operating envelopes for flexible exports and § 14a controllable consumers, N-1
-security and switching studies, batteries and transformer ageing under your own control,
-and voltage and loading sensitivities for connection checks.
+`gridflow.load` also opens Power Grid Model input, pandapower JSON files and folders of SimBench CSV
+tables. In Rust: `Grid::from_pgm_json`, `from_pandapower_json` and `from_simbench_csv`.
 
 ## What it does
 
 | | |
 |---|---|
-| Power flow | fixed point with Anderson acceleration and Newton-Raphson, chosen and combined automatically; symmetric or asymmetric |
-| Conductors | every node a set of terminals a, b, c, n: explicit neutral, earthing per terminal, neutral voltage rise as a result |
-| Elements | sequence and matrix lines, links, transformers of every vector group, zigzag included, with taps and phase shifts of any angle, sources, loads and generators (wye, delta, single-phase, ZIP), shunts |
-| Inverter control | fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, solved exactly in every solve and batch |
-| Voltage control | generators that hold a voltage within reactive limits (PV nodes), the limits solved with the power flow; several at one node share; a set point per scenario in a batch |
-| Tap regulation | on-load tap changers holding a busbar or load-centre voltage in a band (line-drop compensation, cascades); any, lowest or highest position in the band; per scenario in a batch |
-| State estimation | weighted least squares from voltage, power and current measurements, pseudo-measurements for unmetered loads, normalized residuals for bad data; symmetric or asymmetric, one snapshot or a time series |
-| Short circuit | IEC 60909 maximum and minimum `I_k''`, `i_p` and `I_th` at every node for every fault type, phase-to-neutral on four-wire feeders included, with the contributions of inverters, generators and motors; one fault in detail with the whole grid's currents |
-| Hosting capacity | per node the largest generation or load within the voltage band, the voltage rise of VDE-AR-N 4105 and 4110 and the loading, three- or single-phase, each node alone or a whole feeder at once, exact to a tolerance; every node of a 1000-node feeder in 0.11 s |
-| Operating envelopes | per forecast step the import and export power every flexible connection can use at once, within the voltage band and loading, from exact unbalanced power flows; a year of hourly steps of a 1000-node feeder in 3.3 s |
-| Contingencies | N-1: every line and transformer out of service in turn, each an exact power flow on its own topology; lowest and highest voltage, highest loading, nodes and load lost, violated limits per outage; every line of a 1000-node feeder in 56 ms on 14 cores, level with Power Grid Model |
-| Sensitivities | how every phase voltage and branch loading responds to a watt or var at each node, on any phase, and to each tap position, from one factorization of the power-flow Jacobian; every node of a 1000-node feeder in 15 ms |
-| Batches | load, generation, source-voltage and switching profiles, each switching state on its own topology; 8760 scenarios of a 1000-node feeder in 0.73 s on one core and 0.12 s on 14, 2–3× faster than Power Grid Model |
-| Simulation over time | your own control between steps that remember: tap changer delays, battery state of charge, transformer hot-spot temperature and ageing after IEC 60076-7 |
-| Input | its own JSON with units in every field name; the Power Grid Model format, sensors included, so existing grids load unchanged; pandapower and SimBench networks from Python, generators and DC lines included, with a drop-in `runpp`, `run_timeseries` and `calc_sc` that write pandapower's result tables; a SimBench quarter-hour year in 0.67 s against 3 min for pandapower |
-| Results | tables of voltages, branch flows and loading, conductor currents, appliance powers in total and per phase, curtailed power, tap positions, and losses |
-| Command line | `gridflow solve`, `estimate`, `short-circuit`, `hosting-capacity`, `envelopes`, `contingencies`, `sensitivities` and `check` on a grid file, batches included; an aligned table, CSV or JSON |
-| Errors | every validation problem of a grid at once, each naming the element, the field and the fix; a solve converges or says why not |
-| Checked against | Power Grid Model (twenty-three grids, switching, voltage control, state estimation, tap regulation, short circuit, hosting capacity, envelopes, sensitivities), pandapower (its bundled and the SimBench networks, time series, short circuits, every result column) and OpenDSS (four-wire feeders, inverter control, phase shifters, tap changer delays, batteries), in the test suite |
+| [Power flow](https://hupe1980.github.io/gridflow/docs/methods/) | fixed point with Anderson acceleration and Newton-Raphson, chosen automatically; symmetric or unbalanced |
+| [Grid model](https://hupe1980.github.io/gridflow/docs/model/) | explicit neutral and earthing, transformers of every vector group with taps and phase shifts, ZIP loads |
+| [Inverter and voltage control](https://hupe1980.github.io/gridflow/docs/model/#grid-code-control) | cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105; PV nodes with reactive limits |
+| [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/) | on-load tap changers with line-drop compensation and cascades |
+| [Batches](https://hupe1980.github.io/gridflow/docs/batches/) | a year of profiles, switching states or cable types on all cores |
+| [Simulation over time](https://hupe1980.github.io/gridflow/docs/simulation/) | your own control between steps; tap delays, batteries, transformer ageing after IEC 60076-7 |
+| [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/) | weighted least squares from smart-meter and feeder measurements, with bad-data detection |
+| [Short circuit](https://hupe1980.github.io/gridflow/docs/short-circuit/) | IEC 60909 currents at every node for every fault type, with inverters and machines |
+| [Hosting capacity](https://hupe1980.github.io/gridflow/docs/hosting-capacity/) | the largest PV system, heat pump or charging point per node |
+| [Operating envelopes](https://hupe1980.github.io/gridflow/docs/envelopes/) | import and export limits of flexible connections per forecast step |
+| [Contingencies](https://hupe1980.github.io/gridflow/docs/contingencies/) | N-1: every line and transformer out of service in turn |
+| [Sensitivities](https://hupe1980.github.io/gridflow/docs/sensitivities/) | voltage and loading per watt, var and tap position |
+| [pandapower](https://hupe1980.github.io/gridflow/docs/pandapower/) | drop-in `runpp`, `run_timeseries` and `calc_sc` |
+| [Command line](https://hupe1980.github.io/gridflow/docs/cli/) | every study on a grid file, as a table, CSV or JSON |
+
+**Fast.** A year of hourly scenarios (8760 power flows) of a 1000-node feeder takes 0.73 s on one core and 0.12 s on fourteen, 2–3 times as fast as Power Grid Model.
+[Benchmarks](https://hupe1980.github.io/gridflow/docs/verification/#performance) come with the script to
+reproduce them.
+
+**Checked.** Results are compared with Power Grid Model, pandapower and OpenDSS on the same grids
+([verification](https://hupe1980.github.io/gridflow/docs/verification/)). A solve converges within its
+tolerance or says why not, and every problem of a grid is reported at once with its fix.
 
 Pure Rust, `unsafe` forbidden, no C or C++ toolchain, builds for WebAssembly, MIT OR
 Apache-2.0 throughout, including the linear algebra.

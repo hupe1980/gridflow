@@ -38,7 +38,7 @@
 
 use crate::dense::Dense;
 use crate::error::{Error, Problem, SolveMethod};
-use crate::linalg::{SparseInverse, SparseScratch};
+use crate::lu::{SparseInverse, SparseScratch};
 use crate::model::{Connection, ElementKind, Id, Model, PowerSpec, ShortCircuitModel, Shunt, Terminal};
 use crate::network::{self, IdMap, Mode, Network, Pin, S_BASE, Topology};
 use crate::results::Solution;
@@ -632,7 +632,7 @@ impl Engine {
                 "connect every energized part of the grid to a source through closed branches",
             ))
         };
-        prep.factor().ok_or_else(singular)?.solve_vec(&mut v0);
+        prep.factor().ok_or_else(singular)?.solve(&mut v0);
         let units = units(&model, &prep.network, &case, &v0, &shunts);
         let loaded = if shunts.is_empty() {
             None
@@ -652,7 +652,7 @@ impl Engine {
     /// shorted: `x ← Y⁻¹·x`.
     fn solve(&self, x: &mut [C]) {
         if let Some(f) = self.loaded.as_ref().unwrap_or(&self.prep).factor() {
-            f.solve_vec(x);
+            f.solve(x);
         }
     }
 

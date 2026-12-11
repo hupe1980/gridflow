@@ -78,6 +78,44 @@ def test_unrepresentable_elements_are_refused_at_once() -> None:
     }
 
 
+def test_text_matters_only_in_columns_that_are_read() -> None:
+    net, _ = fixture("kerber_landnetz")
+    want = gridflow.Grid.from_pandapower(net).to_json()
+    net["bus"]["step"] = "first"
+    assert gridflow.Grid.from_pandapower(net).to_json() == want
+    net["load"]["p_mw"] = net["load"]["p_mw"].astype(object)
+    index = net["load"].index[1]
+    net["load"].loc[index, "p_mw"] = "much"
+    with pytest.raises(gridflow.Error) as err:
+        gridflow.Grid.from_pandapower(net)
+    found = [(p["element"], p["id"], p["field"], p["rule"]) for p in err.value.problems]
+    assert found == [("load", index, "p_mw", "not_a_number")]
+
+
+def test_the_no_load_current_counts_by_magnitude() -> None:
+    for name, table in (("industrial", "trafo"), ("industrial", "trafo3w")):
+        net, _ = fixture(name)
+        net[table]["pfe_kw"] = 0.0
+        want = gridflow.Grid.from_pandapower(net).to_json()
+        net[table]["i0_percent"] *= -1.0
+        assert gridflow.Grid.from_pandapower(net).to_json() == want
+
+
+def test_machines_without_a_rating_still_load() -> None:
+    net, _ = fixture("kerber_landnetz")
+    net["sgen"] = pd.DataFrame(
+        {
+            "bus": [3],
+            "p_mw": [0.01],
+            "q_mvar": [0.0],
+            "sn_mva": [0.0],
+            "k": [1.1],
+            "in_service": [True],
+        }
+    )
+    gridflow.Grid.from_pandapower(net)
+
+
 def test_out_of_service_unsupported_rows_are_accepted() -> None:
     net, _ = fixture("kerber_landnetz")
     net["svc"] = pd.DataFrame({"bus": [3], "in_service": [False]})
