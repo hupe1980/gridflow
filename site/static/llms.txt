@@ -19,7 +19,7 @@ Key facts:
 - Contingencies (`Grid.contingencies`): N-1 over lines and transformers, each an exact power flow on its own topology.
 - Sensitivities (`Grid.sensitivities`): derivatives of phase voltages and loadings with respect to P and Q at every node and to every tap position.
 - Simulation (`Grid.simulation`): the caller's control between steps; tap delays, battery state of charge, transformer hot spot and ageing after IEC 60076-7.
-- Performance: A year of hourly scenarios (8760 power flows) of a 1000-node feeder takes 0.73 s on one core and 0.12 s on fourteen, 2–3 times as fast as Power Grid Model. A single solve takes about 0.5 ms.
+- Performance: A year of hourly scenarios (8760 power flows) of a 1000-node feeder takes 0.64 s on one core and 0.11 s on fourteen, 3.7 and 2.3 times as fast as Power Grid Model. A single solve takes about 0.5 ms.
 - Verification: compared with Power Grid Model, pandapower and OpenDSS on the same grids in the test suite.
 - Not covered: optimal power flow, electromechanical dynamics, FACTS devices, direct-current grids.
 - Not affiliated with LF Energy or the Power Grid Model project.

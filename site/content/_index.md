@@ -94,7 +94,7 @@ a = "Grid studies that need many power flows: hosting capacity for photovoltaics
 
 [[extra.faq]]
 q = "How fast is it?"
-a = "A year of hourly scenarios (8760 power flows) of a 1000-node feeder takes 0.73 s on one core and 0.12 s on fourteen, 2–3 times as fast as Power Grid Model. A quarter-hour year of SimBench 1-MV-semiurb takes 0.67 s, against 3 minutes for pandapower's run_timeseries. The verification page has every benchmark and the script to reproduce it."
+a = "A year of hourly scenarios (8760 power flows) of a 1000-node feeder takes 0.64 s on one core and 0.11 s on fourteen, 3.7 and 2.3 times as fast as Power Grid Model. A quarter-hour year of SimBench 1-MV-semiurb takes 0.64 s, against 3 minutes for pandapower's run_timeseries. The verification page has every benchmark and the script to reproduce it."
 
 [[extra.faq]]
 q = "How do I know the results are right?"

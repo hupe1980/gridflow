@@ -60,7 +60,7 @@ tables. In Rust: `Grid::from_pgm_json`, `from_pandapower_json` and `from_simbenc
 | [pandapower](https://hupe1980.github.io/gridflow/docs/pandapower/) | drop-in `runpp`, `run_timeseries` and `calc_sc` |
 | [Command line](https://hupe1980.github.io/gridflow/docs/cli/) | every study on a grid file, as a table, CSV or JSON |
 
-**Fast.** A year of hourly scenarios (8760 power flows) of a 1000-node feeder takes 0.73 s on one core and 0.12 s on fourteen, 2–3 times as fast as Power Grid Model.
+**Fast.** A year of hourly scenarios (8760 power flows) of a 1000-node feeder takes 0.64 s on one core and 0.11 s on fourteen, 3.7 and 2.3 times as fast as Power Grid Model.
 [Benchmarks](https://hupe1980.github.io/gridflow/docs/verification/#performance) come with the script to
 reproduce them.
 
