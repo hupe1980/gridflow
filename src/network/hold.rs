@@ -185,7 +185,7 @@ pub(crate) fn equations<'a>(
 }
 
 /// The voltages Newton starts from on a grid with holds: 1 pu at every node, turned by the
-/// clock numbers on the way from a source (the flat start of Tinney & Hart 1967, IEEE TPAS
+/// phase shifts on the way from a source (the flat start of Tinney & Hart 1967, IEEE TPAS
 /// 86(11), 1449–1460). The state without loads, the start elsewhere, is no guide where the
 /// charging of long lines turns it.
 pub(crate) fn flat(pins: &Pins<'_>) -> Vec<C> {
@@ -203,7 +203,8 @@ pub(crate) fn flat(pins: &Pins<'_>) -> Vec<C> {
         join(l.from, l.to, l.from_status && l.to_status, 0.0);
     }
     for t in &model.transformers {
-        join(t.from, t.to, t.from_status && t.to_status, f64::from(t.clock) * FRAC_PI_6);
+        let lag = f64::from(t.clock) * FRAC_PI_6 + t.turn();
+        join(t.from, t.to, t.from_status && t.to_status, lag);
     }
     let mut angle: Vec<Option<f64>> = vec![None; topology.count];
     let mut queue = VecDeque::new();

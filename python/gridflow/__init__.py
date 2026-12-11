@@ -13,7 +13,8 @@ reported at once as a :class:`gridflow.Error`. Tap regulators choose their posit
 ``Grid.solve``. ``Grid.estimate`` turns the grid's measurements into an :class:`Estimate`.
 ``Grid.short_circuit`` and ``Grid.fault`` compute short-circuit currents (IEC 60909);
 ``Grid.hosting_capacity`` the largest generation or load per node; ``Grid.sensitivities`` how
-voltages and loadings respond to power at each node. ``Grid.simulation`` steps through time
+voltages and loadings respond to power at each node and to each tap; ``Grid.distances`` how
+far each node is from the source. ``Grid.simulation`` steps through time
 with tap changer delays, batteries and transformer temperatures. Results
 are :class:`Table` objects whose columns are NumPy arrays. ``Grid.from_pandapower`` reads a
 pandapower network; :mod:`gridflow.pandapower` also offers a drop-in ``runpp``.
@@ -57,6 +58,7 @@ Symmetry = Literal["auto", "symmetric", "asymmetric"]
 Method = Literal["auto", "fixed_point", "newton"]
 Taps = Literal["band", "lowest", "highest", "hold"]
 Terminal = Literal["a", "b", "c", "n"]
+SitePhase = Literal["a", "b", "c", "each"]
 FaultCase = Literal["max", "min"]
 FaultKind = Literal["three_phase", "two_phase", "two_phase_earth", "phase_earth", "phase_neutral"]
 Direction = Literal["generation", "load"]
@@ -305,24 +307,33 @@ class FaultSolution:
 
 
 class Sensitivities:
-    """How phase voltages and branch loadings respond to power consumed at each site, at the
-    operating point of :meth:`Grid.solve`. Matrices are NumPy arrays with one row per voltage
-    (or branch) row and one column per site; generation is negative consumption."""
+    """How phase voltages and branch loadings respond to power consumed at each site and to the
+    position of each tap, at the operating point of :meth:`Grid.solve`. Matrices are NumPy
+    arrays with one row per row of ``voltages`` (or ``branches``) and one column per row of
+    ``sites`` (or ``taps``); generation is negative consumption."""
 
     def __init__(self, native: _native.Sensitivities) -> None:
         self._native = native
-        self._sites = _column("i8", native.sites())
+        self._sites = Table._from_native(native.sites())
+        self._taps = Table._from_native(native.taps())
         self._voltages = Table._from_native(native.voltages())
         self._branches = Table._from_native(native.branches())
 
-    def _matrix(self, name: str, rows: int) -> npt.NDArray[np.float64]:
+    def _matrix(self, name: str, rows: Table, columns: Table) -> npt.NDArray[np.float64]:
         data = _column("f8", self._native.matrix(name))
-        return data.reshape(len(self._sites), rows).T
+        return data.reshape(columns.rows, rows.rows).T
 
     @property
-    def sites(self) -> npt.NDArray[np.int64]:
-        """The node of each column."""
+    def sites(self) -> Table:
+        """The columns of the power matrices: node and phase (empty where the power is spread
+        over the node's phases)."""
         return self._sites
+
+    @property
+    def taps(self) -> Table:
+        """The columns of the tap matrices: transformer and its position at the operating
+        point."""
+        return self._taps
 
     @property
     def voltages(self) -> Table:
@@ -338,22 +349,32 @@ class Sensitivities:
     @property
     def du_dp(self) -> npt.NDArray[np.float64]:
         """∂u/∂P in V/W, shaped (voltage rows, sites)."""
-        return self._matrix("du_dp", self._voltages.rows)
+        return self._matrix("du_dp", self._voltages, self._sites)
 
     @property
     def du_dq(self) -> npt.NDArray[np.float64]:
         """∂u/∂Q in V/var, shaped (voltage rows, sites)."""
-        return self._matrix("du_dq", self._voltages.rows)
+        return self._matrix("du_dq", self._voltages, self._sites)
 
     @property
     def dloading_dp(self) -> npt.NDArray[np.float64]:
         """∂loading/∂P in 1/W, shaped (branches, sites)."""
-        return self._matrix("dloading_dp", self._branches.rows)
+        return self._matrix("dloading_dp", self._branches, self._sites)
 
     @property
     def dloading_dq(self) -> npt.NDArray[np.float64]:
         """∂loading/∂Q in 1/var, shaped (branches, sites)."""
-        return self._matrix("dloading_dq", self._branches.rows)
+        return self._matrix("dloading_dq", self._branches, self._sites)
+
+    @property
+    def du_dtap(self) -> npt.NDArray[np.float64]:
+        """∂u per tap position in V, shaped (voltage rows, taps)."""
+        return self._matrix("du_dtap", self._voltages, self._taps)
+
+    @property
+    def dloading_dtap(self) -> npt.NDArray[np.float64]:
+        """∂loading per tap position, shaped (branches, taps)."""
+        return self._matrix("dloading_dtap", self._branches, self._taps)
 
     @property
     def solution(self) -> Solution:
@@ -362,8 +383,8 @@ class Sensitivities:
 
     def __repr__(self) -> str:
         return (
-            f"Sensitivities({len(self._sites)} sites, {self._voltages.rows} voltages, "
-            f"{self._branches.rows} branches)"
+            f"Sensitivities({self._sites.rows} sites, {self._taps.rows} taps, "
+            f"{self._voltages.rows} voltages, {self._branches.rows} branches)"
         )
 
 
@@ -967,21 +988,35 @@ class Grid:
     def sensitivities(
         self,
         nodes: Iterable[int] | None = None,
-        phase: Terminal | None = None,
+        phase: SitePhase | None = None,
+        transformers: Iterable[int] | None = None,
         symmetry: Symmetry = "auto",
         taps: Taps = "band",
         threads: int | None = None,
     ) -> Sensitivities:
-        """Sensitivities at the operating point of :meth:`solve`: per site (every energized
-        node, or ``nodes``), the derivative of every phase voltage and branch loading with
-        respect to the power consumed there, spread over the node's phases or on one
-        ``phase``. One factorization of the power-flow Jacobian serves every site; inverter
-        controls respond and tap positions are held."""
+        """Sensitivities at the operating point of :meth:`solve`: the derivative of every phase
+        voltage and branch loading with respect to the power consumed at each site (every
+        energized node, or ``nodes``) and to the position of each tap (or those of
+        ``transformers``). The power is spread over
+        the node's phases, on one ``phase``, or with ``"each"`` on each of them in turn, one
+        column per node and phase. One factorization of the power-flow Jacobian serves all;
+        inverter controls respond and tap positions are held."""
         return Sensitivities(
             self._native.sensitivities(
-                None if nodes is None else [int(n) for n in nodes], phase, symmetry, taps, threads
+                None if nodes is None else [int(n) for n in nodes],
+                phase,
+                None if transformers is None else [int(t) for t in transformers],
+                symmetry,
+                taps,
+                threads,
             )
         )
+
+    def distances(self, node: int | None = None) -> Table:
+        """How far each node is from the nearest source, or from ``node``: ``node`` and
+        ``distance_m``, the shortest way over closed lines with a length (``length_m``). Links
+        and transformers have none. NaN where no such way leads."""
+        return Table._from_native(self._native.distances(node))
 
     def fault(
         self,

@@ -190,17 +190,55 @@ fn rating(t: &Transformer) -> (C, C) {
     (C::new(r, x), C::new(g, -b))
 }
 
-/// Rated winding voltages after the tap.
+/// Magnitudes of the rated winding voltages after the tap.
 fn tapped(t: &Transformer) -> (f64, f64) {
     let (mut u1, mut u2) = (t.u1.0, t.u2.0);
     if let Some(tap) = t.tap {
-        let shift = tap.shift();
-        match tap.side {
-            Side::From => u1 += shift,
-            Side::To => u2 += shift,
-        }
+        let u = match tap.side {
+            Side::From => &mut u1,
+            Side::To => &mut u2,
+        };
+        *u = if tap.angle_deg == 0.0 { *u + tap.shift() } else { *u * tap.ratio(*u).norm() };
     }
     (u1, u2)
+}
+
+/// Turns the phase voltages of a transformer's sides by its phase shift on top of the clock
+/// number: the shift and the tap's angle `arg t`, `t` the tapped winding's voltage over its
+/// rated one. Applied as `Bᵀ·y·B`, which neither produces nor consumes power.
+///
+/// A phase shifter adds to each phase a combination of the phase voltages, so it is a real
+/// circulant matrix `m_k = z/3 + 2/3·cos(φ + 2πk/3)`, `k` = column − row. Its eigenvalues are
+/// `e^{jφ}` for the positive, `e^{−jφ}` for the negative (as for a vector group: Kirtley 2011,
+/// *Introduction to Electric Power Systems*, MIT 6.061, §4.5 in the `LibreTexts` edition) and `z`
+/// for the zero sequence. The quadrature part is a difference of phase voltages and vanishes for
+/// equal ones, so zero sequence sees `Re t` only: `z = |t|/Re t` against the magnitude in the
+/// windings' ratio.
+fn turn(t: &Transformer, sides: &[([usize; 3], Option<usize>)], y: &Dense) -> Option<Dense> {
+    let tap = |side: Side, u: f64| match t.tap {
+        Some(tap) if tap.side == side => tap.ratio(u),
+        _ => C::new(1.0, 0.0),
+    };
+    let (t1, t2) = (tap(Side::From, t.u1.0), tap(Side::To, t.u2.0));
+    let turns = [(-(t.shift_deg.to_radians() + t1.arg()), t1), (-t2.arg(), t2)];
+    if turns.iter().all(|(phi, t)| *phi == 0.0 && t.im == 0.0) {
+        return None;
+    }
+    let mut b = Dense::from_fn(y.rows, y.rows, |i, j| C::new(f64::from(u8::from(i == j)), 0.0));
+    for (&(phase, star), (phi, t)) in sides.iter().zip(turns) {
+        let z = if star.is_some() { t.norm() / t.re } else { 1.0 };
+        for (i, &row) in phase.iter().enumerate() {
+            for (j, &column) in phase.iter().enumerate() {
+                let k = ((j + 3 - i) % 3) as f64;
+                let m = z / 3.0 + 2.0 / 3.0 * (phi + 2.0 * PI / 3.0 * k).cos();
+                b.set(row, column, C::new(m, 0.0));
+            }
+            if let Some(star) = star {
+                b.set(row, star, C::new(1.0 - z, 0.0));
+            }
+        }
+    }
+    Some(y.congruence(&b))
 }
 
 /// The stamp of a transformer; `None` when both sides are open or not energized.
@@ -208,13 +246,14 @@ fn tapped(t: &Transformer) -> (f64, f64) {
 /// The magnetising admittance is split half to each side (pi model), which reproduces Power
 /// Grid Model's results to rounding.
 ///
-/// Symmetric: series admittance with complex ratio `t = N·e^{j·30°·clock}`,
-/// `I₁ = y/|t|²·V₁ − y/t̄·V₂`, `I₂ = −y/t·V₁ + y·V₂` (Grainger & Stevenson 1994, §2.9).
+/// Symmetric: series admittance with complex ratio `t = N·e^{jθ}`, θ the lag of side 2,
+/// `I₁ = y/|t|²·V₁ − y/t̄·V₂`, `I₂ = −y/t·V₁ + y·V₂` (Grainger & Stevenson 1994, §2.9;
+/// Zimmerman & Murillo-Sánchez 2024, *MATPOWER User's Manual* 8.0, eq. 3.2).
 /// Asymmetric: three single-phase units connected per winding (star: phase to star point;
 /// delta: phase to next phase), each `[[y/n², −y/n], [−y/n, y]]` between its winding voltages;
 /// the side-2 winding paired with side-1 winding k is the one whose balanced voltage lags by
 /// 30°·clock (Chen, Chen & Lu 1991, IEEE TPWRD 6(1); Kersting 2017, ch. 8). Zigzag: see
-/// [`zigzag`].
+/// [`zigzag`]. A phase shift on top of the clock number: see [`turn`].
 pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStamp> {
     let (u1, u2) = tapped(t);
     let (z, ym) = rating(t);
@@ -233,7 +272,7 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
         let zbase = u2 * u2 / t.sn.0;
         let y = 1.0 / (z * zbase);
         let ym = ym / zbase;
-        let ratio = C::from_polar(u1 / u2, f64::from(clock) * FRAC_PI_6);
+        let ratio = C::from_polar(u1 / u2, f64::from(clock) * FRAC_PI_6 + t.turn());
         let mut m = Dense::zeros(2, 2);
         m.set(0, 0, y / ratio.norm_sqr());
         m.set(0, 1, -y / ratio.conj());
@@ -335,6 +374,7 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
     }
     if t.winding_from.zigzag() || t.winding_to.zigzag() {
         zigzag(t, &sides, &mut y)?;
+        y = turn(t, &sides, &y).unwrap_or(y);
         return Some(SiStamp {
             kind: ElementKind::Transformer,
             id: t.id,
@@ -405,6 +445,7 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
             *dst += src;
         }
     }
+    y = turn(t, &sides, &y).unwrap_or(y);
     let ties = Ties::Some { pairs, couplings };
     Some(SiStamp { kind: ElementKind::Transformer, id: t.id, pins: stamp_pins, bases, ports, y, ties })
 }

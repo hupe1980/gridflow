@@ -85,6 +85,16 @@ def test_out_of_service_unsupported_rows_are_accepted() -> None:
     gridflow.Grid.from_pandapower(net)
 
 
+def test_lines_keep_their_length() -> None:
+    net, _ = fixture("cigre_lv")
+    grid = gridflow.Grid.from_pandapower(net)
+    lines = json.loads(grid.to_json())["lines"]
+    assert [x["length_m"] for x in lines] == pytest.approx(
+        (values(net["line"], "length_km") * 1e3).tolist()
+    )
+    assert np.nanmax(grid.distances()["distance_m"]) > 100
+
+
 def test_indices_and_values_are_checked() -> None:
     net, _ = fixture("kerber_landnetz")
     net["load"] = net["load"].rename(index={net["load"].index[0]: 10**9})
@@ -99,7 +109,7 @@ def test_transformer_cases_are_refused() -> None:
     net, _ = fixture("meshed")
     trafo = net["trafo"]
     trafo.loc[0, "vector_group"] = "Yzn6"
-    trafo.loc[1, "tap_changer_type"] = "Ideal"
+    trafo.loc[1, "tap_changer_type"] = "Magic"
     trafo.loc[2, "df"] = 0.9
     with pytest.raises(gridflow.Error) as err:
         gridflow.Grid.from_pandapower(net)
@@ -155,8 +165,9 @@ def test_studies_run_on_a_converted_grid() -> None:
     assert list(table["node"]) == leaves and np.all(table["p_w"] > 0)
 
 
-def test_a_batch_built_with_element_ids_equals_single_solves() -> None:
-    net, _ = fixture("kerber_landnetz")
+@pytest.mark.parametrize("name", ["kerber_landnetz", "phase_shifters"])
+def test_a_batch_built_with_element_ids_equals_single_solves(name: str) -> None:
+    net, _ = fixture(name)
     loads = net["load"]
     scale = np.array([0.5, 1.0, 2.0])[:, None]
     p = scale * (loads["p_mw"].to_numpy() * 1e6)
@@ -495,7 +506,10 @@ def test_rows_that_cannot_be_represented_are_refused() -> None:
         ("Dzn0", 0.0, True),
         ("ZNd4", 120.0, True),
         ("Dyn", 0.0, False),
-        ("Dyn", 10.0, False),
+        ("Dyn", 10.0, True),
+        ("YNyn0", 17.0, True),
+        ("Dyn5", 163.5, True),
+        ("nan", 17.0, True),
         ("Dyn5", 330.0, False),
         ("Yzn6", 180.0, False),
         ("Zzn0", 0.0, False),
@@ -512,6 +526,19 @@ def test_vector_groups(group: str, shift: float, ok: bool) -> None:
     gpp.runpp(net)
     angle = net["res_trafo"]["va_hv_degree"] - net["res_trafo"]["va_lv_degree"]
     assert abs((float(angle.iloc[0]) - shift + 180) % 360 - 180) < 5
+
+
+def test_a_blank_shift_is_that_of_the_clock_number() -> None:
+    net, want = fixture("kerber_landnetz")
+    net["trafo"]["vector_group"], net["trafo"]["shift_degree"] = "Dyn5", np.nan
+    gpp.runpp(net)
+    assert np.allclose(net["res_bus"]["va_degree"], want["res_bus"]["va_degree"], atol=1e-6)
+    net["trafo"]["vector_group"] = None
+    assert refused(net) == {("trafo", 0, "not_finite")}
+    net, _ = fixture("phase_shifters")
+    net["trafo3w"].loc[0, "shift_lv_degree"] = np.nan  # no vector group
+    net["trafo3w"].loc[4, "shift_lv_degree"] = np.nan  # YN0yn0d5
+    assert refused(net) == {("trafo3w", 0, "not_finite")}
 
 
 def test_load_types_are_descriptions_unless_delta() -> None:
@@ -793,6 +820,30 @@ def test_tap_controllers_act_on_request_only() -> None:
         gpp.runpp(net, run_control=True)
 
 
+def test_only_ratio_taps_are_regulated() -> None:
+    """A regulator takes the voltage to move with the winding's ratio."""
+    net, _ = cascade()
+    net["trafo"].loc[0, "tap_step_degree"] = 90.0
+    net["trafo"]["tap_dependency_table"] = [False, True, False]
+    net["trafo"]["id_characteristic_table"] = [None, 0, None]
+    row = {"id_characteristic": 0, "step": 0, "voltage_ratio": 1.0, "angle_deg": 0.0}
+    net["trafo_characteristic_table"] = pd.DataFrame([{**row, "vk_percent": 4, "vkr_percent": 1}])
+    gridflow.Grid.from_pandapower(net)
+    net["trafo"].loc[0, "tap_pos"] = 1
+    with pytest.raises(gridflow.Error) as err:
+        gridflow.Grid.from_pandapower(net, tap_control=True)
+    assert {(p["element"], p["rule"]) for p in err.value.problems} == {
+        ("controller", "phase_shifter")
+    }
+    assert len(err.value.problems) == 2
+    net, _ = cascade()
+    net["trafo"]["tap_changer_type"] = "Ideal"
+    net["trafo"]["tap_step_percent"], net["trafo"]["tap_step_degree"] = 0.0, 1.0
+    with pytest.raises(gridflow.Error) as err:
+        gridflow.Grid.from_pandapower(net, tap_control=True)
+    assert {p["rule"] for p in err.value.problems} == {"phase_shifter"}
+
+
 def test_controllers_of_pandapower_2_are_read() -> None:
     net, _ = cascade()
     old = type("DiscreteTapControl", (), {"tid": 0, "trafotable": "trafo", "side": "lv"})()
@@ -871,3 +922,74 @@ class AsAttributes(dict[str, Any]):
     """Tables as attributes, as a pandapower network has them."""
 
     __getattr__ = dict.__getitem__
+
+
+def test_tap_data_without_a_counterpart_is_refused() -> None:
+    """Every tap gridflow would compute differently, by table, index and rule."""
+    net, _ = fixture("phase_shifters")
+    trafo, three = net["trafo"], net["trafo3w"]
+    trafo.loc[4, "tap_step_percent"] = 1.0  # ideal by degrees and by percent
+    trafo.loc[6, "tap_pos"] = 5  # no such row
+    trafo.loc[7, "id_characteristic_table"] = None
+    trafo["tap2_pos"], trafo["tap2_neutral"] = 0.0, 0.0
+    trafo["tap2_side"], trafo["tap2_changer_type"] = "hv", "Ratio"
+    trafo.loc[1, "tap2_pos"] = 2.0
+    three.loc[4, "tap_pos"] = 7
+    blank = dict.fromkeys(net["trafo_characteristic_table"].columns)  # used by no transformer
+    net["trafo_characteristic_table"] = pd.concat(
+        [net["trafo_characteristic_table"].astype(object), pd.DataFrame([blank], dtype=object)]
+    )
+    assert refused(net) == {
+        ("trafo", 1, "second_tap"),
+        ("trafo", 4, "phase_shifter"),
+        ("trafo", 6, "tap_table"),
+        ("trafo", 7, "tap_table"),
+        ("trafo3w", 4, "tap_table"),
+    }
+    net, _ = fixture("kerber_landnetz")
+    net["trafo"] = net["trafo"].drop(columns=["tap_dependency_table"], errors="ignore")
+    net["trafo"]["tap_dependent_impedance"] = True
+    assert refused(net) == {("trafo", 0, "tap_table")}
+
+
+def test_the_loading_of_a_transformer_refers_to_its_own_rating() -> None:
+    net, want = fixture("phase_shifters")
+    # Its tap table replaces this value, so nothing else changes.
+    net["trafo"].loc[6, "vk_percent"] = 100.0
+    gpp.runpp(net, **OPTIONS["phase_shifters"])
+    got, expected = (values(x["res_trafo"], "loading_percent") for x in (net, want))
+    assert got == pytest.approx(expected, abs=1e-6)
+
+
+def test_distances_pass_through_three_winding_transformers() -> None:
+    net, _ = fixture("industrial")
+    grid = gridflow.Grid.from_pandapower(net)
+    distances = grid.distances()
+    reach = dict(zip(distances["node"].tolist(), distances["distance_m"].tolist(), strict=True))
+    model = json.loads(grid.to_json())
+    assert any(x["id"] // gpp.OFFSETS["trafo3w_line"] == 1 for x in model["lines"])
+    closed = [t for t in model["transformers"] if t["from_status"] and t["to_status"]]
+    assert all(reach[t["from"]] == reach[t["to"]] or math.isnan(reach[t["from"]]) for t in closed)
+    assert not any(math.isnan(reach[b]) for b in (3, 4, 5))
+
+
+def test_phase_shifters_of_pandapower_2() -> None:
+    """Without tap changer types the flag ``tap_phase_shifter`` makes an ideal phase shifter."""
+    net, want = fixture("kerber_landnetz")
+    net["trafo"] = net["trafo"].drop(columns=["tap_changer_type", "vector_group"], errors="ignore")
+    net["trafo"] = net["trafo"].assign(
+        tap_side="lv", tap_pos=3, tap_neutral=0, tap_step_percent=0.0, tap_step_degree=2.0
+    )
+    net["trafo"]["tap_phase_shifter"] = True
+    gpp.runpp(net)
+    turned = values(net["res_bus"], "va_degree") - values(want["res_bus"], "va_degree")
+    low = values(net["bus"], "vn_kv") < 1
+    assert np.allclose(turned[low], 6.0) and np.allclose(turned[~low], 0.0)
+
+
+def test_angles_cannot_be_left_out() -> None:
+    net, _ = fixture("kerber_landnetz")
+    gpp.runpp(net, calculate_voltage_angles=True)
+    for value in (False, "auto"):
+        with pytest.raises(ValueError, match="phase shifts"):
+            gpp.runpp(net, calculate_voltage_angles=value)

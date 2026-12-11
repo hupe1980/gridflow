@@ -79,17 +79,23 @@ result = grid.solve_batch({"loads": {"id": ids, "p_w": p_w, "q_var": q_var}})
 
 - Lines: per-km values times length, divided over `parallel` (capacitance multiplied);
   `g_us_per_km` as a loss factor; the rating `max_i_ka · df · parallel`; zero sequence when
-  `r0_ohm_per_km`, `x0_ohm_per_km` and `c0_nf_per_km` are given.
+  `r0_ohm_per_km`, `x0_ohm_per_km` and `c0_nf_per_km` are given; the length, for
+  [distances](@/docs/model.md#voltage-over-distance).
 - Transformers: nameplate values times `parallel`; the vector group, zigzag included, with
-  the clock number from `shift_degree` where the group has none (without a group: Dyn for an
-  odd clock number, YNyn for an even one); ratio taps on either side for tap changer type
-  `Ratio` or `Symmetrical`; a tap position without a tap changer type (as in SimBench) leaves
-  the rated ratio, as in pandapower. Iron losses above `i0 · sn` leave a purely resistive
-  magnetising branch, as in pandapower.
+  any `shift_degree`: the clock number is the group's, or the nearest where it has none
+  (without a group: Dyn for an odd clock number, YNyn for an even one), and the rest is
+  [`shift_deg`](@/docs/model.md#phase-shifters).
+- Taps on either side, at the given position: `Ratio` and `Symmetrical` with their
+  `tap_step_degree`, `Ideal` phase shifters, and `Tabular` ones with
+  `trafo_characteristic_table`, short-circuit voltages included; pandapower 2's
+  `tap_phase_shifter`. Transformers that share a table each take the row of their own
+  position; pandapower 3.5.6 gives them all the same one. A tap position without a tap
+  changer type (as in SimBench) leaves the rated ratio, as in pandapower.
+- Iron losses above `i0 · sn` leave a purely resistive magnetising branch, as in pandapower.
 - Three-winding transformers: their star equivalent, three transformers around an internal
-  node, with a tap at the terminal or the star point and the iron losses on `loss_side`.
-  Star or delta windings by `vector_group` (such as `YN0yn0d5`) or the phase shifts. A
-  star-point tap with a blank `tap_step_degree` acts as a ratio tap; pandapower 3.5.6
+  node, with the same taps at the terminal or the star point and the iron losses on
+  `loss_side`. Star or delta windings by `vector_group` (such as `YN0yn0d5`) or the phase
+  shifts. A star-point tap with a blank `tap_step_degree` acts as a ratio tap; pandapower 3.5.6
   ignores it.
 - Impedances (`impedance`) with the same values in both directions, between buses of the
   same rated voltage.
@@ -108,20 +114,20 @@ result = grid.solve_batch({"loads": {"id": ids, "p_w": p_w, "q_var": q_var}})
 - In-service flags; an out-of-service bus opens the branch sides at it and switches off its
   appliances.
 - External grids: `vm_pu`, `va_degree`; `s_sc_max_mva` and `rx_max` when given, otherwise
-  gridflow's default short-circuit power (10 GVA).
+  gridflow's default short-circuit power (10 GVA). A large transmission network may have no
+  solution behind it: give `s_sc_max_mva` there. `runpp` holds the bus itself.
 - Short-circuit data of `gen` (`sn_mva`, `vn_kv`, `xdss_pu`, `rdss_ohm`, `cos_phi`), `sgen`
   (`sn_mva` with `k`, or with `lrc_pu` and `rx` for `generator_type` `async`) and `motor`, where
   complete: those units feed the faults of `Grid.short_circuit`.
 
-`runpp` holds every external grid's bus voltage at its set point, as pandapower's power
-flow does, and gridflow's transformer is the pi model (`trafo_model="pi"`); pandapower's
-default T model differs from it by up to 1e-6 pu on the test networks. Options
-that do not change the answer (`algorithm`, `init`, `tolerance_mva`, `trafo_model`, …) are
-accepted, `voltage_depend_loads=False` makes every load constant power,
-`trafo3w_losses` is the `loss_side` of transformers without one, and
-`distributed_slack=True`, `enforce_p_lims=True`, `trafo_loading="power"` and unknown options
-are refused. A failed
-run raises and leaves empty result tables with `net.converged` False.
+`runpp` holds every external grid's bus voltage at its set point, as pandapower's power flow
+does, and gridflow's transformer is the pi model (`trafo_model="pi"`); pandapower's default T
+model differs from it by up to 1e-6 pu on the test networks. Options that do not change the
+answer (`algorithm`, `init`, `tolerance_mva`, `trafo_model`, …) are accepted,
+`voltage_depend_loads=False` makes every load constant power, `trafo3w_losses` is the
+`loss_side` of transformers without one, and `distributed_slack=True`, `enforce_p_lims=True`,
+`calculate_voltage_angles` other than `True`, `trafo_loading="power"` and unknown options are
+refused. A failed run raises and leaves empty result tables with `net.converged` False.
 
 ## Reactive limits
 
@@ -202,7 +208,8 @@ sign.
 
 With `tap_control=True` every `DiscreteTapControl` in service becomes a
 [regulator](@/docs/regulation.md) with the same side and band, in every calculation with the
-grid. Tap controllers of another kind and those of three-winding transformers are refused;
+grid. Tap controllers of another kind, of taps with an angle or a table and of three-winding
+transformers are refused;
 controllers of other elements are ignored.
 
 pandapower's tables hold no efficiencies and no delays, so the defaults apply (0.95 each way,
@@ -233,7 +240,7 @@ The network needs the data pandapower needs, and what is missing is refused by n
 `s_sc_max_mva` and `rx_max` (`_min` for minimum currents) of external grids, `endtemp_degree`
 of lines for minimum currents, the machine data of generators and motors, `sn_mva` and `k` of
 static generators. As in pandapower, transformers keep their rated ratio whatever their tap
-position, and loads and storage feed nothing.
+position and turn nothing, and loads and storage feed nothing.
 
 The results agree except where pandapower 3.5.6 departs from the method:
 - Several static generators: pandapower adds their currents as phasors of assumed angles,
@@ -261,19 +268,21 @@ earth faults, given zero-sequence line data, and the currents of every branch.
 
 ## What is refused, by name
 
-Every in-service element or value that gridflow would compute differently is refused, all
-at once, in one `gridflow.Error` whose problems name the table, the index, the field and a
-rule: FACTS devices, elements of direct-current grids and other tables gridflow does not
-model (`unsupported_element`); different set points at one bus (`conflicting_set_points`);
-with `enforce_q_lims`, reactive capability curves (`capability_curve`); impedances that
-differ between their directions or join rated voltages (`impedance`);
-loads mixing constant power, current and impedance (`mixed_zip`); closed bus-bus switches
-with an impedance (`switch_impedance`); phase-shifting or table-driven taps
-(`phase_shifter`); transformer derating (`derating`); a clock number that contradicts the
-windings or the phase shift (`vector_group`); three-winding transformers whose star
-equivalent has a negative resistance (`negative_resistance`); conductance without capacitance
-(`conductance`); indices outside 0 to 10⁹ (`index_range`) and missing values
-(`not_finite`); energy data of storage that contradicts itself (`out_of_range`). Out-of-service rows of these are left out.
+Every in-service element or value that gridflow would compute differently is refused, all at
+once, in one `gridflow.Error` whose problems name the table, the index, the field and a rule:
+FACTS devices, elements of direct-current grids and other tables gridflow does not model
+(`unsupported_element`); different set points at one bus (`conflicting_set_points`); with
+`enforce_q_lims`, reactive capability curves (`capability_curve`); impedances that differ
+between their directions or join rated voltages (`impedance`); loads mixing constant power,
+current and impedance (`mixed_zip`); closed bus-bus switches with an impedance
+(`switch_impedance`); tap changer types other than those above and regulated phase shifters
+(`phase_shifter`); a position its tap table does not hold and impedances by spline
+(`tap_table`); a second tap changer off its neutral position (`second_tap`); transformer
+derating (`derating`); a clock number that contradicts the windings, or a phase shift that is
+another multiple of 30° (`vector_group`); three-winding transformers whose star equivalent has a
+negative resistance (`negative_resistance`); conductance without capacitance (`conductance`);
+indices outside 0 to 10⁹ (`index_range`) and missing values (`not_finite`); energy data of
+storage that contradicts itself (`out_of_range`). Out-of-service rows of these are left out.
 
 `runpp` is pandapower's power flow without its control loop: controllers are ignored and
 `run_control=True` is refused. [Tap controllers](#over-time) are read on request; gridflow's

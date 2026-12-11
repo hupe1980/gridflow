@@ -64,7 +64,8 @@ builds on this. State estimation keeps the grid's topology and refuses branch pr
 - `taps(k)`: the tap position of every regulator in scenario `k`.
 
 A scenario that failed is NaN throughout. Results are bitwise identical for any
-`Options::threads`.
+`Options::threads` on one kind of processor. Between processors (x86-64, ARM, WebAssembly) the last
+digits differ, far below the tolerance: compare results with a tolerance, not bit for bit.
 
 ## Python
 
@@ -97,6 +98,25 @@ scenario and row, ready to group or pivot:
 ```python
 df = result.branches.to_pandas()          # scenario, id, kind, p_from, …, loading
 df.groupby("id")["loading"].max()         # the highest loading of each branch over the year
+```
+
+## Comparing cable types
+
+Branch parameters are the same in every scenario, but a switching state can choose between
+branches. To compare types for a line, put one line per type between the same nodes
+and close one of them per scenario:
+
+```python
+import json
+
+types = {101: {"r1_ohm": 0.0627, "x1_ohm": 0.0242}, 102: {"r1_ohm": 0.0375, "x1_ohm": 0.0240}}
+model = json.loads(grid.to_json())
+line = model["lines"].pop()            # the line to replace
+model["lines"] += [{**line, "id": i, "sequence": t} for i, t in types.items()]
+
+candidates = gridflow.Grid.from_json(json.dumps(model))
+result = candidates.solve_batch({"branches": {"id": list(types), "status": np.eye(len(types))}})
+result.nodes["u_pu"].min(axis=1)       # lowest voltage per cable type
 ```
 
 ## Solving a kept grid again

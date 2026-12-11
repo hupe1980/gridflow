@@ -34,6 +34,7 @@
 mod batch;
 mod contingency;
 mod dense;
+mod distance;
 mod envelope;
 mod error;
 mod estimate;
@@ -53,6 +54,9 @@ mod thermal;
 pub mod units;
 mod validate;
 
+/// The version of this crate, such as `0.10.0`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use batch::BatchSolution;
 pub use contingency::{ContingencyOptions, ContingencyTable};
 pub use envelope::{EnvelopeOptions, EnvelopeTable};
@@ -68,7 +72,7 @@ pub use regulate::{RegulatorState, RegulatorTable};
 pub use results::{
     ApplianceTable, BatchFlows, BatchNodes, BranchTable, ConductorTable, ConnectionTable, NodeTable, Solution,
 };
-pub use sensitivity::{Sensitivities, SensitivityOptions};
+pub use sensitivity::{Sensitivities, SensitivityOptions, SitePhase};
 pub use short_circuit::{
     Fault, FaultCase, FaultKind, FaultSolution, ShortCircuitOptions, ShortCircuitTable, TerminalSet,
 };
@@ -417,15 +421,17 @@ impl Grid {
         self.solution(&s.prep, &s.case, s.symmetry, tolerance, s.converged.clone(), s.regulators.clone())
     }
 
-    /// Sensitivities at the operating point of [`Grid::solve`]: per site node, the derivative
-    /// of every phase voltage and every branch loading with respect to the active and reactive
-    /// power consumed there (see [`SensitivityOptions`]). One factorization of the power-flow
-    /// Jacobian serves all sites; inverter controls respond, tap positions are held.
+    /// Sensitivities at the operating point of [`Grid::solve`]: the derivative of every phase
+    /// voltage and every branch loading with respect to the active and reactive power consumed
+    /// at each site (see [`SensitivityOptions`]) and to the position of each tap. One
+    /// factorization of the power-flow Jacobian serves all; inverter controls respond, tap
+    /// positions are held.
     ///
     /// # Errors
-    /// [`Error::Invalid`] for an unknown node, a node without the phase, or a single phase
-    /// with a symmetric solve; the errors of [`Grid::solve`]; [`Error::Limit`] when the
-    /// matrices would exceed 10⁸ entries (choose fewer sites); [`Error::Unsupported`] when
+    /// [`Error::Invalid`] for an unknown node, a node without the phase, a transformer without
+    /// a tap, or a single phase with a symmetric solve; the errors of [`Grid::solve`];
+    /// [`Error::Limit`] when the matrices would exceed 10⁸ entries (choose fewer nodes or
+    /// transformers); [`Error::Unsupported`] when
     /// the Jacobian at the operating point is singular (the voltage-collapse point).
     ///
     /// ```
@@ -433,12 +439,32 @@ impl Grid {
     ///
     /// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
     /// let s = grid.sensitivities(&SensitivityOptions::default())?;
-    /// let (c, r) = (s.column(3).unwrap(), s.row(3, Terminal::A).unwrap());
+    /// let (c, r) = (s.column(3, None).unwrap(), s.row(3, Terminal::A).unwrap());
     /// println!("{:.2} V per kW", -1e3 * s.du_dp[c * s.rows() + r]); // feed-in raises the voltage
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn sensitivities(&self, options: &SensitivityOptions) -> Result<Sensitivities, Error> {
         sensitivity::sensitivities(self, options)
+    }
+
+    /// How far each node (in the order of [`Model::nodes`]) is from the nearest source, or from
+    /// the node `from`: the shortest way over closed lines with a [`length`](model::Line::length).
+    /// Links and transformers have none. `None` where no such way leads.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for an unknown node.
+    ///
+    /// ```
+    /// use gridflow::{Grid, units::m};
+    ///
+    /// let mut model = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?.model().clone();
+    /// model.lines[0].length = Some(m(300.0));
+    /// let distances = Grid::new(model)?.distances(None)?;
+    /// assert_eq!(distances, [Some(m(0.0)), Some(m(0.0)), Some(m(300.0))]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn distances(&self, from: Option<Id>) -> Result<Vec<Option<units::Meters>>, Error> {
+        distance::distances(self, from)
     }
 
     /// A simulation over time that starts from this grid: tap positions and states of charge
@@ -502,11 +528,14 @@ impl Grid {
                 tap.pos = position;
             }
         }
-        let mode = match symmetry.resolve(&model) {
-            Symmetry::Asymmetric => Mode::Asymmetric,
-            _ => Mode::Symmetric,
-        };
-        network::build(&model, &self.inner.topology, mode).map(|n| Arc::new(Prepared::new(n)))
+        let symmetric = symmetry.resolve(&model) != Symmetry::Asymmetric;
+        self.network_of(&model, symmetric).map(|n| Arc::new(Prepared::new(n)))
+    }
+
+    /// The network of `model`, this grid's with other tap positions.
+    pub(crate) fn network_of(&self, model: &Model, symmetric: bool) -> Result<network::Network, Error> {
+        let mode = if symmetric { Mode::Symmetric } else { Mode::Asymmetric };
+        network::build(model, &self.inner.topology, mode)
     }
 
     fn solution(

@@ -86,7 +86,12 @@ impl fmt::Display for Error {
                 write!(f, "cannot read {format} input: {}", Escaped(message))
             }
             Error::Limit { what, limit, actual } => {
-                write!(f, "input has {actual} {what}, more than the limit of {limit}; raise it with Limits")
+                let fix = if *what == "sensitivity entries" {
+                    "choose fewer nodes or transformers"
+                } else {
+                    "raise it with Limits"
+                };
+                write!(f, "input has {actual} {what}, more than the limit of {limit}; {fix}")
             }
             Error::Unsupported { what } => write!(f, "not supported: {}", Escaped(what)),
             Error::Invalid(problems) => {

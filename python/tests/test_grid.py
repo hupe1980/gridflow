@@ -381,13 +381,13 @@ def test_hosting_capacity_together_is_one_power_for_every_node() -> None:
 def test_sensitivities_predict_a_small_load() -> None:
     grid = gridflow.load(FEEDER)
     sens = grid.sensitivities()
-    rows, sites = sens.voltages.rows, len(sens.sites)
+    rows, sites = sens.voltages.rows, sens.sites.rows
     assert sens.du_dp.shape == (rows, sites)
     assert sens.dloading_dq.shape == (sens.branches.rows, sites)
     data = json.loads(FEEDER.read_text())
     data.setdefault("loads", []).append({"id": 9999, "node": 3, "p_w": 1000.0})
     after = gridflow.Grid.from_json(json.dumps(data)).solve()
-    c = int(np.flatnonzero(sens.sites == 3)[0])
+    c = int(np.flatnonzero(sens.sites["node"] == 3)[0])
     r = int(np.flatnonzero((sens.voltages["node"] == 3) & (sens.voltages["terminal"] == "a"))[0])
     assert sens.voltages["u"][r] == pytest.approx(abs(grid.solve().voltage(3, "a") or 0))
     change = abs(after.voltage(3, "a") or 0) - sens.voltages["u"][r]
@@ -400,7 +400,44 @@ def test_sensitivities_options_are_validated() -> None:
         grid.sensitivities(nodes=[999_999], phase="b", symmetry="symmetric")
     assert {p["rule"] for p in err.value.problems} == {"unknown_node", "needs_asymmetric"}
     single = grid.sensitivities(nodes=[3], phase="b")
-    assert single.solution.symmetry == "asymmetric" and single.sites.tolist() == [3]
+    assert single.solution.symmetry == "asymmetric"
+    assert single.sites["node"].tolist() == [3] and single.sites["phase"].tolist() == ["b"]
+    assert set(grid.sensitivities().sites["phase"]) == {""}
+
+
+def test_sensitivities_of_each_phase_and_tap() -> None:
+    grid = gridflow.Grid.from_pgm_json((ORACLE / "taps_asym.input.json").read_text())
+    each = grid.sensitivities(phase="each")
+    b = grid.sensitivities(phase="b")
+    columns = each.sites["phase"] == "b"
+    assert np.array_equal(each.sites["node"][columns], b.sites["node"])
+    assert np.array_equal(each.du_dp[:, columns], b.du_dp)
+    taps = each.taps.rows
+    assert taps > 0 and each.du_dtap.shape == (each.voltages.rows, taps)
+    assert each.dloading_dtap.shape == (each.branches.rows, taps)
+    # One position further, as far as the linear model reaches.
+    model = json.loads(grid.to_json())
+    model["regulators"] = []
+    by_id = {t["id"]: t for t in model["transformers"]}
+    for t, position in zip(each.taps["transformer"], each.taps["position"], strict=True):
+        by_id[t]["tap"]["pos"] = int(position)
+    by_id[int(each.taps["transformer"][0])]["tap"]["pos"] += 1
+    moved = gridflow.Grid.from_json(json.dumps(model)).sensitivities()
+    change = moved.voltages["u"] - each.voltages["u"]
+    assert change == pytest.approx(each.du_dtap[:, 0], rel=0.1, abs=0.01)
+    assert np.abs(change).max() > 1
+
+
+def test_distances_follow_the_lengths_of_lines() -> None:
+    model = json.loads(FEEDER.read_text())
+    assert np.isnan(gridflow.load(FEEDER).distances()["distance_m"][-1])
+    model["lines"][0]["length_m"] = 300.0
+    grid = gridflow.Grid.from_json(json.dumps(model))
+    d = grid.distances()
+    assert d["node"].tolist() == [1, 2, 3] and d["distance_m"].tolist() == [0, 0, 300]
+    assert grid.distances(3)["distance_m"].tolist() == [300, 300, 0]
+    with pytest.raises(gridflow.Error, match="99"):
+        grid.distances(99)
 
 
 def test_branch_profiles_switch_scenarios() -> None:
@@ -577,3 +614,21 @@ def test_the_simulation_guide_runs(monkeypatch: pytest.MonkeyPatch) -> None:
         exec(block, names)
     np.testing.assert_allclose(names["step"].temperatures["loss_of_life_h"], [0.36], atol=0.005)
     np.testing.assert_allclose(names["day"]["hot_spot_max_c"].max(), 97.5, atol=0.1)
+
+
+def test_cable_types_compare_in_one_batch() -> None:
+    """The recipe of the batch guide: candidates side by side, one closed per scenario."""
+    model = json.loads(FEEDER.read_text())
+    line = model["lines"].pop()
+    types = {
+        101: {"r1_ohm": 0.0627, "x1_ohm": 0.0242},
+        102: {"r1_ohm": 0.0375, "x1_ohm": 0.0240, "c1_f": 9e-8},
+    }
+    candidates = [{**line, "id": i, "sequence": t} for i, t in types.items()]
+    grid = gridflow.Grid.from_json(json.dumps({**model, "lines": candidates}))
+    batch = grid.solve_batch({"branches": {"id": list(types), "status": np.eye(len(types))}})
+    for k, candidate in enumerate(candidates):
+        alone = gridflow.Grid.from_json(json.dumps({**model, "lines": [candidate]})).solve()
+        assert batch.nodes["u_pu"][k] == pytest.approx(alone.nodes["u_pu"], abs=1e-9)
+        loading = batch.solution(k).branches["loading"]
+        assert loading[k] == pytest.approx(alone.branches["loading"][0])

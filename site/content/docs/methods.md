@@ -40,7 +40,7 @@ with unequal per-phase values or on fewer than three phases.
 |---|---|---|
 | Line, sequence values | pi model; phase matrix self `(2·z₁ + z₀)/3`, mutual `(z₀ − z₁)/3` | Fortescue 1918; Kersting 2017, *Distribution System Modeling and Analysis*, 4th ed., §6.3–6.4 |
 | Line, matrices | pi model over the given conductors, neutral kept | Kersting 2017, §6.4 |
-| Transformer | per-phase units from `uk`, `pk`, `i0`, `p0`; magnetising branch split over both sides; windings paired by the clock number; off-nominal tap as a ratio | Chen, Chen & Lu 1991, IEEE TPWRD 6(1); Kersting 2017, ch. 8; Grainger & Stevenson 1994, §2.6, §2.9 |
+| Transformer | per-phase units from `uk`, `pk`, `i0`, `p0`; magnetising branch split over both sides; windings paired by the clock number; off-nominal tap as a ratio; [phase shift](#phase-shift) | Chen, Chen & Lu 1991, IEEE TPWRD 6(1); Kersting 2017, ch. 8; Grainger & Stevenson 1994, §2.6, §2.9 |
 | Source | ideal three-phase voltage behind `z = U_n²/S_k` (R/X and Z₀/Z₁ as given), star point earthed | IEC 60909-0:2016, §6.2 |
 | Load, generator | ZIP: `I = conj(S_n)·(|u|/u_n)^k / ū`, k = 0, 1, 2; wye per phase, delta per phase pair | IEEE Task Force on Load Representation 1993, IEEE TPWRS 8(2) |
 | Shunt | sequence admittances to earth | Kersting 2017, §6.3 |
@@ -63,6 +63,22 @@ Zero sequence cancels in the difference: the two sides are uncoupled in it, and 
 side has an impedance to earth of its own. Transformer nameplates rarely give it; gridflow
 takes a tenth of the short-circuit impedance, the convention of Power Grid Model. Where an
 earth fault close to the transformer matters, compare with the manufacturer's value.
+
+### Phase shift
+
+A tap that adds `k` times the rated voltage at the angle α gives its winding the voltage
+`t = 1 + k·e^{jα}`: `|t|` scales the ratio and `arg t` turns the voltage, together with
+`shift_deg`. In a symmetric solve the turn is part of the complex ratio
+(Zimmerman & Murillo-Sánchez 2024, [MATPOWER User's
+Manual](https://matpower.org/docs/MATPOWER-manual-8.0.pdf) 8.0, §3.2, eq. 3.2).
+
+In an asymmetric solve it is a real matrix over the phase voltages, because a phase shifter
+adds voltages of the other phases to each phase. It turns the positive sequence by φ and the
+negative sequence by −φ, as a vector group does (Kirtley 2011, [Introduction to Electric Power
+Systems](https://eng.libretexts.org/Bookshelves/Electrical_Engineering/Electro-Optics/Introduction_to_Electric_Power_Systems_(Kirtley)/04:_Introduction_to_symmetrical_components/4.05:_Transformers),
+§4.5). The quadrature part is a difference of two phase voltages, so the zero sequence passes
+unturned and sees the in-phase part of the tap only. The stage has no losses. The
+short-circuit impedance is the one at the given position.
 
 ## Solvers
 
@@ -134,8 +150,10 @@ smooth, and Newton takes the piece the iterate lies on, so a generator enters an
 limit as the iteration goes (Hintermüller, Ito & Kunisch 2002, SIAM J. Optim. 13(3)). `γ` is
 the size of the node's admittance; it scales the equation and does not change its solutions.
 
-Newton starts from 1 pu at every node, turned by the clock numbers between the node and its
-source (the flat start of Tinney & Hart 1967, IEEE Trans. PAS 86(11)). With limits it solves
+Newton starts from 1 pu at every node, turned by the transformers' phase shifts between the node
+and its source. In transmission networks the angles may lie far from there, so on grids with a
+held voltage the steps, and the norm that damps them, are those of the power balance in polar
+coordinates, magnitude and angle (Tinney & Hart 1967, IEEE Trans. PAS 86(11)). With limits it solves
 twice: first without them, which is the answer if every `Q` lies within its limits, and
 otherwise from there with them. Where generators at their limits leave two solutions, this
 start leads to the one with the high voltage.
@@ -397,6 +415,21 @@ A phase voltage `u = v_p − v_n` changes by `d|u| = Re(ū·du)/|u|`. A conducto
 neutral, earthing and controls are included. The loading is the largest conductor current
 over the rating. Among conductors within 1e-9 of the largest, the derivative is the
 largest one: the one-sided derivative of the maximum under added consumption.
+
+A tap position `p` enters through the transformer's admittance, so the state moves by
+
+```text
+J·dx = −∂Y/∂p·V
+```
+
+(Peschon et al. 1968, for parameters of the network), and the transformer's own currents also
+change directly: `di = ∂Y/∂p·v + Y·dv`. `∂Y/∂p` is a central difference of the admittance at
+±1e-5 of the rated voltage, exact to about 1e-10 for every winding, earthing and tap angle.
+
+## Distances
+
+The distance of a node is the shortest way over closed lines with a length (Dijkstra 1959,
+Numer. Math. 1), from the nearest source or a chosen node. Links and transformers count as zero.
 
 ## Simulation over time
 

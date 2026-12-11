@@ -36,7 +36,7 @@ The grid file is gridflow JSON or Power Grid Model input JSON; the format is det
 | `hosting-capacity GRID` | the capacity per node and what limits it | `--direction`, `--phase`, `--cos-phi`, `--u-min`, `--u-max`, `--max-change`, `--max-loading`, `--nodes`, `--together`, `--taps` |
 | `envelopes GRID` | import and export envelope per forecast step and what limits each | `--batch UPDATE`, `--nodes`, `--cos-phi`, `--u-min`, `--u-max`, `--max-loading`, `--symmetry`, `--taps`, `--threads` |
 | `contingencies GRID` | one row per outage: voltages, loading, lost nodes and load, violated | `--branches`, `--u-min`, `--u-max`, `--max-loading`, `--violated`, `--symmetry`, `--taps` |
-| `sensitivities GRID` | one matrix: the row labels, then a column per site | `--of du_dp\|du_dq\|dloading_dp\|dloading_dq`, `--nodes`, `--phase`, `--symmetry`, `--taps` |
+| `sensitivities GRID` | one matrix: the row labels, then a column per site (`3`, or `3:a` for one phase) or per transformer with a tap | `--of du_dp\|du_dq\|du_dtap\|dloading_dp\|dloading_dq\|dloading_dtap`, `--nodes`, `--transformers`, `--phase a\|b\|c\|each`, `--symmetry`, `--taps` |
 
 `gridflow COMMAND --help` lists every option with its default; the options mean the same as
 in the [hosting capacity](@/docs/hosting-capacity.md), [operating envelopes](@/docs/envelopes.md), [contingencies](@/docs/contingencies.md),

@@ -82,10 +82,23 @@ totals for the line's length.
 | `matrix.r_ohm`, `x_ohm` | Ω | required | series matrices |
 | `matrix.c_f` | F | none | nodal shunt capacitance matrix |
 | `i_rated_a` | A | none | for `loading` |
+| `length_m` | m | none | for [distances](#voltage-over-distance); changes no calculation |
 
 A matrix line whose neutral is not Kron-reduced keeps the neutral as a conductor, so a
 four-wire feeder computes neutral voltage rise and neutral current. A symmetric solve uses
 the positive sequence of a matrix line and needs all three phases.
+
+### Voltage over distance
+
+`Grid::distances` (Python `Grid.distances`) gives each node's distance from the nearest source,
+or from a node you choose: the shortest way over closed lines with a `length_m`. Links and
+transformers have none. Where no such way leads, the distance is missing (`None`, NaN), not
+zero. Joined to the results it gives the voltage profile of a feeder:
+
+```python
+profile = grid.solve().nodes.to_pandas().merge(grid.distances().to_pandas(), on="node")
+profile.plot.scatter("distance_m", "u_pu")
+```
 
 ## Links
 
@@ -117,7 +130,8 @@ A two-winding, three-phase transformer, given by nameplate values.
 | `i0`, `p0_w` | –, W | 0 | no-load current and losses |
 | `winding_from`, `winding_to` | | required | `y`, `yn`, `d`, `z` or `zn` (zigzag, on one side at most) |
 | `clock` | | required | side 2 lags side 1 by 30° × clock |
-| `tap` | | none | `side`, `pos`, `min`, `max`, `nom`, `size_v` (volts per step); the tapped winding's voltage rises from `min` towards `max`, so `min` may lie above `max` |
+| `shift_deg` | ° | 0 | [phase shift](#phase-shifters) on top of the clock number, −180 to 180 |
+| `tap` | | none | `side`, `pos`, `min`, `max`, `nom`, `size_v` (volts per step), `angle_deg` ([angle of the added voltage](#phase-shifters), default 0); the tapped winding's voltage rises from `min` towards `max`, so `min` may lie above `max` |
 | `earthing_from`, `earthing_to` | Ω | solid | star-point earthing of a `yn` or `zn` side whose node has no neutral |
 | `from_status`, `to_status` | | `true` | |
 | `thermal` | | none | how it heats up, for a [simulation](@/docs/simulation.md#transformer-temperature-and-ageing) |
@@ -128,6 +142,24 @@ symmetric and asymmetric; the phase shift is exact in both. A zigzag winding car
 unbalanced load without passing its zero sequence to the other side; its zero-sequence
 impedance is [a tenth of the short-circuit impedance](@/docs/methods.md#zigzag-windings). `loading` is the largest phase current of
 either side over its rated current `sn_va/(√3·u_v)`, so unbalance is not averaged away.
+
+### Phase shifters
+
+A phase shifter sends active power through the path it lies in, or holds it back. It is a
+transformer with a tap that adds voltage at an angle to the winding's own: at 90° (a
+quadrature booster) it mostly turns the voltage, at 60° it turns and raises it.
+
+```json
+{"id": 21, "from": 1, "to": 2, "u1_v": 110000, "u2_v": 110000, "sn_va": 100e6, "uk": 0.1,
+ "winding_from": "yn", "winding_to": "yn", "clock": 0,
+ "tap": {"side": "from", "pos": 4, "min": -16, "max": 16, "size_v": 1500, "angle_deg": 90}}
+```
+
+Four positions of 1500 V at 90° on 110 kV turn side 2 by `atan(6/110)` = 3.1° further
+behind side 1; on side `to` the same tap turns it ahead. Where the angle itself is known,
+give it as `shift_deg`, which leaves the voltage ratio alone. Both work with every vector
+group, in unbalanced grids and in every calculation; a
+[tap regulator](@/docs/regulation.md) needs a tap without an angle.
 
 ## Sources
 

@@ -5,7 +5,7 @@
 //! each field. A [`Model`] is plain data; [`crate::Grid::new`] validates it.
 #![deny(clippy::indexing_slicing)]
 
-use crate::units::{Amperes, Farads, Ohms, Vars, VoltAmperes, Volts, Watts};
+use crate::units::{Amperes, Farads, Meters, Ohms, Vars, VoltAmperes, Volts, Watts};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -446,6 +446,10 @@ pub struct Line {
     /// Rated current per conductor (for loading).
     #[serde(rename = "i_rated_a", default)]
     pub i_rated: Option<Amperes>,
+    /// Length, for [`crate::Grid::distances`]. The parameters above are totals, so it changes
+    /// no calculation.
+    #[serde(rename = "length_m", default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<Meters>,
 }
 
 impl Line {
@@ -461,6 +465,7 @@ impl Line {
             sequence: Some(parameters),
             matrix: None,
             i_rated: None,
+            length: None,
         }
     }
 
@@ -476,6 +481,7 @@ impl Line {
             sequence: None,
             matrix: Some(parameters),
             i_rated: None,
+            length: None,
         }
     }
 }
@@ -581,13 +587,22 @@ pub struct Tap {
     /// Nominal position (default 0).
     #[serde(default)]
     pub nom: i32,
-    /// Voltage change per position.
+    /// Voltage added per position.
     #[serde(rename = "size_v")]
     pub size: Volts,
+    /// Angle of the added voltage, ahead of the winding's own, in degrees (default 0: in
+    /// phase; 90 is a quadrature booster). Other angles turn the winding's voltage too.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub angle_deg: f64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }
 
 impl Tap {
-    /// The change of the tapped winding's rated voltage at the current position: it rises
+    /// The voltage added to the tapped winding's rated voltage at the current position: it rises
     /// from the position at minimum voltage towards the one at maximum voltage, so a range
     /// given from `min > max` counts positions downwards.
     #[must_use]
@@ -600,6 +615,15 @@ impl Tap {
     pub fn shift_at(&self, pos: i32) -> f64 {
         let direction = if self.max < self.min { -1.0 } else { 1.0 };
         direction * f64::from(pos - self.nom) * self.size.0
+    }
+
+    /// Voltage of the tapped winding over its rated voltage `u`, `1 + shift/u·e^{jα}` (Grainger &
+    /// Stevenson 1994, §2.9, regulating transformers).
+    pub(crate) fn ratio(&self, u: f64) -> num_complex::Complex64 {
+        // Exact without an angle.
+        let turn = if self.angle_deg == 0.0 { (0.0, 1.0) } else { self.angle_deg.to_radians().sin_cos() };
+        let k = self.shift() / u;
+        num_complex::Complex64::new(1.0 + k * turn.1, k * turn.0)
     }
 }
 
@@ -738,6 +762,10 @@ pub struct Transformer {
     pub winding_to: Winding,
     /// Clock number: side 2 lags side 1 by 30° × clock.
     pub clock: i8,
+    /// Phase shift on top of the clock number, in degrees (default 0): side 2 lags side 1 by
+    /// `30°·clock + shift_deg`, for the negative sequence the other way round.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shift_deg: f64,
     /// Tap changer (default none).
     #[serde(default)]
     pub tap: Option<Tap>,
@@ -751,6 +779,18 @@ pub struct Transformer {
     /// known). Power flow does not use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<Thermal>,
+}
+
+impl Transformer {
+    /// The lag of side 2 behind side 1 on top of the clock number, in radians: the phase shift,
+    /// and the angle of the tapped winding's voltage, which adds to it on side 1.
+    pub(crate) fn turn(&self) -> f64 {
+        let tap = self.tap.map_or(0.0, |tap| match tap.side {
+            Side::From => tap.ratio(self.u1.0).arg(),
+            Side::To => -tap.ratio(self.u2.0).arg(),
+        });
+        self.shift_deg.to_radians() + tap
+    }
 }
 
 /// The cooling of an oil-immersed transformer, which selects the constants of IEC 60076-7:2005,

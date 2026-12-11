@@ -32,6 +32,13 @@ TABLES = [
     "bus", "line", "trafo", "trafo3w", "impedance", "load", "asymmetric_load", "motor",
     "sgen", "storage", "shunt", "ward", "ext_grid", "switch", "gen", "xward", "dcline",
 ]
+
+
+def tap_table(net: pp.pandapowerNet) -> list[str]:
+    """The name of the tap table where the network has one."""
+    name = "trafo_characteristic_table"
+    return [name] if name in net and len(net[name]) else []
+
 RESULTS = [
     "res_bus", "res_line", "res_trafo", "res_trafo3w", "res_impedance", "res_load",
     "res_asymmetric_load", "res_motor", "res_sgen", "res_storage", "res_shunt", "res_ward",
@@ -228,6 +235,95 @@ def limited() -> pp.pandapowerNet:
     return net
 
 
+def phase_shifters() -> pp.pandapowerNet:
+    """A 110 kV and a 20 kV ring joined by transformers with every kind of phase shift: no
+    multiple of 30 degrees, taps at an angle, ideal phase shifters and tap tables, at each side,
+    with two and three windings, at the terminals and the star point."""
+    net = pp.create_empty_network()
+    hv = [pp.create_bus(net, 110.0) for _ in range(7)]
+    mv = [pp.create_bus(net, 20.0) for _ in range(9)]
+    lv = [pp.create_bus(net, 10.0) for _ in range(6)]
+    pp.create_ext_grid(net, hv[0], vm_pu=1.01, s_sc_max_mva=3500.0, rx_max=0.1,
+                       s_sc_min_mva=2000.0, rx_min=0.15)
+    for k, b in enumerate(hv):
+        pp.create_line(net, b, hv[(k + 1) % 7], 8.0 + k, "184-AL1/30-ST1A 110.0")
+    for k, b in enumerate(mv):
+        pp.create_line(net, b, mv[(k + 1) % 9], 4.0 + k, "NA2XS2Y 1x150 RM/25 12/20 kV")
+    tables = []
+    for number, (angle, z) in enumerate(((3.0, 1.0), (-2.5, 1.1), (4.0, 0.9), (-3.0, 1.05), (2.0, 0.95))):
+        for step in (-1, 0, 1):
+            row = {"id_characteristic": number, "step": step, "voltage_ratio": 1 + 0.015 * step,
+                   "angle_deg": angle * step, "vk_percent": 12.0 * z**step, "vkr_percent": 0.4 * z**step}
+            for side, vk, vkr in (("hv", 11.0, 0.4), ("mv", 6.0, 0.45), ("lv", 17.5, 0.5)):
+                row |= {f"vk_{side}_percent": vk * z**step, f"vkr_{side}_percent": vkr * z**step}
+            tables.append(row)
+    net["trafo_characteristic_table"] = pd.DataFrame(tables)
+
+    def tap(side: str, pos: int, kind: str = "Ratio", percent: float = np.nan, degree: float = np.nan,
+            table: int | None = None) -> dict:
+        return dict(tap_side=side, tap_pos=pos, tap_neutral=0, tap_min=-9, tap_max=9,
+                    tap_step_percent=percent, tap_step_degree=degree, tap_changer_type=kind,
+                    tap_dependency_table=table is not None, id_characteristic_table=table)
+
+    two = dict(sn_mva=25.0, vn_hv_kv=110.0, vn_lv_kv=20.0, vkr_percent=0.4, vk_percent=12.0, pfe_kw=14.0,
+               i0_percent=0.07)
+    for k, (group, shift, changer) in enumerate((
+        (None, 2.5, tap("hv", 0, percent=1.5)),
+        ("YNyn0", 0.0, tap("hv", 3, percent=1.2, degree=90.0)),
+        ("YNyn0", 0.0, tap("lv", -2, "Symmetrical", percent=1.5, degree=60.0)),
+        ("YNyn0", 357.0, tap("hv", -4, percent=-1.0, degree=-120.0)),
+        ("YNyn0", 0.0, tap("hv", 2, "Ideal", degree=1.5)),
+        ("YNyn", -1.0, tap("lv", 3, "Ideal", percent=1.0)),
+        ("YNyn0", 0.0, tap("hv", 1, "Tabular", table=0)),
+        ("YNyn0", 1.0, tap("lv", -1, "Tabular", table=1)),
+        ("YNyn0", 0.0, tap("lv", 0, "Tabular", table=2)),
+    )):
+        pp.create_transformer_from_parameters(
+            net, hv[k % 7], mv[k], **two, vector_group=group, shift_degree=shift, **changer)
+    # Off the rings: a delta winding, and one opened by a switch.
+    pp.create_transformer_from_parameters(
+        net, hv[2], lv[0], **{**two, "vn_lv_kv": 10.0}, vector_group="YNd5", shift_degree=147.0,
+        **tap("hv", 2, percent=1.5, degree=80.0))
+    opened = pp.create_transformer_from_parameters(
+        net, hv[3], mv[0], **two, vector_group="YNyn0", shift_degree=4.0, **tap("lv", 2, percent=1.5, degree=90.0))
+    pp.create_switch(net, mv[0], opened, "t", closed=False)
+    three = dict(
+        vn_hv_kv=110.0, vn_mv_kv=20.0, vn_lv_kv=10.0, sn_hv_mva=40.0, sn_mv_mva=40.0, sn_lv_mva=15.0,
+        vk_hv_percent=11.0, vk_mv_percent=6.0, vk_lv_percent=17.5, vkr_hv_percent=0.4, vkr_mv_percent=0.45,
+        vkr_lv_percent=0.5, pfe_kw=30.0, i0_percent=0.1)
+    for k, (group, shifts, star, changer) in enumerate((
+        (None, (0.0, 150.0), False, tap("hv", 3, percent=1.0, degree=60.0)),
+        ("YN0yn0d5", (2.0, 148.0), True, tap("hv", 2, percent=1.5, degree=90.0)),
+        ("YN0yn0yn0", (-1.5, 3.0), True, tap("mv", -2, percent=1.0, degree=45.0)),
+        (None, (0.0, 0.0), False, tap("mv", 2, "Ideal", degree=1.0)),
+        ("YN0yn0d5", (0.0, 150.0), False, tap("lv", 1, "Tabular", table=3)),
+        ("YN0yn0d5", (0.0, 150.0), True, tap("hv", -1, "Tabular", table=4)),
+    )):
+        table = changer.pop("id_characteristic_table")
+        dependent = changer.pop("tap_dependency_table")
+        t = pp.create_transformer3w_from_parameters(
+            net, hv[k + 1], mv[k + 2], lv[k], **three, vector_group=group, shift_mv_degree=shifts[0],
+            shift_lv_degree=shifts[1], tap_at_star_point=star, **changer)
+        net.trafo3w.loc[t, ["tap_dependency_table", "id_characteristic_table"]] = [dependent, table]
+    net.trafo3w["tap_dependency_table"] = net.trafo3w["tap_dependency_table"].astype(bool)
+    for k, b in enumerate((*mv, *lv)):
+        pp.create_load(net, b, 4.0 + 0.5 * k, 1.0)
+    return net
+
+
+def start_shifted(net: pp.pandapowerNet) -> None:
+    """Results to start from: pandapower does not find the solution from its own start, so the
+    shifts of the rated ratios rise in steps."""
+    columns = [("trafo", "shift_degree"), ("trafo3w", "shift_mv_degree"), ("trafo3w", "shift_lv_degree")]
+    shifts = [net[t][c].copy() for t, c in columns]
+    for k in range(5):
+        for (table, column), shift in zip(columns, shifts, strict=True):
+            net[table][column] = shift.where(shift < 180, shift - 360) * k / 4
+        pp.runpp(net, trafo_model="pi", max_iteration=30, init="results" if k else "dc")
+    for (table, column), shift in zip(columns, shifts, strict=True):
+        net[table][column] = shift
+
+
 NETS = {
     "kerber_landnetz": pn.create_kerber_landnetz_kabel_1,
     "kerber_vorstadtnetz": pn.create_kerber_vorstadtnetz_kabel_1,
@@ -235,6 +331,9 @@ NETS = {
     "cigre_mv": lambda: pn.create_cigre_network_mv(with_der="all"),
     "meshed": meshed,
     "industrial": industrial,
+    "phase_shifters": phase_shifters,
+    "gb_reduced": pn.GBreducednetwork,
+    "iceland": pn.iceland,
     "transmission": transmission,
     "transmission_limited": limited,
 }
@@ -432,6 +531,7 @@ SHORT_CIRCUITS = {
     "cigre_mv": (inverter_sc, [
         dict(fault=f, case=c, ip=True, ith=True) for f in ("3ph", "2ph") for c in ("max", "min")
     ]),
+    "phase_shifters": (phase_shifters, [dict(fault=f, ip=True) for f in ("3ph", "2ph")]),
     "kerber_landnetz": (inverters_sc, [dict(fault=f, ip=True) for f in ("3ph", "2ph")]),
 }
 
@@ -443,7 +543,7 @@ def short_circuits() -> None:
         random.seed(2026)
         net = make()
         doc = {}
-        for table in TABLES:
+        for table in TABLES + tap_table(net):
             df = net[table].drop(columns=["geo", "name", "std_type"], errors="ignore")
             doc[table] = split(df)
         doc["runs"] = []
@@ -469,9 +569,12 @@ def main() -> None:
         random.seed(2026)  # the Kerber builders draw line types at random
         net = make()
         options = OPTIONS.get(name, {})
+        if name == "phase_shifters":
+            start_shifted(net)
+            options = {"init": "results"}
         pp.runpp(net, trafo_model="pi", tolerance_mva=1e-11, **options)
         doc = {"options": options}
-        for table in TABLES + RESULTS:
+        for table in TABLES + tap_table(net) + RESULTS:
             df = net[table].drop(columns=["geo", "name", "std_type"], errors="ignore")
             doc[table] = json.loads(df.to_json(orient="split", double_precision=15))
         (OUT / f"{name}.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n")

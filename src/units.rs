@@ -45,6 +45,11 @@ unit!(
     "A"
 );
 unit!(
+    /// Length in meters.
+    Meters,
+    "m"
+);
+unit!(
     /// Resistance or reactance in ohms.
     Ohms,
     "Ω"
@@ -89,6 +94,16 @@ pub const fn kv(value: f64) -> Volts {
 #[must_use]
 pub const fn a(value: f64) -> Amperes {
     Amperes(value)
+}
+/// Meters.
+#[must_use]
+pub const fn m(value: f64) -> Meters {
+    Meters(value)
+}
+/// Kilometers.
+#[must_use]
+pub const fn km(value: f64) -> Meters {
+    Meters(value * 1e3)
 }
 /// Ohms.
 #[must_use]

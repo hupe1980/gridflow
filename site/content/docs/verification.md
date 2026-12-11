@@ -4,7 +4,7 @@ description = "gridflow's results compared with Power Grid Model, pandapower and
 weight = 60
 
 [extra]
-head_title = "Verification against Power Grid Model, pandapower and OpenDSS"
+head_title = "Checked against Power Grid Model, pandapower, OpenDSS"
 +++
 
 gridflow's results are compared with other tools on the same grids in its test suite,
@@ -170,8 +170,10 @@ own power flow, three sites each, per watt and per var:
 - single-phase sites on a four-wire feeder;
 - the inverter-control feeder.
 
-They agree within 1e-5 of the column's largest entry. Where conductors of a branch carry
-equal currents, the loading has a kink, and the comparison is with the forward difference.
+They agree within 1e-5 of the column's largest entry. So do the tap columns, for ratio taps and
+taps at an angle on either side of two transformers in series, balanced and unbalanced, and for
+the tap-regulation grids. Where conductors of a branch carry equal currents, the loading has a
+kink, and the comparison is with the forward difference.
 
 ## Against pandapower
 
@@ -183,7 +185,10 @@ transformer model), and every column of every result table is compared:
   kind of switch and load, storage, shunts and unsupplied parts;
 - a 110/20/10 kV grid with three-winding and zigzag transformers, impedances, wards and motors;
 - a 220/110 kV grid with generators, extended wards and DC lines, with and without reactive
-  limits.
+  limits;
+- a 110/20/10 kV grid of loops joined by phase shifters: phase shifts that are no multiple of
+  30°, taps at an angle, ideal ones and tap tables, at each side, with two and three windings;
+- the reduced model of Great Britain's and the Icelandic transmission network.
 
 Tap controllers: over 60 seeded supply voltages and loads on a cascade of three regulated
 transformers, every tap position equals that of pandapower's control loop, and voltages agree
@@ -201,15 +206,13 @@ seeded steps of load, generator, storage and external-grid profiles on the Kerbe
 | Loading | 3.2e-8 percentage points | 2.6e-9 |
 
 pandapower bundles 69 networks without FACTS or direct-current elements, variants included,
-from the European low-voltage feeder to the IEEE cases. On 54 of them gridflow agrees in
-every column of every result table within 1e-8, per unit for voltages and otherwise relative
-to the column's largest entry (at least 1); on case11_iwamoto, built to be
-ill-conditioned, neither finds a solution. The other 14 are refused by name: they hold
-network equivalents with negative resistances, capacitances or short-circuit voltages, or
-phase shifts that are no multiple of 30°. With `enforce_q_lims` 13 networks with
-generators agree as closely; on case24_ieee_rts pandapower
-[leaves a generator at a limit](@/docs/pandapower.md#reactive-limits) its voltage does not
-explain.
+from the European low-voltage feeder to the IEEE cases. On 58 of them gridflow agrees in every
+column of every result table within 1e-8, per unit for voltages and otherwise relative to the
+column's largest entry (at least 1); on case11_iwamoto, built to be ill-conditioned, neither
+finds a solution. The other 10 are refused by name: they hold network equivalents with negative
+resistances, capacitances or short-circuit voltages. With `enforce_q_lims` 17 networks with
+generators agree as closely; on case24_ieee_rts pandapower [leaves a generator at a
+limit](@/docs/pandapower.md#reactive-limits) its voltage does not explain.
 
 Twenty [SimBench](https://simbench.de/) networks, every voltage level from low to extra high
 voltage and the combined ones, agree as closely, and the first day of quarter hours of
@@ -237,7 +240,7 @@ resistance, minimum currents without generators:
 | `ikss_ka`, `skss_mw`, `ip_ka`, `ith_ka` | 1.3e-7 relative |
 | `rk_ohm`, `xk_ohm` | 2.4e-7 relative |
 
-On the 55 bundled networks gridflow can represent and the twenty SimBench networks, given uniform
+On the 59 bundled networks gridflow can represent and the twenty SimBench networks, given uniform
 short-circuit data and one converter, maximum three-phase and minimum two-phase faults at every
 bus agree within 2e-10 relative, apart from the differences listed on the
 [drop-in's page](@/docs/pandapower.md#short-circuit) (`oracle/pandapower_check.py`).
@@ -256,6 +259,12 @@ loads. Compared per conductor: phase and neutral voltages and line currents.
 |---|---|
 | Phase and neutral voltages | 4e-8 pu |
 | Conductor currents | 6e-7 relative |
+
+### Phase shifters
+
+A meshed grid with unbalanced loads and, in one of two parallel paths, a phase shifter that adds
+voltage at 60° or 90°. In OpenDSS it is built from single-phase transformers. Phase voltages agree
+within 1.3e-8 pu.
 
 ### Simulation over time
 
@@ -286,11 +295,12 @@ gridflow's result within 0.01 K.
 
 ## Built-in checks
 
-Analytic cases with closed-form answers (a two-node line), power balance on every solved
-grid (generation = load + losses), symmetric equal to asymmetric on balanced grids,
-batches equal to single solves, one long simulation step equal to 900 short ones, results bitwise identical for any thread count, and
-randomised input mutations that must yield a result or a validation error, never a
-panic.
+Analytic cases with closed-form answers (a two-node line), power balance on every solved grid
+(generation = load + losses), symmetric equal to asymmetric on balanced grids, transformers
+with a phase shift of 30° × n equal to those with the higher clock number, batches equal to
+single solves, one long simulation step equal to 900 short ones, results bitwise identical for
+any thread count, and randomised input mutations that must yield a result or a validation
+error, never a panic.
 
 ## Performance
 

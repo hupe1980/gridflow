@@ -48,7 +48,9 @@ n1 = grid.contingencies().to_pandas()  # N-1: voltages, loading, load lost per o
 n1[n1.violated]
 
 s = grid.sensitivities()  # the linear model of the grid at its operating point
-s.du_dp  # V per W consumed: (voltage rows, sites); s.voltages names the rows
+s.du_dp  # V per W consumed: (voltage rows, sites); s.voltages and s.sites name them
+s.du_dtap  # V per tap position: (voltage rows, taps)
+grid.distances()  # metres along the lines from the source, for voltage profiles
 
 sim = grid.simulation()  # tap delays, batteries and transformer temperatures carry over
 step = sim.step(900, {"loads": {"id": [40], "p_w": [80e3]}})  # your control between steps

@@ -9,7 +9,7 @@ abstract: >-
   inverter control, on-load tap changers and batteries. A Rust crate, a Python package and a command line.
 authors:
   - alias: hupe1980
-version: 0.9.0
+version: 0.10.0
 date-released: 2026-12-11
 license:
   - MIT

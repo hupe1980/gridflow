@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FEEDER = str(ROOT / "examples" / "feeder.json")
 MEASURED = str(ROOT / "examples" / "measured.json")
 ORACLE = ROOT / "tests" / "data" / "oracle"
+TAPS = ORACLE / "taps_cascade.input.json"
 
 
 def run(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
@@ -67,6 +68,12 @@ def test_estimate_and_sensitivities(capsys: pytest.CaptureFixture[str]) -> None:
     sens = rows(run(capsys, "sensitivities", FEEDER, "--nodes", "3"))
     assert list(sens[0]) == ["node", "terminal", "u", "3"]
     assert float(sens[-1]["3"]) < 0
+    each = rows(run(capsys, "sensitivities", FEEDER, "--nodes", "3", "--phase", "each"))
+    assert list(each[0]) == ["node", "terminal", "u", "3:a", "3:b", "3:c"]
+    taps = rows(run(capsys, "sensitivities", str(TAPS), "--of", "du_dtap"))
+    transformers = [t["id"] for t in json.loads(TAPS.read_text())["data"]["transformer"]]
+    assert list(taps[0]) == ["node", "terminal", "u", *map(str, transformers)]
+    assert any(float(r[str(transformers[0])]) for r in taps)
 
 
 def test_errors_name_every_problem(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:

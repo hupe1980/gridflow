@@ -569,3 +569,37 @@ fn delays_storage_and_thermal_data_are_checked() {
     }
     assert_eq!(found("", "", "", r#", "thermal": {"loss_ratio": 6}"#), []);
 }
+
+/// Phase shifts and tap angles.
+#[test]
+fn phase_shifts_and_tap_angles_are_checked() {
+    let text = r#"{
+      "nodes": [{"id": 1, "u_rated_v": 10000}, {"id": 2, "u_rated_v": 400}],
+      "sources": [{"id": 10, "node": 1}],
+      "transformers": [
+        {"id": 20, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 4e5, "uk": 0.04,
+         "winding_from": "d", "winding_to": "yn", "clock": 5, "shift_deg": 200},
+        {"id": 21, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 4e5, "uk": 0.04,
+         "winding_from": "d", "winding_to": "yn", "clock": 5,
+         "tap": {"side": "to", "pos": 2, "min": -2, "max": 2, "size_v": 250, "angle_deg": 150}},
+        {"id": 22, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 4e5, "uk": 0.04,
+         "winding_from": "d", "winding_to": "yn", "clock": 5,
+         "tap": {"side": "to", "pos": 2, "min": -2, "max": 2, "size_v": 10, "angle_deg": -181}},
+        {"id": 23, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 4e5, "uk": 0.04,
+         "winding_from": "d", "winding_to": "yn", "clock": 5, "shift_deg": -180,
+         "tap": {"side": "to", "pos": 2, "min": -2, "max": 2, "size_v": 10, "angle_deg": 90}}
+      ],
+      "regulators": [{"id": 40, "transformer": 23, "u_set_v": 400, "u_band_v": 10}]
+    }"#;
+    let Err(Error::Invalid(problems)) = Grid::from_json(text) else { panic!("expected invalid") };
+    let found: Vec<_> = problems.iter().map(|p| (p.id.unwrap(), p.field.unwrap(), p.rule)).collect();
+    assert_eq!(
+        found,
+        [
+            (20, "shift_deg", "out_of_range"),
+            (21, "tap", "out_of_range"),
+            (22, "tap", "out_of_range"),
+            (40, "transformer", "tap_angle"),
+        ]
+    );
+}

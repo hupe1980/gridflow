@@ -17,7 +17,7 @@ low-voltage grids, and simulates them over time.
 |---|---|
 | Power flow | fixed point with Anderson acceleration, Newton-Raphson (current injection), automatic fallback; symmetric and asymmetric, automatic choice |
 | Conductors | three- and four-wire nodes, explicit neutral, solid and impedance earthing per terminal, floating-conductor check |
-| Elements | sequence and matrix lines, links, two-winding transformers (every vector group, zigzag included, taps), sources, loads and generators (wye, delta, single-phase, ZIP), shunts |
+| Elements | sequence and matrix lines, links, two-winding transformers (every vector group, zigzag included, taps, phase shifts of any angle), sources, loads and generators (wye, delta, single-phase, ZIP), shunts |
 | Generator control | fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105; a held voltage within reactive limits (PV nodes), shared between generators at one node; in every solve and batch |
 | Tap regulation | on-load tap changers keeping a voltage in a band, line-drop compensation, cascaded regulators; any, lowest or highest position in the band; every solve and batch |
 | State estimation | weighted least squares from voltage, power and current-magnitude measurements with pseudo-measurements for unmetered loads; symmetric and asymmetric; normalized residuals for bad data; single snapshots and time series |
@@ -25,19 +25,22 @@ low-voltage grids, and simulates them over time.
 | Hosting capacity | per node the largest added generation or load, three- or single-phase at any power factor, within a phase-to-neutral voltage band, a voltage change against the base case and branch loading; binding limit, element and phase; exact to a stated tolerance; each node alone or every node at once (uniform penetration of a feeder) |
 | Operating envelopes | per forecast step the import and export power every connection can use at once (equal allocation) within the voltage band and branch loading; binding limit, element and phase; exact to a stated tolerance |
 | Contingencies | N-1: every line and transformer (or chosen branches, links included) out of service in turn, each an exact power flow on its own topology; lowest and highest phase voltage, highest loading, nodes and load lost, violated limits; non-converged outages reported, not failed |
-| Sensitivities | derivatives of every phase-to-neutral voltage and branch loading with respect to active and reactive power at every node, three- or single-phase, at the solved operating point, controls included |
+| Sensitivities | derivatives of every phase-to-neutral voltage and branch loading with respect to active and reactive power at every node (spread over the phases, on one or on each) and to every tap position, at the solved operating point, controls included |
+| Distances | the shortest way along closed lines from the nearest source or a node |
 | Batches | load, generation, voltage set-point, source-voltage and branch-status profiles, each switching state on its own topology; lockstep blocks over all cores; voltages, branch flows and loading, appliance powers and losses of every scenario; bitwise identical for any thread count |
 | Simulation over time | steps that depend on each other, with the caller's control in between: tap changers with definite-time delays, batteries (state of charge, efficiencies, power limits), top-oil and hot-spot temperature and ageing of oil-immersed transformers after IEC 60076-7 |
 | Input | gridflow JSON (read and write), Power Grid Model input (sensors included) and batch updates, pandapower and SimBench networks (Python) with a drop-in `runpp`, `run_timeseries` and `calc_sc` |
 | Results | voltages per conductor, branch flows, currents and loading, conductor currents, appliance powers in total and per phase connection, curtailed power and limited controls, tap positions, losses, convergence history |
 | Python | NumPy tables, pandas and polars export, batches from arrays |
 | Command line | `gridflow` command for every calculation on a grid file, batches included; aligned table, CSV or JSON |
-| Verification | Power Grid Model, pandapower (public feeders, its bundled and the SimBench networks, time series, every result column) and OpenDSS (four-wire feeders, inverter control, tap changer delays, batteries) on the same grids, in the test suite |
+| Verification | Power Grid Model, pandapower (public feeders, its bundled and the SimBench networks, time series, every result column) and OpenDSS (four-wire feeders, inverter control, phase shifters, tap changer delays, batteries) on the same grids, in the test suite |
 
 ## Not covered
 
-- Remote voltage control (a generator holding another node's voltage), distributed slack,
-  capability curves and phase-shifting transformers.
+- Remote voltage control (a generator holding another node's voltage), distributed slack
+  and capability curves.
+- Automatic control of phase-shifting transformers, and a short-circuit voltage that varies with
+  their angle (tap tables of pandapower give the one at the position).
 - FACTS devices and direct-current grids.
 - Single-phase step-voltage regulators, and three-winding transformers as an element of their own (pandapower's load as their star equivalent).
 - In a simulation: inverse-time tap delays, time constants of inverter controls, battery

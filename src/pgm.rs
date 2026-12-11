@@ -670,6 +670,7 @@ fn transformer(row: &Row<'_>) -> Result<Transformer, Error> {
                     .map_err(|_| parse_error(format!("{} is out of range", row.where_("tap_nom"))))
             })?,
             size: Volts(size),
+            angle_deg: 0.0,
         }),
         None => None,
     };
@@ -693,6 +694,7 @@ fn transformer(row: &Row<'_>) -> Result<Transformer, Error> {
         winding_to: winding(row, "winding_to")?,
         clock: i8::try_from(clock)
             .map_err(|_| parse_error(format!("{} is out of range", row.where_("clock"))))?,
+        shift_deg: 0.0,
         tap,
         earthing_from: earthing("r_grounding_from", "x_grounding_from")?,
         earthing_to: earthing("r_grounding_to", "x_grounding_to")?,

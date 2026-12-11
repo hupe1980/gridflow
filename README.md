@@ -52,7 +52,7 @@ and voltage and loading sensitivities for connection checks.
 |---|---|
 | Power flow | fixed point with Anderson acceleration and Newton-Raphson, chosen and combined automatically; symmetric or asymmetric |
 | Conductors | every node a set of terminals a, b, c, n: explicit neutral, earthing per terminal, neutral voltage rise as a result |
-| Elements | sequence and matrix lines, links, transformers of every vector group, zigzag included, with taps, sources, loads and generators (wye, delta, single-phase, ZIP), shunts |
+| Elements | sequence and matrix lines, links, transformers of every vector group, zigzag included, with taps and phase shifts of any angle, sources, loads and generators (wye, delta, single-phase, ZIP), shunts |
 | Inverter control | fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105, solved exactly in every solve and batch |
 | Voltage control | generators that hold a voltage within reactive limits (PV nodes), the limits solved with the power flow; several at one node share; a set point per scenario in a batch |
 | Tap regulation | on-load tap changers holding a busbar or load-centre voltage in a band (line-drop compensation, cascades); any, lowest or highest position in the band; per scenario in a batch |
@@ -61,14 +61,14 @@ and voltage and loading sensitivities for connection checks.
 | Hosting capacity | per node the largest generation or load within the voltage band, the voltage rise of VDE-AR-N 4105 and 4110 and the loading, three- or single-phase, each node alone or a whole feeder at once, exact to a tolerance; every node of a 1000-node feeder in 0.11 s |
 | Operating envelopes | per forecast step the import and export power every flexible connection can use at once, within the voltage band and loading, from exact unbalanced power flows; a year of hourly steps of a 1000-node feeder in 3.3 s |
 | Contingencies | N-1: every line and transformer out of service in turn, each an exact power flow on its own topology; lowest and highest voltage, highest loading, nodes and load lost, violated limits per outage; every line of a 1000-node feeder in 56 ms on 14 cores, level with Power Grid Model |
-| Sensitivities | how every phase voltage and branch loading responds to a watt or var at each node, from one factorization of the power-flow Jacobian; every node of a 1000-node feeder in 15 ms |
+| Sensitivities | how every phase voltage and branch loading responds to a watt or var at each node, on any phase, and to each tap position, from one factorization of the power-flow Jacobian; every node of a 1000-node feeder in 15 ms |
 | Batches | load, generation, source-voltage and switching profiles, each switching state on its own topology; 8760 scenarios of a 1000-node feeder in 0.73 s on one core and 0.12 s on 14, 2–3× faster than Power Grid Model |
 | Simulation over time | your own control between steps that remember: tap changer delays, battery state of charge, transformer hot-spot temperature and ageing after IEC 60076-7 |
 | Input | its own JSON with units in every field name; the Power Grid Model format, sensors included, so existing grids load unchanged; pandapower and SimBench networks from Python, generators and DC lines included, with a drop-in `runpp`, `run_timeseries` and `calc_sc` that write pandapower's result tables; a SimBench quarter-hour year in 0.67 s against 3 min for pandapower |
 | Results | tables of voltages, branch flows and loading, conductor currents, appliance powers in total and per phase, curtailed power, tap positions, and losses |
 | Command line | `gridflow solve`, `estimate`, `short-circuit`, `hosting-capacity`, `envelopes`, `contingencies`, `sensitivities` and `check` on a grid file, batches included; an aligned table, CSV or JSON |
 | Errors | every validation problem of a grid at once, each naming the element, the field and the fix; a solve converges or says why not |
-| Checked against | Power Grid Model (twenty-three grids, switching, voltage control, state estimation, tap regulation, short circuit, hosting capacity, envelopes, sensitivities), pandapower (its bundled and the SimBench networks, time series, short circuits, every result column) and OpenDSS (four-wire feeders, inverter control, tap changer delays, batteries), in the test suite |
+| Checked against | Power Grid Model (twenty-three grids, switching, voltage control, state estimation, tap regulation, short circuit, hosting capacity, envelopes, sensitivities), pandapower (its bundled and the SimBench networks, time series, short circuits, every result column) and OpenDSS (four-wire feeders, inverter control, phase shifters, tap changer delays, batteries), in the test suite |
 
 Pure Rust, `unsafe` forbidden, no C or C++ toolchain, builds for WebAssembly, MIT OR
 Apache-2.0 throughout, including the linear algebra.

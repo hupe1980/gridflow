@@ -24,7 +24,7 @@ from typing import Any, TextIO
 
 import numpy as np
 
-from . import Error, Grid, Table, __version__, load, read_text
+from . import Error, Grid, Sensitivities, Table, __version__, load, read_text
 
 _BATCH_TABLES = ("nodes", "branches", "appliances", "regulators")
 _SOLUTION_TABLES = ("nodes", "branches", "conductors", "appliances", "connections", "regulators")
@@ -106,12 +106,16 @@ def _ids(text: str) -> list[int]:
         raise argparse.ArgumentTypeError(f"not a comma-separated list of ids: {text!r}") from None
 
 
-def _matrix(rows: Table, sites: Any, matrix: Any) -> Table:
-    """A sensitivity matrix in wide form: the row labels, then one column per site."""
-    columns = dict(rows)
-    for c, site in enumerate(sites):
-        columns[str(int(site))] = matrix[:, c]
-    return Table(columns)
+def _matrix(s: Sensitivities, name: str) -> Table:
+    """A sensitivity matrix in wide form: the row labels, then one column per site (``3``, or
+    ``3:a`` on one phase) or per transformer with a tap."""
+    if name.endswith("dtap"):
+        labels = [str(t) for t in s.taps["transformer"]]
+    else:
+        sites = zip(s.sites["node"], s.sites["phase"], strict=True)
+        labels = [f"{node}:{phase}" if phase else str(node) for node, phase in sites]
+    rows = s.voltages if name.startswith("du") else s.branches
+    return Table({**rows, **dict(zip(labels, getattr(s, name).T, strict=True))})
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -210,15 +214,22 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
     c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
 
-    c = command("sensitivities", "voltage or loading derivatives per watt or var at each node")
+    c = command("sensitivities", "voltage or loading derivatives per watt, var or tap position")
     c.add_argument(
         "--of",
-        choices=("du_dp", "du_dq", "dloading_dp", "dloading_dq"),
+        choices=("du_dp", "du_dq", "du_dtap", "dloading_dp", "dloading_dq", "dloading_dtap"),
         default="du_dp",
-        help="the matrix: rows as labels, one column per site (default du_dp, V/W)",
+        help="the matrix: one column per site or tap (default du_dp, V/W)",
     )
     c.add_argument("--nodes", type=_ids, help="comma-separated site ids (default: all)")
-    c.add_argument("--phase", choices=("a", "b", "c"), help="single-phase sites on this phase")
+    c.add_argument(
+        "--transformers", type=_ids, help="comma-separated ids for a tap matrix (default: all)"
+    )
+    c.add_argument(
+        "--phase",
+        choices=("a", "b", "c", "each"),
+        help="power on this phase, or on each in turn (default: spread over the phases)",
+    )
     c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
     c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
     return p
@@ -299,11 +310,15 @@ def _run(args: argparse.Namespace) -> Table | None:
             taps=args.taps,
             threads=args.threads,
         )
+    of_taps = args.of.endswith("dtap")  # only the columns that are printed
     s = grid.sensitivities(
-        nodes=args.nodes, phase=args.phase, symmetry=args.symmetry, taps=args.taps
+        nodes=[] if of_taps else args.nodes,
+        phase=args.phase,
+        transformers=args.transformers if of_taps else [],
+        symmetry=args.symmetry,
+        taps=args.taps,
     )
-    rows = s.voltages if args.of.startswith("du") else s.branches
-    return _matrix(rows, s.sites, getattr(s, args.of))
+    return _matrix(s, args.of)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

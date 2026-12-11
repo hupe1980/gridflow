@@ -9,8 +9,10 @@
 //! arXiv:0906.4835, §4). Q(U) and P(U) generators add their derivatives the same way: the
 //! power depends on the mean voltage magnitude of all the generator's connections, which
 //! couples them (see `network::control`). Generators that hold a voltage border the system with
-//! one reactive power and one equation each (see `network::hold`). Steps are damped by
-//! backtracking on ‖F‖₂ (Armijo, factor ½, at most 10 halvings; Dennis & Schnabel 1996,
+//! one reactive power and one equation each (see `network::hold`); on such a grid, whose angles
+//! may be far from the start, the steps are those of the power balance in polar coordinates
+//! (Tinney & Hart 1967, IEEE TPAS 86(11); see [`power_balance`] and [`step`]). Steps are damped by
+//! backtracking on the norm of the equations solved (Armijo, factor ½, at most 10 halvings; Dennis & Schnabel 1996,
 //! *Numerical Methods for Unconstrained Optimization and Nonlinear Equations*, §6.3).
 
 use super::fixed_point::State;
@@ -122,7 +124,7 @@ pub(crate) fn values_at(
 }
 
 /// The current balance `f` and the equations `phi` of the held voltages at the state `v`, and
-/// their norm.
+/// the norm of the equations solved.
 fn mismatch(
     prep: &Prepared,
     case: &Case,
@@ -142,14 +144,41 @@ fn mismatch(
     }
     phi.clear();
     phi.extend(hold::equations(net, targets, v, &case.fixed));
-    (f.iter().map(C::norm_sqr).sum::<f64>() + phi.iter().map(|x| x * x).sum::<f64>()).sqrt()
+    // With held voltages the steps solve the power balance v̄·F, so its norm judges them.
+    let polar = !net.holds.is_empty();
+    let balance = f
+        .iter()
+        .zip(v)
+        .map(|(f, &v)| if polar && turns(v) { f.norm_sqr() * v.norm_sqr() } else { f.norm_sqr() });
+    (balance.sum::<f64>() + phi.iter().map(|x| x * x).sum::<f64>()).sqrt()
 }
 
-/// `out = x + alpha·dx` for the state `x` of `n` voltages and the held reactive powers.
+/// Whether a voltage has an angle to speak of: a phase's does, a neutral's is near zero.
+fn turns(v: C) -> bool {
+    v.norm() > 0.5
+}
+
+/// Turns the Jacobian of the current balance `F` into that of the power balance `v̄·F`, divided by
+/// `v̄`: `∂(v̄·F)/v̄ = ∂F + F/v̄·∂v̄`. `diagonal` holds each pin with its entry in the pattern.
+fn power_balance(diagonal: &[(usize, usize)], v: &[C], f: &[C], values: &mut [f64]) {
+    for &(i, k) in diagonal {
+        if turns(v[i]) {
+            let d = f[i] / v[i].conj();
+            for (value, d) in values[4 * k..].iter_mut().zip([d.re, d.im, d.im, -d.re]) {
+                *value += d;
+            }
+        }
+    }
+}
+
+/// `out = x + alpha·dx` for the state `x` of `n` voltages and the held reactive powers. On a
+/// grid with held voltages `Δv/v` changes the logarithm of the voltage, its magnitude and angle.
 fn step(x: &[C], dx: &[f64], alpha: f64, n: usize, out: &mut [C]) {
     let (dv, dq) = dx.split_at(2 * n);
+    let polar = !dq.is_empty();
     for ((o, x), d) in out.iter_mut().zip(x).zip(dv.chunks_exact(2)) {
-        *o = x + alpha * C::new(d[0], d[1]);
+        let d = alpha * C::new(d[0], d[1]);
+        *o = if polar && turns(*x) { x * (d / x).exp() } else { x + d };
     }
     for ((o, x), d) in out.iter_mut().zip(x).skip(n).zip(dq) {
         *o = x + alpha * d;
@@ -185,6 +214,12 @@ pub(crate) fn solve(
     let mut inj = vec![C::new(0.0, 0.0); n];
     let mut f = vec![C::new(0.0, 0.0); n];
     let mut phi = Vec::new();
+    let mut diagonal = Vec::new();
+    if !net.holds.is_empty() {
+        diagonal.extend((0..).zip(&net.y_entries).filter(|(_, (r, c))| r == c).map(|(k, e)| (e.0, k)));
+        diagonal.sort_unstable();
+        diagonal.dedup_by_key(|(i, _)| *i);
+    }
     let mut trial = out.x.clone();
     let base_values = admittance_values(prep);
     let mut values = base_values.clone();
@@ -194,6 +229,7 @@ pub(crate) fn solve(
     let mut norm = mismatch(prep, case, targets, &out.x, &mut inj, &mut f, &mut phi);
     while out.iterations < limit {
         values_at(prep, case, targets, &out.x, &base_values, &mut effective, &mut values);
+        power_balance(&diagonal, &out.x, &f, &mut values);
         let Ok(factor) = pattern.factor(&values) else {
             out.state = State::Failed(StopReason::Singular);
             return out;
@@ -245,7 +281,7 @@ pub(crate) fn solve(
             }
             continue;
         }
-        // Backtracking line search on ‖F‖₂.
+        // Backtracking line search.
         let mut alpha = 1.0;
         let mut trial_norm = f64::INFINITY;
         for _ in 0..=10 {

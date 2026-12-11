@@ -239,29 +239,69 @@ def _closed_sides(
     return sides, links
 
 
+def _group(value: Any) -> str:
+    """A vector group; empty without one, for which pandapower writes the text ``nan``."""
+    text = value.strip() if isinstance(value, str) else ""
+    return "" if text in ("nan", "None") else text
+
+
 def _clock(shift: float) -> int | None:
     """The clock number of a phase shift in degrees; None when it is no multiple of 30."""
     c = shift / 30.0
     return round(c) % 12 if math.isfinite(c) and abs(c - round(c)) < 1e-9 else None
 
 
-def _windings(r: _Reader, i: int, group: Any, shift: float) -> tuple[str, str, int] | None:
-    """The windings and clock number of a two-winding transformer."""
+def _turned(degrees: float) -> float:
+    """An angle between -180 and 180 degrees."""
+    return (degrees + 180.0) % 360.0 - 180.0
+
+
+def _split(shift: float, odd: bool | None = None) -> tuple[int, float]:
+    """A phase shift in degrees as the nearest clock number, odd or even where the windings
+    ask for one, and the rest."""
+    if odd is None:
+        number = round(shift / 30.0)
+    else:
+        number = 2 * round((shift / 30.0 - odd) / 2) + odd
+    rest = shift - 30.0 * number
+    return number % 12, rest if abs(rest) > 1e-9 else 0.0
+
+
+def _given_shift(
+    r: _Reader, table: str, i: int, field: str, shift: float, number: str | None
+) -> float | None:
+    """A phase shift in degrees; a blank one is that of the clock number ``number``, and
+    without one a problem."""
+    if math.isfinite(shift):
+        return shift
+    if number is not None:
+        return 30.0 * int(number)
+    r.problem(
+        table,
+        i,
+        field,
+        "not_finite",
+        f"{table} {i} has neither a phase shift nor a clock number",
+        f"give {field}, or a vector_group with clock numbers",
+    )
+    return None
+
+
+def _windings(r: _Reader, i: int, group: Any, shift: float) -> tuple[str, str, int, float] | None:
+    """The windings, the clock number and the remaining phase shift of a two-winding
+    transformer."""
 
     def refuse(field: str, message: str, fix: str) -> None:
         r.problem("trafo", i, field, "vector_group", f"trafo {i}: {message}", fix)
 
-    clock = _clock(shift)
-    if not (isinstance(group, str) and group.strip()):
-        if clock is None:
-            refuse(
-                "shift_degree",
-                f"shift_degree {shift} is not a multiple of 30",
-                "give a vector group, or a shift of 30 times a clock number",
-            )
+    group = _group(group)
+    if not group:
+        known = _given_shift(r, "trafo", i, "shift_degree", shift, None)
+        if known is None:
             return None
-        return ("d", "yn", clock) if clock % 2 else ("yn", "yn", clock)
-    m = _VECTOR_GROUP.match(group.strip())
+        number, rest = _split(known)
+        return ("d" if number % 2 else "yn", "yn", number, rest)
+    m = _VECTOR_GROUP.match(group)
     if m is None:
         refuse(
             "vector_group",
@@ -270,14 +310,14 @@ def _windings(r: _Reader, i: int, group: Any, shift: float) -> tuple[str, str, i
         )
         return None
     hv, lv = m.group(1).lower(), m.group(2)
-    given = None if m.group(3) is None else int(m.group(3)) % 12
-    if given is None and clock is None:
-        refuse(
-            "shift_degree",
-            f"{group} has no clock number and shift_degree {shift} is not a multiple of 30",
-            "give the clock number in the vector group (e.g. Dyn5)",
-        )
+    if hv in ("z", "zn") and lv in ("z", "zn"):
+        refuse("vector_group", f"{group} is zigzag on both sides", "make one side star or delta")
         return None
+    known = _given_shift(r, "trafo", i, "shift_degree", shift, m.group(3))
+    if known is None:
+        return None
+    shift = known
+    given, clock = None if m.group(3) is None else int(m.group(3)) % 12, _clock(shift)
     if given is not None and clock is not None and given != clock:
         refuse(
             "shift_degree",
@@ -285,40 +325,42 @@ def _windings(r: _Reader, i: int, group: Any, shift: float) -> tuple[str, str, i
             "make shift_degree 30 times the clock number",
         )
         return None
-    number = clock if given is None else given
-    assert number is not None
-    if hv in ("z", "zn") and lv in ("z", "zn"):
-        refuse("vector_group", f"{group} is zigzag on both sides", "make one side star or delta")
-        return None
-    if ((hv in _ODD) != (lv in _ODD)) != bool(number % 2):
+    odd = (hv in _ODD) != (lv in _ODD)
+    if given is None:
+        number, rest = _split(shift, None if clock is not None else odd)
+    else:
+        number, rest = given, 0.0 if clock is not None else _turned(shift - 30.0 * given)
+    if odd != bool(number % 2):
         refuse(
             "vector_group",
             f"{group} cannot have clock number {number}",
             "use an odd clock number when exactly one side is delta or zigzag, else an even one",
         )
         return None
-    return hv, lv, number
+    return hv, lv, number, rest
 
 
 def _windings_3w(
     r: _Reader, i: int, group: Any, shift_mv: float, shift_lv: float
-) -> dict[str, tuple[str, str, int]] | None:
-    """The windings and clock numbers of the star equivalent's three transformers; the star
-    node is at the high-voltage side's phase, 30 degrees behind it for a delta winding."""
+) -> dict[str, tuple[str, str, int, float]] | None:
+    """The windings, clock numbers and remaining phase shifts of the star equivalent's three
+    transformers; the star node is at the high-voltage side's phase, 30 degrees behind it for a
+    delta winding."""
 
     def refuse(message: str, fix: str) -> None:
         r.problem("trafo3w", i, "vector_group", "vector_group", f"trafo3w {i}: {message}", fix)
 
-    clocks = [_clock(shift_mv), _clock(shift_lv)]
-    if clocks[0] is None or clocks[1] is None:
-        refuse(
-            f"shifts of {shift_mv} and {shift_lv} degrees are not multiples of 30",
-            "give shifts of 30 times a clock number",
-        )
-        return None
-    mv, lv = clocks[0], clocks[1]
-    if isinstance(group, str) and group.strip():
-        m = _VECTOR_GROUP_3W.match(group.strip())
+    group = _group(group)
+    m = _VECTOR_GROUP_3W.match(group)
+    numbers = (None, None) if m is None else (m.group(3), m.group(5))
+    shifts = []
+    if m is not None or not group:
+        for side, value, number in zip(("mv", "lv"), (shift_mv, shift_lv), numbers, strict=True):
+            known = _given_shift(r, "trafo3w", i, f"shift_{side}_degree", value, number)
+            if known is None:
+                return None
+            shifts.append(known)
+    if group:
         if m is None:
             refuse(
                 f"vector group {group!r} is not supported",
@@ -326,94 +368,214 @@ def _windings_3w(
             )
             return None
         hv, kinds = m.group(1).lower(), (m.group(2), m.group(4))
-        given = (m.group(3), m.group(5))
     else:
-        hv, kinds = "yn", ("d" if mv % 2 else "yn", "d" if lv % 2 else "yn")
-        given = (None, None)
-    for kind, number, clock in zip(kinds, given, (mv, lv), strict=True):
-        if number is not None and int(number) % 12 != clock:
+        odd = [_split(x)[0] % 2 for x in shifts]
+        hv, kinds = "yn", ("d" if odd[0] else "yn", "d" if odd[1] else "yn")
+    split = []
+    for kind, number, shift in zip(kinds, numbers, shifts, strict=True):
+        odd_arm, clock = (hv == "d") != (kind == "d"), _clock(shift)
+        if clock is not None and number is not None and int(number) % 12 != clock:
             refuse(
                 f"{group} does not match shifts of {shift_mv} and {shift_lv} degrees",
                 "make each shift 30 times the clock number",
             )
             return None
-        if ((hv == "d") != (kind == "d")) != bool(clock % 2):
+        if clock is not None:
+            split.append((clock, 0.0))
+        elif number is not None:
+            split.append((int(number) % 12, _turned(shift - 30.0 * int(number))))
+        else:
+            split.append(_split(shift, odd_arm))
+        if odd_arm != bool(split[-1][0] % 2):
             refuse(
-                f"{group} cannot have clock number {clock}",
+                f"{group} cannot have clock number {split[-1][0]}",
                 "use an odd clock number between star and delta, else an even one",
             )
             return None
+    (mv, rest_mv), (lv, rest_lv) = split
     turn = 1 if hv == "d" else 0
     return {
-        "hv": (hv, "yn", turn),
-        "mv": ("yn", kinds[0], (mv - turn) % 12),
-        "lv": ("yn", kinds[1], (lv - turn) % 12),
+        "hv": (hv, "yn", turn, 0.0),
+        "mv": ("yn", kinds[0], (mv - turn) % 12, rest_mv),
+        "lv": ("yn", kinds[1], (lv - turn) % 12, rest_lv),
     }
 
 
+# What a tap table gives for the impedance.
+_IMPEDANCE = ("vk_percent", "vkr_percent")
+_IMPEDANCE_3W = tuple(f"{v}_{s}_percent" for s in ("hv", "mv", "lv") for v in ("vk", "vkr"))
+
+
+class _Tap(NamedTuple):
+    """An acting tap: positions, and the voltage one adds in percent at an angle in degrees;
+    or, of an ideal phase shifter, the angle by which it turns its side ahead."""
+
+    side: str
+    pos: int
+    nom: int
+    lo: int
+    hi: int
+    percent: float
+    degree: float
+    ideal: float = 0.0
+
+    def ratio(self) -> complex:
+        """The tapped winding's voltage over its rated one."""
+        step = self.percent / 100 * (self.pos - self.nom)
+        return 1 + step * complex(
+            math.cos(math.radians(self.degree)), math.sin(math.radians(self.degree))
+        )
+
+
 class _Taps:
-    """The ratio taps of a transformer table. pandapower 3: a tap acts on a named side, for
-    tap changer type Ratio or Symmetrical; a blank type is no tap changer (tables without
-    the column: any)."""
+    """The tap changers of a transformer table at their positions. pandapower 3: a tap acts on
+    a named side, by tap changer type; a blank type is no tap changer (tables without the
+    column: any). ``Ratio`` and ``Symmetrical`` add ``tap_step_percent`` at
+    ``tap_step_degree``, ``Ideal`` turns by one or the other, and with ``tap_dependency_table``
+    the row of ``trafo_characteristic_table`` gives ratio, angle and impedance."""
 
     def __init__(self, r: _Reader, table: str, df: pandas.DataFrame) -> None:
         def objects(name: str) -> Any:
             return df[name].to_numpy() if name in df.columns else [None] * len(df)
 
+        def flags(name: str) -> Any:
+            return r.flags(df, name) if name in df.columns else np.zeros(len(df), dtype=bool)
+
         self.table = table
         self.pos = [r.column(df, n) for n in ("tap_pos", "tap_neutral", "tap_min", "tap_max")]
         self.step = r.column(df, "tap_step_percent")
-        self.degree = r.column(df, "tap_step_degree", 0.0)
+        self.degree = np.nan_to_num(r.column(df, "tap_step_degree", 0.0))
         self.side = objects("tap_side")
         self.has_type = "tap_changer_type" in df.columns
         self.type = objects("tap_changer_type")
-        name = "tap_dependency_table"
-        self.by_table = r.flags(df, name) if name in df.columns else np.zeros(len(df), dtype=bool)
+        self.by_table = flags("tap_dependency_table")
+        self.characteristic = r.column(df, "id_characteristic_table")
+        # pandapower 2: phase shifters by a flag, impedances by spline characteristics.
+        none = np.zeros(len(df), dtype=bool)
+        self.shifter = none if self.has_type else flags("tap_phase_shifter")
+        splines = "tap_dependency_table" not in df.columns
+        self.spline = flags("tap_dependent_impedance") if splines else none
+        self.second = [r.column(df, n) for n in ("tap2_pos", "tap2_neutral")]
+        self.second_side, self.second_type = objects("tap2_side"), objects("tap2_changer_type")
+        rows = r.net.get("trafo_characteristic_table")
+        self.rows: dict[tuple[float, float], dict[str, float]] = {}
+        if rows is not None and self.by_table.any():
+            names = ("voltage_ratio", "angle_deg", *_IMPEDANCE, *_IMPEDANCE_3W)
+            values = {n: r.column(rows, n) for n in names}
+            keys = zip(r.column(rows, "id_characteristic"), r.column(rows, "step"), strict=True)
+            for k, (number, step) in enumerate(keys):
+                self.rows[float(number), float(step)] = {n: float(v[k]) for n, v in values.items()}
 
-    def at(
-        self, r: _Reader, k: int, i: int, sides: tuple[str, ...]
-    ) -> tuple[str, tuple[int, int, int, int], float] | None:
-        """The acting tap of row k as (side, (pos, neutral, min, max), percent per step);
-        None without one, or (with a problem) when it is not supported."""
-        kind, step, side = self.type[k], self.step[k], str(self.side[k])
-        named = isinstance(kind, str) and kind.strip() != ""
-        if (
-            not math.isfinite(self.pos[0][k])
-            or not math.isfinite(step)
-            or not (named or not self.has_type or self.by_table[k])
-            or side not in sides
-        ):
-            return None
-        if (
-            self.by_table[k]
-            or (named and kind not in ("Ratio", "Symmetrical"))
-            or (math.isfinite(self.degree[k]) and self.degree[k] != 0)
-        ):
+    @property
+    def static(self) -> np.ndarray:
+        """The rows whose position fixes a phase shift or a row of the tap table."""
+        ideal = np.array([kind == "Ideal" for kind in self.type], dtype=bool)
+        return np.asarray(self.by_table | self.shifter | ideal)
+
+    def row(self, r: _Reader, k: int, i: int, impedance: tuple[str, ...]) -> dict[str, float]:
+        """Ratio, angle and the ``impedance`` columns of the tap table at the position of row k;
+        empty without one, or (with a problem) when the table does not have them."""
+        if self.spline[k]:
             r.problem(
                 self.table,
                 i,
-                "tap_changer_type",
-                "phase_shifter",
-                f"{self.table} {i}: only ratio taps without tables are supported",
-                "use a ratio tap changer (tap_changer_type 'Ratio')",
+                "tap_dependent_impedance",
+                "tap_table",
+                f"{self.table} {i}: spline characteristics of the impedance are not supported",
+                "use tap_dependency_table and trafo_characteristic_table",
             )
+        if not self.by_table[k]:
+            return {}
+        columns = ("voltage_ratio", "angle_deg", *impedance)
+        found = self.rows.get((float(self.characteristic[k]), float(self.pos[0][k])), {})
+        values = {c: found.get(c, math.nan) for c in columns}
+        if all(math.isfinite(v) for v in values.values()):
+            return values
+        r.problem(
+            self.table,
+            i,
+            "id_characteristic_table",
+            "tap_table",
+            f"{self.table} {i}: trafo_characteristic_table has no complete row for tap_pos "
+            f"{self.pos[0][k]:g}",
+            f"add the position with {', '.join(columns)}, or set tap_dependency_table to False",
+        )
+        return {}
+
+    def at(
+        self, r: _Reader, k: int, i: int, sides: tuple[str, ...], row: dict[str, float]
+    ) -> _Tap | None:
+        """The acting tap of row k, whose values of the tap table are ``row``; None without
+        one, or (with a problem) when it is not supported."""
+
+        def refuse(field: str, rule: str, message: str, fix: str) -> None:
+            r.problem(self.table, i, field, rule, f"{self.table} {i}: {message}", fix)
+
+        second = self.second[0][k] - self.second[1][k]
+        kind = self.second_type[k]
+        if (
+            math.isfinite(second)
+            and second != 0
+            and self.second_side[k] in sides
+            and (not self.has_type or (isinstance(kind, str) and kind.strip() != ""))
+        ):
+            refuse(
+                "tap2_pos",
+                "second_tap",
+                "a second tap changer is not supported",
+                "set tap2_pos to tap2_neutral and fold its ratio into the rated voltage",
+            )
+        kind, step, side = self.type[k], float(self.step[k]), str(self.side[k])
+        named = isinstance(kind, str) and kind.strip() != ""
+        if side not in sides or not math.isfinite(self.pos[0][k]):
+            return None
+        if self.by_table[k]:
+            if not row:
+                return None
+            # One step from the rated voltage to the row's.
+            angle = math.radians(row["angle_deg"])
+            added = row["voltage_ratio"] * complex(math.cos(angle), math.sin(angle)) - 1
+            degree = math.degrees(math.atan2(added.imag, added.real))
+            return _Tap(side, 1, 0, 0, 1, abs(added) * 100, degree)
+        if not (named or not self.has_type):
             return None
         given = [float(p[k]) for p in self.pos]
         given = [v if math.isfinite(v) else given[0] for v in given]
+        if kind == "Ideal" or self.shifter[k]:
+            step, degree, off = float(np.nan_to_num(step)), self.degree[k], given[0] - given[1]
+            half = off * step / 200
+            if (step != 0 and degree != 0) or abs(half) > 1:
+                refuse(
+                    "tap_step_degree",
+                    "phase_shifter",
+                    "an ideal phase shifter turns by tap_step_degree or by tap_step_percent",
+                    "give one of them, below 200 percent in all",
+                )
+                return None
+            turn = off * degree if degree != 0 else math.degrees(2 * math.asin(half))
+            return _Tap(side, 0, 0, 0, 0, 0.0, 0.0, float(turn))
+        if named and kind not in ("Ratio", "Symmetrical", "Tabular"):
+            refuse(
+                "tap_changer_type",
+                "phase_shifter",
+                f"tap changer type {kind!r} is not supported",
+                "use 'Ratio', 'Symmetrical' or 'Ideal', or a tap table",
+            )
+            return None
+        if kind == "Tabular" or not math.isfinite(step):
+            return None
         if any(v != round(v) for v in given):
-            r.problem(
-                self.table,
-                i,
+            refuse(
                 "tap_pos",
                 "tap_position",
-                f"{self.table} {i}: tap positions must be whole numbers",
+                "tap positions must be whole numbers",
                 "round the tap positions",
             )
             return None
         pos, nom, lo, hi = (round(v) for v in given)
         # The range matters to a regulator only: it covers the position and the neutral one.
         lo, hi = min(lo, hi, nom, pos), max(lo, hi, nom, pos)
-        return side, (pos, nom, lo, hi), float(step)
+        return _Tap(side, pos, nom, lo, hi, step, _turned(float(self.degree[k])))
 
 
 def _rebase(vk_percent: Any) -> Any:
@@ -422,12 +584,16 @@ def _rebase(vk_percent: Any) -> Any:
     return np.where(np.asarray(vk_percent) >= 100, np.asarray(vk_percent) / 99, 1.0)
 
 
-def _tap(side: str, tap: tuple[int, int, int, int], percent: float, kv: float) -> dict[str, Any]:
-    pos, nom, lo, hi = tap
-    if percent < 0:
-        lo, hi = hi, lo
-    size = abs(percent) / 100 * kv * 1e3
-    return {"side": side, "pos": pos, "min": lo, "max": hi, "nom": nom, "size_v": size}
+def _apply_tap(t: dict[str, Any], side: str, tap: _Tap, kv: float) -> None:
+    """Gives transformer ``t`` the tap at its side ``side``, of rated voltage ``kv``."""
+    if tap.ideal:
+        ahead = tap.ideal if side == "from" else -tap.ideal
+        t["shift_deg"] = _turned(t.get("shift_deg", 0.0) + ahead)
+    if tap.percent:
+        lo, hi = (tap.hi, tap.lo) if tap.percent < 0 else (tap.lo, tap.hi)
+        size = abs(tap.percent) / 100 * kv * 1e3
+        t["tap"] = {"side": side, "pos": tap.pos, "min": lo, "max": hi, "nom": tap.nom}
+        t["tap"] |= {"size_v": size} | ({"angle_deg": tap.degree} if tap.degree else {})
 
 
 def _known_bus(
@@ -481,7 +647,8 @@ def _trafo3w(
             continue
         before = len(probe.problems)
         windings = _windings_3w(probe, i, groups[k], shift["mv"][k], shift["lv"][k])
-        tap = None if fault else taps.at(probe, k, i, names)
+        row = taps.row(probe, k, i, _IMPEDANCE_3W)
+        tap = None if fault else taps.at(probe, k, i, names, row)
         if sided[k] not in names:
             probe.problem(
                 "trafo3w",
@@ -491,6 +658,8 @@ def _trafo3w(
                 f"trafo3w {i}: iron losses at {sided[k]!r}",
                 "use hv, mv or lv",
             )
+        # pandapower takes the impedance at the position in short circuits too.
+        need |= row
         sn = [need[f"sn_{s}_mva"] for s in names]
         # Pairs hv-mv, mv-lv, hv-lv in per unit of 1 MVA.
         pairs = []
@@ -532,16 +701,13 @@ def _trafo3w(
         doc["nodes"].append(node)
         for s, rating, z in zip(names, sn, arms, strict=True):
             bus, v_star = int(need[f"{s}_bus"]), vn_hv
-            arm_tap = None
-            if tap is not None and tap[0] == s:
-                if at_star[k]:
-                    # The same ratio by the turns on the star node's side.
-                    pos, nom = tap[1][:2]
-                    v_star = vn_hv / (1 + tap[2] / 100 * (pos - nom))
-                else:
-                    arm_tap = _tap(
-                        "from" if s == "hv" else "to", tap[1], tap[2], need[f"vn_{s}_kv"]
-                    )
+            arm_tap = tap if tap is not None and tap.side == s else None
+            if arm_tap is not None and at_star[k] and arm_tap.percent:
+                # The same ratio and angle by the turns on the star node's side.
+                ratio = arm_tap.ratio()
+                v_star = vn_hv / abs(ratio)
+                turn = math.degrees(math.atan2(ratio.imag, ratio.real))
+                arm_tap = arm_tap._replace(percent=0.0, ideal=turn)
             here = s == sided[k]
             p0 = float(pfe[k]) * 1e3 if here and math.isfinite(pfe[k]) else 0.0
             no_load = float(i0[k]) / 100 if here and math.isfinite(i0[k]) else 0.0
@@ -554,8 +720,13 @@ def _trafo3w(
                 inner, on = OFFSETS["trafo3w_aux"] + i, bool(service[k])
                 doc["nodes"].append({**node, "id": inner})
                 seq = {"r1_ohm": 0.0, "x1_ohm": rest, "r0_ohm": 0.0, "x0_ohm": rest, "c1_f": 0.0}
-                line = {"id": OFFSETS["trafo3w_line"] + i, "from": star, "to": inner}
-                doc["lines"].append({**line, "sequence": seq, "from_status": on, "to_status": on})
+                line: dict[str, Any] = {
+                    "id": OFFSETS["trafo3w_line"] + i,
+                    "from": star,
+                    "to": inner,
+                }
+                line |= {"length_m": 0.0, "from_status": on, "to_status": on}
+                doc["lines"].append({**line, "sequence": seq})
                 if no_load > 0:
                     g = p0 / (v_star * 1e3) ** 2 / 2
                     y = no_load * rating / v_star**2 / 2
@@ -586,11 +757,12 @@ def _trafo3w(
                 "winding_from": w[0],
                 "winding_to": w[1],
                 "clock": w[2],
+                "shift_deg": w[3],
                 "from_status": end if hv_side else bool(service[k]),
                 "to_status": bool(service[k]) if hv_side else end,
             }
             if arm_tap is not None:
-                t["tap"] = arm_tap
+                _apply_tap(t, "from" if hv_side else "to", arm_tap, need[f"vn_{s}_kv"])
             doc["transformers"].append(t)
 
 
@@ -1118,6 +1290,7 @@ def _convert(
                 "from": fb,
                 "to": tb,
                 "sequence": seq,
+                "length_m": length * 1e3,
                 "from_status": bool(service[k] and live(fb) and sides.get(("line", i, fb), True)),
                 "to_status": bool(service[k] and live(tb) and sides.get(("line", i, tb), True)),
             }
@@ -1161,7 +1334,8 @@ def _convert(
                 continue
             before = len(probe.problems)
             w = _windings(probe, i, groups[k], shift[k])
-            tap = None if fault else taps.at(probe, k, i, ("hv", "lv"))
+            row = taps.row(probe, k, i, _IMPEDANCE)
+            tap = None if fault else taps.at(probe, k, i, ("hv", "lv"), row)
             if math.isfinite(der[k]) and der[k] != 1.0:
                 probe.problem(
                     "trafo",
@@ -1181,6 +1355,9 @@ def _convert(
                     "set power_station_unit to False",
                 )
             n = par[k] if math.isfinite(par[k]) and par[k] > 0 else 1.0
+            # pandapower corrects the impedance at the position by the factor of the rated one.
+            rated = need["vk_percent"] / 100, need["vkr_percent"] / 100
+            need |= row
             vk, base = need["vk_percent"] / 100, float(_rebase(need["vk_percent"]))
             sn = need["sn_mva"] * 1e6 * n / base
             t: dict[str, Any] = {
@@ -1195,7 +1372,7 @@ def _convert(
                 "p0_w": (pfe[k] if math.isfinite(pfe[k]) else 0.0) * 1e3 * n,
             }
             if fault:
-                x = math.sqrt(max(vk**2 - (need["vkr_percent"] / 100) ** 2, 0.0))
+                x = math.sqrt(max(rated[0] ** 2 - rated[1] ** 2, 0.0))
                 k_t = fault.k_t(bus_vn.get(int(need["lv_bus"]), math.inf), x)
                 t["uk"], t["pk_w"] = t["uk"] * k_t, t["pk_w"] * k_t
             # Iron losses above i0·sn leave no magnetising reactance; pandapower then takes
@@ -1203,18 +1380,23 @@ def _convert(
             # pandapower takes the magnitude of i0_percent.
             magnetising = abs(i0[k] if math.isfinite(i0[k]) else 0.0) / 100 * base
             t["i0"] = max(magnetising, t["p0_w"] / sn)
-            if tap is not None:
-                side = "to" if tap[0] == "lv" else "from"
-                t["tap"] = _tap(side, tap[1], tap[2], need[f"vn_{tap[0]}_kv"])
             if w is None or len(probe.problems) > before:
                 continue
-            t["winding_from"], t["winding_to"], t["clock"] = w
+            t["winding_from"], t["winding_to"], t["clock"], t["shift_deg"] = w
+            if tap is not None:
+                side = "to" if tap.side == "lv" else "from"
+                _apply_tap(t, side, tap, need[f"vn_{tap.side}_kv"])
             hv, lv = t["from"], t["to"]
             t["from_status"] = bool(service[k] and live(hv) and sides.get(("trafo", i, hv), True))
             t["to_status"] = bool(service[k] and live(lv) and sides.get(("trafo", i, lv), True))
             trafos.append(t)
     doc["transformers"], doc["shunts"] = trafos, []
     _trafo3w(r, doc, bus_vn, live, sides, losses, fault)
+    if fault:
+        # The equivalent voltage source drives magnitudes only (IEC 60909-0:2016): phase
+        # shifts are left out, as in pandapower.
+        for t in trafos:
+            t |= {"winding_from": "yn", "winding_to": "yn", "clock": 0, "shift_deg": 0.0}
     _impedances(r, doc, bus_vn, live, omega)
 
     sources = []
@@ -1475,6 +1657,8 @@ def _tap_control(r: _Reader, doc: dict[str, Any], bus_vn: dict[int, float]) -> N
     for table in ("trafo", "trafo3w"):
         rows = r.rows(table)
         working[table] = set() if rows is None else set(rows.index[r.flags(rows)])
+    rows = r.rows("trafo")
+    static = set() if rows is None else set(rows.index[_Taps(r, "trafo", rows).static])
     held = set() if grids is None else set(r.column(grids, "bus")[r.flags(grids)])
     regulators: dict[int, dict[str, Any]] = {}
     for index, control in zip(df.index[r.flags(df)], df["object"][r.flags(df)], strict=True):
@@ -1522,7 +1706,13 @@ def _tap_control(r: _Reader, doc: dict[str, Any], bus_vn: dict[int, float]) -> N
             if t is None or t[side] in held:
                 continue
             tap = t.get("tap")
-            if tap is None or tap["min"] == tap["max"]:
+            if i in static or (tap or {}).get("angle_deg"):
+                refuse(
+                    "phase_shifter",
+                    f"regulates trafo {i}, whose tap shifts the phase or has a tap table",
+                    "regulate ratio taps only, or take the controller out of service",
+                )
+            elif tap is None or tap["min"] == tap["max"]:
                 refuse(
                     "no_tap_changer",
                     f"regulates trafo {i}, which has no tap changer with a range",
@@ -1598,7 +1788,6 @@ _NO_EFFECT = {
     "init",
     "max_iteration",
     "tolerance_mva",
-    "calculate_voltage_angles",
     "check_connectivity",
     "numba",
     "trafo_model",
@@ -1712,7 +1901,8 @@ def runpp(net: Any, **options: Any) -> None:
     a limit it could leave; ``voltage_depend_loads=False`` makes every load constant
     power; ``trafo3w_losses`` is the side (hv, mv or lv) of the iron losses of three-winding
     transformers without a ``loss_side``; ``distributed_slack=True``,
-    ``enforce_p_lims=True`` and ``trafo_loading="power"`` are refused (``ValueError``),
+    ``enforce_p_lims=True``, ``calculate_voltage_angles`` other than True and
+    ``trafo_loading="power"`` are refused (``ValueError``),
     unknown options too (``TypeError``). On any error the result tables are removed and
     ``net.converged`` is False."""
     import pandas as pd
@@ -1730,6 +1920,12 @@ def runpp(net: Any, **options: Any) -> None:
         elif key in ("distributed_slack", "enforce_p_lims"):
             if value:
                 raise ValueError(f"{key}=True is not supported by gridflow")
+        elif key == "calculate_voltage_angles":
+            if not value or value == "auto":
+                raise ValueError(
+                    f"calculate_voltage_angles={value!r} is not supported: gridflow always "
+                    "applies the phase shifts of transformers"
+                )
         elif key == "run_control":
             if value:
                 raise ValueError(
@@ -1992,15 +2188,21 @@ def _scatter_add(out: np.ndarray, pos: np.ndarray, values: np.ndarray) -> None:
 
 def _open_ratio(t: dict[str, Any]) -> complex:
     """Voltage at the open side over that at the closed side of a transformer (volts)."""
-    u = {"from": t["u1_v"], "to": t["u2_v"]}
+    u: dict[str, complex] = {"from": t["u1_v"], "to": t["u2_v"]}
     tap = t.get("tap")
     if tap is not None:
         up = 1 if tap["max"] >= tap["min"] else -1
-        u[tap["side"]] += up * (tap["pos"] - tap["nom"]) * tap["size_v"]
+        added = up * (tap["pos"] - tap["nom"]) * tap["size_v"]
+        u[tap["side"]] += added * np.exp(1j * math.radians(tap.get("angle_deg", 0.0)))
     r, g = t["pk_w"] / t["sn_va"], t["p0_w"] / t["sn_va"]
     z = complex(r, math.sqrt(max(t["uk"] ** 2 - r**2, 0.0)))
     y = complex(g, -math.sqrt(max(t["i0"] ** 2 - g**2, 0.0)))
-    ratio = u["from"] / u["to"] * np.exp(1j * math.radians(30 * t["clock"])) * (1 + z * y / 2)
+    ratio = (
+        u["from"]
+        / u["to"]
+        * np.exp(1j * math.radians(30 * t["clock"] + t["shift_deg"]))
+        * (1 + z * y / 2)
+    )
     if t["from_status"]:
         return complex(1 / ratio)
     return complex(ratio / (1 + z * y / 2) ** 2)
@@ -2224,6 +2426,7 @@ def _results(
         return out
 
     base = {n["id"]: n["u_rated_v"] for n in model["nodes"]}
+    rating = {t["id"]: t["sn_va"] for t in model.get("transformers", [])}
     for table, (a, b) in (
         ("line", ("from_bus", "to_bus")),
         ("impedance", ("from_bus", "to_bus")),
@@ -2237,7 +2440,13 @@ def _results(
         pf, qf, pt, qt = (x[n] for n in ("p_from", "q_from", "p_to", "q_to"))
         i_f, i_t, loading = x["i_from"], x["i_to"], x["loading"]
         if table == "trafo":
-            loading = loading / _rebase(df["vk_percent"].to_numpy(dtype=float))
+            # The rating in the grid may be lower (`_rebase`).
+            own = df["sn_mva"].to_numpy(dtype=float) * 1e6
+            if "parallel" in df:
+                par = df["parallel"].to_numpy(dtype=float)
+                own = own * np.where(par > 0, par, 1.0)
+            used = np.array([rating.get(i, math.nan) for i in ids.tolist()])
+            loading = np.where(loading > 0, loading * used / own, loading)
         buses = (df[a].to_numpy(dtype=float), df[b].to_numpy(dtype=float))
         ends = {"p_from_mw": pf, "q_from_mvar": qf, "p_to_mw": pt, "q_to_mvar": qt}
         loss = {"pl_mw": pf + pt, "ql_mvar": qf + qt}

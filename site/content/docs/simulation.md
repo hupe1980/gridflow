@@ -4,7 +4,7 @@ description = "Step a grid through time with your own control in the loop: tap c
 weight = 44
 
 [extra]
-head_title = "Time simulation with tap delays, batteries and transformer ageing"
+head_title = "Grid simulation: taps, batteries, transformer ageing"
 +++
 
 A [batch](@/docs/batches.md) solves scenarios that know nothing of each other. A

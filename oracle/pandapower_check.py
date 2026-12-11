@@ -44,8 +44,8 @@ CODES = [
 ]
 STEPS = 96
 # Why gridflow refuses a network: equivalents that are no physical line or transformer
-# (negative resistance, capacitance or short-circuit voltage) and phase shifters.
-BEYOND = {"negative", "out_of_range", "negative_resistance", "vector_group"}
+# (negative resistance, capacitance or short-circuit voltage).
+BEYOND = {"negative", "out_of_range", "negative_resistance"}
 # Tables with power electronics and direct-current elements, which gridflow does not model.
 UNMODELLED = ("svc", "tcsc", "ssc", "vsc", "bus_dc", "line_dc")
 # Networks with more than one variant, by the argument that selects it.

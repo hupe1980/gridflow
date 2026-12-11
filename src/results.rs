@@ -1,5 +1,6 @@
 //! Results as column tables, one per element type.
 
+use crate::dense::Dense;
 use crate::error::SolveMethod;
 use crate::model::{ElementKind, Id, Model, Side, Terminal};
 use crate::network::{IdMap, Network, Pin, Port, S_BASE, Topology, control};
@@ -238,7 +239,7 @@ impl Solution {
     /// The gridflow version that computed this solution.
     #[must_use]
     pub fn version(&self) -> &'static str {
-        env!("CARGO_PKG_VERSION")
+        crate::VERSION
     }
     /// Node voltages.
     #[must_use]
@@ -750,36 +751,42 @@ pub(crate) fn loadings(
 }
 
 /// The derivatives of [`loadings`] along a change `dv` of the free pin voltages (fixed pins
-/// held): the derivative of the conductor that carries the largest loading, `d|i| =
-/// Re(ī·di)/|i|`; among conductors that carry it equally, the largest derivative (the
-/// one-sided derivative of the maximum). NaN where the loading is.
+/// held) and of the `admittance` of one stamp: the derivative of the conductor that carries the
+/// largest loading, `d|i| = Re(ī·di)/|i|`; among conductors that carry it equally, the largest
+/// derivative (the one-sided derivative of the maximum). NaN where the loading is.
 pub(crate) fn loading_slopes(
     net: &Network,
     model: &Model,
     fixed: &[Complex64],
     v: &[Complex64],
     dv: &[Complex64],
+    admittance: Option<(usize, &Dense)>,
     out: &mut Vec<f64>,
 ) {
-    loading_terms(net, model, fixed, v, Some(dv), |l, d| out.push(if l.is_nan() { f64::NAN } else { d }));
+    loading_terms(net, model, fixed, v, Some((dv, admittance)), |l, d| {
+        out.push(if l.is_nan() { f64::NAN } else { d });
+    });
 }
 
 /// A current or loading and its derivative.
 type Pair = (f64, f64);
 
-/// Per branch row: the loading and its derivative along `dv` (zero without `dv`).
+/// A change of the free pin voltages and of the admittance of one stamp.
+type Change<'a> = (&'a [Complex64], Option<(usize, &'a Dense)>);
+
+/// Per branch row: the loading and its derivative along `change` (zero without one).
 fn loading_terms(
     net: &Network,
     model: &Model,
     fixed: &[Complex64],
     v: &[Complex64],
-    dv: Option<&[Complex64]>,
+    change: Option<Change<'_>>,
     mut emit: impl FnMut(f64, f64),
 ) {
     let zero = Complex64::new(0.0, 0.0);
     let volt = |pin: Pin| pin_voltage(pin, v, fixed);
-    let dvolt = |pin: Pin| match (pin, dv) {
-        (Pin::Free(i), Some(dv)) => dv.get(i).copied().unwrap_or(zero),
+    let dvolt = |pin: Pin| match (pin, change) {
+        (Pin::Free(i), Some((dv, _))) => dv.get(i).copied().unwrap_or(zero),
         _ => zero,
     };
     // The larger loading; between equal ones (a balanced branch) the one that rises faster,
@@ -799,8 +806,13 @@ fn loading_terms(
             let i: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * volt(q)).sum();
             let scale = S_BASE / s.bases[j];
             let a = i.norm() * scale;
-            let da = if dv.is_some() && a > 0.0 {
-                let di: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * dvolt(q)).sum();
+            let da = if change.is_some() && a > 0.0 {
+                let mut di: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * dvolt(q)).sum();
+                if let Some((_, Some((changed, dy)))) = change {
+                    if changed == k {
+                        di += (0..m).map(|c| dy.get(j, c) * volt(s.pins[c])).sum::<Complex64>();
+                    }
+                }
                 (i.conj() * di).re / i.norm() * scale
             } else {
                 0.0

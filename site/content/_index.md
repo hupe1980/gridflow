@@ -81,7 +81,7 @@ link = "@/docs/envelopes.md"
 
 [[extra.features]]
 title = "Sensitivities and command line"
-text = "How every phase voltage and loading responds to a watt or var at each node, from one factorization of the power-flow Jacobian. Every calculation also runs from the shell: gridflow solve grid.json."
+text = "How every phase voltage and loading responds to a watt or var at each node and to each tap position, from one factorization of the power-flow Jacobian. Every calculation also runs from the shell: gridflow solve grid.json."
 link = "@/docs/sensitivities.md"
 
 [[extra.faq]]
@@ -142,7 +142,11 @@ a = "Yes. Grid.contingencies takes every line and transformer (or chosen branche
 
 [[extra.faq]]
 q = "Does it give voltage sensitivities?"
-a = "Yes. Grid.sensitivities gives, at the solved operating point, the derivative of every phase-to-neutral voltage and every branch loading with respect to active and reactive power at each node: the linear model of the grid for § 14a limits, optimization constraints or a quick connection check. One factorization of the power-flow Jacobian serves all nodes; every node of a 1000-node feeder takes 15 ms."
+a = "Yes. Grid.sensitivities gives, at the solved operating point, the derivative of every phase-to-neutral voltage and every branch loading with respect to active and reactive power at each node, on any phase, and to each tap position: the linear model of the grid for § 14a limits, optimization constraints or a quick connection check. One factorization of the power-flow Jacobian serves all nodes; every node of a 1000-node feeder takes 15 ms."
+
+[[extra.faq]]
+q = "How do I plot the voltage along a feeder?"
+a = "Give the lines a length_m, or load a pandapower network, which brings its line lengths. Grid.distances then gives each node's distance from the source along the closed lines; joined to the node voltages of Grid.solve it is the voltage profile, per phase in unbalanced grids."
 
 [[extra.faq]]
 q = "Can I simulate batteries, tap changer delays and my own control?"
@@ -153,8 +157,12 @@ q = "Does it calculate transformer temperature and ageing?"
 a = "Yes, after IEC 60076-7 for oil-immersed transformers: top-oil and hot-spot temperature, relative ageing rate and loss of life, from the loading in a simulation or, with transformer_temperature, from a series of load factors without a grid. The constants come from the standard's tables for the kind of cooling or from your own data. The results are checked against the standard's examples."
 
 [[extra.faq]]
+q = "Does it model phase-shifting transformers?"
+a = "Yes. A transformer takes a phase shift of any angle on top of its vector group, and a tap can add its voltage at an angle, as quadrature boosters do, in balanced and unbalanced calculations. pandapower networks with phase shifters, ideal taps and tap tables load as they are. Results are checked against pandapower and against a phase shifter built from single-phase units in OpenDSS. The angle is an input: gridflow does not control the power over a phase shifter by itself."
+
+[[extra.faq]]
 q = "What does gridflow not cover?"
-a = "Breaking and steady-state short-circuit currents, phase-shifting transformers, FACTS devices and direct-current grids, electromechanical dynamics, battery dispatch strategies and optimal power flow. In state estimation it does not estimate topology and has no dynamic (Kalman) estimator. The scope page has the full list."
+a = "Breaking and steady-state short-circuit currents, FACTS devices and direct-current grids, electromechanical dynamics, battery dispatch strategies and optimal power flow. In state estimation it does not estimate topology and has no dynamic (Kalman) estimator. The scope page has the full list."
 
 [[extra.faq]]
 q = "How do I install it?"

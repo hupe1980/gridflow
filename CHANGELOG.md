@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.10.0 (2026-12-11)
+
+Phase-shifting transformers, sensitivities to tap positions, line lengths, and power flows that
+converge on large transmission networks.
+
+- `Transformer::shift_deg`: a phase shift of any angle on top of the clock number. `Tap::angle_deg`:
+  the angle of the voltage a tap adds, for quadrature boosters and other phase shifters. Both
+  balanced and unbalanced, in every calculation.
+- Grids with generators that hold a voltage converge from further away: Newton takes the steps of
+  the power balance in polar coordinates.
+- `Grid.from_pandapower`, `runpp`, `run_timeseries`: any `shift_degree`, `Ratio`, `Symmetrical` and
+  `Ideal` taps with angles, tap tables (`trafo_characteristic_table`) and pandapower 2's
+  `tap_phase_shifter`, with two and three windings. 58 of pandapower's 69 bundled networks load
+  and agree (before: 54).
+- `Sensitivities::du_dtap`, `dloading_dtap` with `transformer` and `position` (Python `taps`): the
+  change per tap position of every transformer with a tap, or of `transformers`. Command line:
+  `--of du_dtap`, `--of dloading_dtap`.
+- `SitePhase::Each` (Python and command line `"each"`): sensitivities for each phase of every node
+  in one call.
+- `Line::length` (`length_m`) and `Grid::distances`: how far each node is from the nearest source or
+  a chosen node. pandapower networks bring their line lengths.
+- `gridflow::VERSION`: the crate's version.
+- Changed: `SensitivityOptions::phase` is a `SitePhase`, and `Sensitivities::column` takes the phase.
+  Python `Sensitivities.sites` is a table of `node` and `phase`.
+- Changed: `Transformer`, `Tap` and `Line` have these new public fields, so struct literals need them.
+- Changed: `runpp` refuses `calculate_voltage_angles` other than `True` (`"auto"` included), which it
+  ignored before.
+- Fixed: a blank `vector_group`, which pandapower stores as the text `nan`, was refused.
+- Fixed: a second tap changer (`tap2_pos`) off its neutral position, spline impedances
+  (`tap_dependent_impedance`), pandapower 2's phase shifters, and a `shift_degree` that is no
+  multiple of 30 beside a vector group with a clock number were ignored. They are read or refused
+  by name.
+
 ## 0.9.0 (2026-12-11)
 
 Simulation over time: tap changer delays, batteries and transformer temperatures, with the

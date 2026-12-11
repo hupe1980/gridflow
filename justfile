@@ -43,6 +43,7 @@ oracle:
     uv run --project oracle python oracle/generate.py
     uv run --project oracle python oracle/four_wire.py
     uv run --project oracle python oracle/controls.py
+    uv run --project oracle python oracle/phase_shift.py
     uv run --project oracle python oracle/estimation.py
     uv run --project oracle python oracle/taps.py
     uv run --project oracle python oracle/short_circuit.py

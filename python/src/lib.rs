@@ -9,8 +9,8 @@ use gridflow::{
     EnvelopeOptions, Error as RsError, Estimate as RsEstimate, Fault, FaultCase, FaultKind,
     FaultSolution as RsFaultSolution, Grid as RsGrid, HostingOptions, MeasurementProfile, Method, Model,
     Options, Profile, Sensitivities as RsSensitivities, SensitivityOptions, ShortCircuitOptions, Side,
-    Simulation as RsSimulation, Solution as RsSolution, SourceProfile, Step as RsStep, Symmetry, Taps,
-    Terminal, Thermal,
+    Simulation as RsSimulation, SitePhase, Solution as RsSolution, SourceProfile, Step as RsStep, Symmetry,
+    Taps, Terminal, Thermal,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -704,6 +704,16 @@ mod _native {
             ])
         }
 
+        #[pyo3(signature = (node))]
+        fn distances<'py>(&self, py: Python<'py>, node: Option<i64>) -> PyResult<Columns<'py>> {
+            let d = self.0.distances(node).map_err(|e| to_py(py, &e))?;
+            let nodes = self.0.model().nodes.iter().map(|n| n.id);
+            Ok(vec![
+                ("node", "i8", i64_bytes(py, nodes).into_any()),
+                ("distance_m", "f8", f64_bytes(py, d.iter().map(|d| d.map_or(f64::NAN, |d| d.0))).into_any()),
+            ])
+        }
+
         #[pyo3(signature = (branches, u_min_pu, u_max_pu, max_loading, symmetry, taps, threads))]
         #[allow(clippy::too_many_arguments)]
         fn contingencies<'py>(
@@ -811,19 +821,26 @@ mod _native {
             ])
         }
 
-        #[pyo3(signature = (nodes, phase, symmetry, taps, threads))]
+        #[pyo3(signature = (nodes, phase, transformers, symmetry, taps, threads))]
+        #[allow(clippy::too_many_arguments)]
         fn sensitivities(
             &self,
             py: Python<'_>,
             nodes: Option<Vec<i64>>,
             phase: Option<&str>,
+            transformers: Option<Vec<i64>>,
             symmetry: &str,
             taps: &str,
             threads: Option<usize>,
         ) -> PyResult<Sensitivities> {
             let o = SensitivityOptions {
                 nodes,
-                phase: phase.map(terminal).transpose()?,
+                phase: match phase {
+                    None => SitePhase::Spread,
+                    Some("each") => SitePhase::Each,
+                    Some(one) => SitePhase::One(terminal(one)?),
+                },
+                transformers,
                 solve: options(symmetry, "auto", 1e-8, None, true, threads, taps)?,
             };
             let grid = self.0.clone();
@@ -1029,8 +1046,20 @@ mod _native {
         fn solution(&self) -> Solution {
             Solution(self.0.solution.clone())
         }
-        fn sites<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-            i64_bytes(py, self.0.site.iter().copied())
+        fn sites<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
+            let s = &self.0;
+            let phase = s.site_phase.iter().map(|p| p.map_or("", Terminal::as_str));
+            Ok(vec![
+                ("node", "i8", i64_bytes(py, s.site.iter().copied()).into_any()),
+                ("phase", "str", strs(py, phase)?.into_any()),
+            ])
+        }
+        fn taps<'py>(&self, py: Python<'py>) -> Columns<'py> {
+            let s = &self.0;
+            vec![
+                ("transformer", "i8", i64_bytes(py, s.transformer.iter().copied()).into_any()),
+                ("position", "i8", i64_bytes(py, s.position.iter().map(|&p| p.into())).into_any()),
+            ]
         }
         fn voltages<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
             let s = &self.0;
@@ -1047,14 +1076,16 @@ mod _native {
                 ("loading", "f8", f64_bytes(py, s.loading.iter().copied()).into_any()),
             ]
         }
-        /// A matrix, column by column (one column per site).
+        /// A matrix, column by column (one column per site or tap).
         fn matrix<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyBytes>> {
             let s = &self.0;
             let m = match name {
                 "du_dp" => &s.du_dp,
                 "du_dq" => &s.du_dq,
+                "du_dtap" => &s.du_dtap,
                 "dloading_dp" => &s.dloading_dp,
                 "dloading_dq" => &s.dloading_dq,
+                "dloading_dtap" => &s.dloading_dtap,
                 other => return Err(PyValueError::new_err(format!("no matrix {other:?}"))),
             };
             Ok(f64_bytes(py, m.iter().copied()))

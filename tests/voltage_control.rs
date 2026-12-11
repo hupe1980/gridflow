@@ -9,6 +9,7 @@ use gridflow::{
     HostingOptions, Limit, Method, Options, Profile, SensitivityOptions, Solution, SourceProfile, Symmetry,
     Terminal,
 };
+use serde_json::json;
 
 /// A 20 kV ring of five nodes behind a regulated 110/20 kV transformer, with `generators`.
 fn ring(generators: &str) -> Model {
@@ -83,6 +84,27 @@ fn a_generator_holds_its_set_point() {
         assert!((held(&sol, 5) - 1.03).abs() < 1e-9, "{}", held(&sol, 5));
         let (q, limited) = reactive(&sol, 50);
         assert!(q > 1e6 && !limited, "{q} {limited}");
+    }
+}
+
+/// Four lossless lines in a row, each end held at 1 pu: `P = U²/X·sin δ` turns every line by 60°,
+/// so the last node lies 240° behind the first and far from any flat start.
+#[test]
+fn held_voltages_converge_far_from_the_start() {
+    let (u, x, delta) = (110e3_f64, 50.0, 60f64.to_radians());
+    let grid = json!({
+        "nodes": (1..=5).map(|i| json!({"id": i, "u_rated_v": u})).collect::<Vec<_>>(),
+        "sources": [{"id": 10, "node": 1, "sk_va": 1e13}],
+        "lines": (1..5).map(|i| json!({"id": 20 + i, "from": i, "to": i + 1,
+            "sequence": {"r1_ohm": 0.0, "x1_ohm": x}})).collect::<Vec<_>>(),
+        "loads": [{"id": 30, "node": 5, "p_w": u * u / x * delta.sin()}],
+        "generators": (2..=5).map(|i| json!({"id": 40 + i, "node": i,
+            "control": {"mode": "voltage", "u_pu": 1.0}})).collect::<Vec<_>>(),
+    });
+    let sol = solve(serde_json::from_value(grid).unwrap(), Symmetry::Symmetric);
+    for i in 2..5 {
+        let turn = sol.voltage(i, Terminal::A).unwrap() / sol.voltage(i + 1, Terminal::A).unwrap();
+        assert!((turn.arg() - delta).abs() < 1e-8, "line {i}: {}°", turn.arg().to_degrees());
     }
 }
 
@@ -179,11 +201,15 @@ fn the_fixed_point_is_refused_with_the_reason() {
 
 #[test]
 fn an_error_names_the_generator_that_holds_the_worst_node() {
-    let mut model = ring(&plant(50, 5, 4e6, 1.0, [None, None]));
+    let plants = [3, 4, 5, 6].map(|node| plant(50 + node, node, 4e6, 1.0, [None, None]));
+    let mut model = ring(&plants.join(","));
     model.loads[1].p = PowerSpec::Total(2e9);
     let e = Grid::new(model).unwrap().solve(&Options::default()).unwrap_err();
     assert_eq!(e.kind(), "not_converged", "{e}");
-    assert!(e.to_string().contains("generator 50 controls the voltage"), "{e}");
+    let text = e.to_string();
+    let worst = (3..=6).find(|node| text.contains(&format!("largest at node {node} ")));
+    let generator = 50 + worst.unwrap_or_else(|| panic!("{e}"));
+    assert!(text.contains(&format!("generator {generator} controls the voltage")), "{e}");
 }
 
 #[test]

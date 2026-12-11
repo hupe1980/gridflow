@@ -67,6 +67,20 @@ impl Check {
         }
     }
 
+    /// An angle of a transformer in degrees.
+    fn angle(&mut self, kind: K, id: Id, field: &'static str, value: f64) {
+        if self.finite(kind, id, field, value) && value.abs() > 180.0 {
+            self.push(
+                kind,
+                Some(id),
+                Some(field),
+                "out_of_range",
+                format!("{value}° is outside −180…180"),
+                "give the angle in degrees, between −180 and 180",
+            );
+        }
+    }
+
     fn impedance(&mut self, kind: K, id: Id, field: &'static str, z: Impedance) {
         if !(z.r.0.is_finite() && z.x.0.is_finite()) {
             self.push(
@@ -358,7 +372,9 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
                 "give the vector group's clock number, e.g. 5 for Dyn5",
             );
         }
+        c.angle(k, t.id, "shift_deg", t.shift_deg);
         if let Some(tap) = t.tap {
+            c.angle(k, t.id, "tap", tap.angle_deg);
             let (lo, hi) = (tap.min.min(tap.max), tap.min.max(tap.max));
             if !(lo..=hi).contains(&tap.pos) {
                 c.push(
@@ -385,14 +401,14 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
                 crate::model::Side::From => t.u1.0,
                 crate::model::Side::To => t.u2.0,
             };
-            if side_u + tap.shift() <= 0.0 {
+            if tap.ratio(side_u).re <= 0.0 {
                 c.push(
                     k,
                     Some(t.id),
                     Some("tap"),
                     "out_of_range",
-                    "the tapped winding voltage is not positive",
-                    "check tap size_v (volts per step) and the positions",
+                    "the tapped winding has no positive voltage in phase with its rated one",
+                    "check tap size_v (volts per step), angle_deg and the positions",
                 );
             }
         }
@@ -561,6 +577,17 @@ fn regulators(c: &mut Check, model: &Model) {
             );
             continue;
         };
+        if tap.angle_deg != 0.0 {
+            c.push(
+                k,
+                Some(r.id),
+                Some("transformer"),
+                "tap_angle",
+                format!("the tap of transformer {} adds voltage at {}°", r.transformer, tap.angle_deg),
+                "regulate a tap with angle_deg 0, or choose the position yourself",
+            );
+            continue;
+        }
         let range = (i64::from(tap.max) - i64::from(tap.min)).abs() + 1;
         if range > MAX_TAPS {
             c.push(
@@ -774,6 +801,9 @@ fn line(c: &mut Check, nodes: &HashMap<Id, &Node>, l: &Line) {
     }
     if let Some(i) = l.i_rated {
         c.positive(k, l.id, "i_rated_a", i.0);
+    }
+    if let Some(length) = l.length {
+        c.non_negative(k, l.id, "length_m", length.0);
     }
     match (&l.sequence, &l.matrix) {
         (Some(s), None) => {
