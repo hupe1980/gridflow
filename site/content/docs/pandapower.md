@@ -1,6 +1,6 @@
 +++
 title = "pandapower networks"
-description = "Load pandapower and SimBench networks in one call, or replace runpp, run_timeseries and calc_sc with gridflow and keep pandapower's result tables."
+description = "Load pandapower and SimBench networks with their batteries and tap controllers, or replace runpp, run_timeseries and calc_sc and keep the result tables."
 weight = 56
 
 [extra]
@@ -54,7 +54,7 @@ indices. Every other element's id is an offset per table plus its index:
 | `load` | 5 000 000 000 | load |
 | `asymmetric_load` | 6 000 000 000 | load with one power per phase |
 | `sgen` | 7 000 000 000 | generator |
-| `storage` | 8 000 000 000 | load (charging positive) |
+| `storage` | 8 000 000 000 | generator (positive power discharges) |
 | `shunt` | 9 000 000 000 | shunt |
 | `trafo3w`, `trafo3w_mv`, `trafo3w_lv` | 10, 11, 12 · 10⁹ | transformers of the three sides |
 | `trafo3w_star` | 13 · 10⁹ | node between them |
@@ -65,6 +65,7 @@ indices. Every other element's id is an offset per table plus its index:
 | `xward`, `xward_z` | 23, 24 · 10⁹ | load and shunt |
 | `xward_node`, `xward_line`, `xward_gen` | 25, 26, 27 · 10⁹ | internal node, the impedance to it, and the generator holding its voltage |
 | `dcline`, `dcline_to` | 28, 29 · 10⁹ | generators at the two ends |
+| `tap_control` | 30 · 10⁹ | tap regulator, by transformer index |
 
 `gpp.element_id(table, index)` gives the id of one index or an array of them, for
 [batch](@/docs/batches.md) profiles:
@@ -178,6 +179,46 @@ or column without a profile are refused before any power flow; empty DataFrames 
 gives them for tables a network lacks) are ignored. `threads` limits the cores. Steps are
 solved in parts, so memory stays bounded on large networks.
 
+## Over time
+
+The loaded grid runs in a [simulation](@/docs/simulation.md) with its batteries and tap
+controllers:
+
+```python
+import numpy as np
+
+grid = gridflow.Grid.from_pandapower(net, tap_control=True)
+sim = grid.simulation()
+batteries = gpp.element_id("storage", net.storage.index)
+step = sim.step(900, {"generators": {"id": batteries, "p_w": -20e3 * np.ones(len(batteries))}})
+step.batteries["soc"], step.movements   # every battery charged with up to 20 kW
+```
+
+A `storage` row with `max_e_mwh` is a battery: that energy is its capacity, `min_e_mwh` the
+lowest it may hold, `soc_percent` its state of charge (half full if blank). `max_p_mw` limits
+charging and `min_p_mw` discharging; a blank limit is `sn_mva`. In the grid positive power
+discharges a battery, in pandapower it charges; `runpp` and `run_timeseries` keep pandapower's
+sign.
+
+With `tap_control=True` every `DiscreteTapControl` in service becomes a
+[regulator](@/docs/regulation.md) with the same side and band, in every calculation with the
+grid. Tap controllers of another kind and those of three-winding transformers are refused;
+controllers of other elements are ignored.
+
+pandapower's tables hold no efficiencies and no delays, so the defaults apply (0.95 each way,
+15 s and 2 s), and no thermal data. Set them in the grid's [JSON](@/docs/model.md):
+
+```python
+import json
+
+doc = json.loads(grid.to_json())
+for regulator in doc["regulators"]:
+    regulator["delay_s"] = 60
+for transformer in doc["transformers"]:
+    transformer["thermal"] = {"cooling": "distribution"}
+grid = gridflow.Grid.from_json(json.dumps(doc))
+```
+
 ## Short circuit
 
 `calc_sc` takes pandapower's options and writes `net.res_bus_sc` for three-phase (`"3ph"`)
@@ -232,8 +273,8 @@ with an impedance (`switch_impedance`); phase-shifting or table-driven taps
 windings or the phase shift (`vector_group`); three-winding transformers whose star
 equivalent has a negative resistance (`negative_resistance`); conductance without capacitance
 (`conductance`); indices outside 0 to 10⁹ (`index_range`) and missing values
-(`not_finite`). Out-of-service rows of these are left out.
+(`not_finite`); energy data of storage that contradicts itself (`out_of_range`). Out-of-service rows of these are left out.
 
-pandapower's controllers act in its control loop, not in its power flow, and are ignored as
-there; gridflow's own [tap regulation](@/docs/regulation.md) and [inverter
-control](@/docs/model.md#grid-code-control) apply to the converted grid.
+`runpp` is pandapower's power flow without its control loop: controllers are ignored and
+`run_control=True` is refused. [Tap controllers](#over-time) are read on request; gridflow's
+[inverter control](@/docs/model.md#grid-code-control) applies to the converted grid.

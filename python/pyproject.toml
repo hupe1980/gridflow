@@ -7,13 +7,13 @@ name = "gridflow"
 # From python/Cargo.toml: the version and the readme. A static readme would resolve to the
 # crate's README.md when a wheel is built from the sdist.
 dynamic = ["version", "readme"]
-description = "Power flow, state estimation, IEC 60909 short circuit, hosting capacity, operating envelopes, N-1 contingencies and sensitivities for distribution grids: three-phase unbalanced, three- and four-wire, with inverter, voltage and tap control"
+description = "Power flow, state estimation, IEC 60909 short circuit, hosting capacity, operating envelopes, N-1 contingencies, sensitivities and time simulation for distribution grids: three-phase unbalanced, three- and four-wire, with inverter, voltage and tap control"
 requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"
 # Copies of the repository's files (`just python` checks they are identical).
 license-files = ["licenses/*"]
 authors = [{ name = "hupe1980" }]
-keywords = ["power-flow", "load-flow", "state-estimation", "short-circuit", "hosting-capacity", "operating-envelopes", "contingency-analysis", "sensitivity", "pandapower", "cli", "power-grid", "distribution-grid", "energy"]
+keywords = ["power-flow", "load-flow", "state-estimation", "short-circuit", "hosting-capacity", "operating-envelopes", "contingency-analysis", "sensitivity", "time-series", "battery", "transformer-ageing", "pandapower", "cli", "power-grid", "distribution-grid", "energy"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

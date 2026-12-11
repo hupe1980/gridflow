@@ -1,10 +1,10 @@
 # gridflow
 
 **Power flow, state estimation, short-circuit currents, hosting capacity, operating
-envelopes, N-1 contingencies and sensitivities for distribution grids in pure Rust:
-symmetric and three-phase unbalanced, radial and meshed, three- and four-wire, from high
-to low voltage, with Q(U) and P(U) inverter control, voltage-controlled generators and
-on-load tap changers.**
+envelopes, N-1 contingencies, sensitivities and time simulation for distribution grids in
+pure Rust: symmetric and three-phase unbalanced, radial and meshed, three- and four-wire,
+from high to low voltage, with Q(U) and P(U) inverter control, voltage-controlled
+generators, on-load tap changers and batteries.**
 
 [![crates.io](https://img.shields.io/crates/v/gridflow)](https://crates.io/crates/gridflow)
 [![PyPI](https://img.shields.io/pypi/v/gridflow)](https://pypi.org/project/gridflow/)
@@ -43,8 +43,8 @@ vehicles, regulated distribution transformers, time series over a year of load p
 neutral-current and unbalance studies, estimating the state of low-voltage grids from
 smart meters, short-circuit currents for protection settings and switchgear ratings,
 dynamic operating envelopes for flexible exports and § 14a controllable consumers, N-1
-security and switching studies, and voltage and loading sensitivities for connection
-checks.
+security and switching studies, batteries and transformer ageing under your own control,
+and voltage and loading sensitivities for connection checks.
 
 ## What it does
 
@@ -63,11 +63,12 @@ checks.
 | Contingencies | N-1: every line and transformer out of service in turn, each an exact power flow on its own topology; lowest and highest voltage, highest loading, nodes and load lost, violated limits per outage; every line of a 1000-node feeder in 56 ms on 14 cores, level with Power Grid Model |
 | Sensitivities | how every phase voltage and branch loading responds to a watt or var at each node, from one factorization of the power-flow Jacobian; every node of a 1000-node feeder in 15 ms |
 | Batches | load, generation, source-voltage and switching profiles, each switching state on its own topology; 8760 scenarios of a 1000-node feeder in 0.73 s on one core and 0.12 s on 14, 2–3× faster than Power Grid Model |
+| Simulation over time | your own control between steps that remember: tap changer delays, battery state of charge, transformer hot-spot temperature and ageing after IEC 60076-7 |
 | Input | its own JSON with units in every field name; the Power Grid Model format, sensors included, so existing grids load unchanged; pandapower and SimBench networks from Python, generators and DC lines included, with a drop-in `runpp`, `run_timeseries` and `calc_sc` that write pandapower's result tables; a SimBench quarter-hour year in 0.67 s against 3 min for pandapower |
 | Results | tables of voltages, branch flows and loading, conductor currents, appliance powers in total and per phase, curtailed power, tap positions, and losses |
 | Command line | `gridflow solve`, `estimate`, `short-circuit`, `hosting-capacity`, `envelopes`, `contingencies`, `sensitivities` and `check` on a grid file, batches included; an aligned table, CSV or JSON |
 | Errors | every validation problem of a grid at once, each naming the element, the field and the fix; a solve converges or says why not |
-| Checked against | Power Grid Model (twenty-three grids, switching, voltage control, state estimation, tap regulation, short circuit, hosting capacity, envelopes, sensitivities), pandapower (its bundled and the SimBench networks, time series, short circuits, every result column) and OpenDSS (four-wire feeders, inverter control), in the test suite |
+| Checked against | Power Grid Model (twenty-three grids, switching, voltage control, state estimation, tap regulation, short circuit, hosting capacity, envelopes, sensitivities), pandapower (its bundled and the SimBench networks, time series, short circuits, every result column) and OpenDSS (four-wire feeders, inverter control, tap changer delays, batteries), in the test suite |
 
 Pure Rust, `unsafe` forbidden, no C or C++ toolchain, builds for WebAssembly, MIT OR
 Apache-2.0 throughout, including the linear algebra.

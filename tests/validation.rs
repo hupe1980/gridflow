@@ -507,3 +507,65 @@ fn short_circuit_data_is_checked() {
         assert_eq!(found(&text), [("short_circuit", "out_of_range")], "{bad}");
     }
 }
+
+#[test]
+fn delays_storage_and_thermal_data_are_checked() {
+    /// The problems of a small substation with these fields on regulator, generator, load and
+    /// transformer, as (id, field, rule).
+    fn found(
+        regulator: &str,
+        generator: &str,
+        load: &str,
+        transformer: &str,
+    ) -> Vec<(i64, &'static str, &'static str)> {
+        let text = format!(
+            r#"{{"nodes": [{{"id": 1, "u_rated_v": 20000}}, {{"id": 2, "u_rated_v": 400}}],
+              "sources": [{{"id": 10, "node": 1}}],
+              "transformers": [{{"id": 20, "from": 1, "to": 2, "u1_v": 20000, "u2_v": 400,
+                "sn_va": 400000, "uk": 0.04, "winding_from": "d", "winding_to": "yn", "clock": 5,
+                "tap": {{"side": "from", "pos": 0, "min": -4, "max": 4, "size_v": 300}} {transformer}}}],
+              "regulators": [{{"id": 80, "transformer": 20, "u_set_v": 400, "u_band_v": 8 {regulator}}}],
+              "loads": [{{"id": 40, "node": 2, "p_w": 1000 {load}}}],
+              "generators": [{{"id": 50, "node": 2, "p_w": 1000 {generator}}}]}}"#
+        );
+        match Grid::from_json(&text) {
+            Err(Error::Invalid(p)) => {
+                assert!(p.iter().all(|p| !p.fix.is_empty()), "{p:?}");
+                p.iter().map(|p| (p.id.unwrap(), p.field.unwrap_or(""), p.rule)).collect()
+            }
+            Err(e) => panic!("{e}"),
+            Ok(_) => Vec::new(),
+        }
+    }
+    let losses = r#", "pk_w": 4600, "i0": 0.003, "p0_w": 600"#;
+    let storage = r#", "storage": {"energy_wh": 10000}"#;
+    assert_eq!(
+        found(r#", "delay_s": 1, "step_delay_s": 1"#, storage, "", &format!(r#"{losses}, "thermal": {{}}"#)),
+        []
+    );
+    // Every problem of every element at once.
+    let mut all = found(
+        r#", "delay_s": 0, "step_delay_s": -2"#,
+        r#", "model": "current", "storage": {"energy_wh": 0, "soc": 0.95, "soc_min": 0.2, "soc_max": 0.9,
+            "efficiency_charge": 0, "efficiency_discharge": 1.1, "charge_max_w": -1, "discharge_max_w": -1}"#,
+        storage,
+        r#", "thermal": {"top_oil_rise_k": 0, "winding_minutes": 0.5, "k11": 0, "k21": 0.5, "oil_exponent": 9}"#,
+    );
+    all.sort_unstable();
+    let mut expected = vec![
+        (20, "thermal", "missing"),
+        (40, "storage", "storage_on_load"),
+        (50, "storage", "storage_needs_constant_power"),
+        (80, "delay_s", "out_of_range"),
+        (80, "step_delay_s", "out_of_range"),
+    ];
+    expected.extend([(20, "thermal", "out_of_range"); 5]);
+    expected.extend([(50, "storage", "out_of_range"); 6]);
+    expected.sort_unstable();
+    assert_eq!(all, expected);
+    for bad in [r#"{"energy_wh": 1, "soc_min": 0.5, "soc_max": 0.5}"#, r#"{"energy_wh": 1, "soc_max": 1.1}"#]
+    {
+        assert_eq!(found("", &format!(r#", "storage": {bad}"#), "", ""), [(50, "storage", "out_of_range")]);
+    }
+    assert_eq!(found("", "", "", r#", "thermal": {"loss_ratio": 6}"#), []);
+}

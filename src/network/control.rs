@@ -28,7 +28,7 @@ pub(crate) enum Kind {
     CosPhiP { points: Vec<[f64; 2]>, sign: f64 },
     /// `Q/sn` from `U`.
     QU { points: Vec<[f64; 2]> },
-    /// `P = P_available·factor(U)`.
+    /// `P = P_available·factor(U)` while feeding in.
     PU { start: f64, end: f64 },
 }
 
@@ -115,6 +115,11 @@ fn reduction(start: f64, end: f64, u: f64) -> (f64, f64, bool) {
     }
 }
 
+/// Whether a generator with the injection powers `own` (consumed form) feeds in on balance.
+fn feeds_in(own: &[C]) -> bool {
+    own.iter().map(|x| x.re).sum::<f64>() < 0.0
+}
+
 pub(super) fn across(inj: &Injection, v: &[C], fixed: &[C]) -> C {
     crate::solve::pin_voltage(inj.from, v, fixed) - crate::solve::pin_voltage(inj.to, v, fixed)
 }
@@ -172,13 +177,13 @@ pub(crate) fn effective(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C
                     x.im = -q;
                 }
             }
-            Kind::PU { start, end } => {
+            Kind::PU { start, end } if feeds_in(own) => {
                 let r = reduction(*start, *end, u).0;
                 for x in own {
                     x.re *= r;
                 }
             }
-            Kind::CosPhi { .. } | Kind::CosPhiP { .. } => {}
+            Kind::PU { .. } | Kind::CosPhi { .. } | Kind::CosPhiP { .. } => {}
         }
     }
 }
@@ -223,16 +228,17 @@ pub(crate) fn values(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], 
         let m = own.len().max(1) as f64;
         let active = on.get(c.appliance).copied().unwrap_or(false);
         let u = voltage(net, c, v, fixed);
+        let feeds = feeds_in(s.get(c.injections.clone()).unwrap_or_default());
         for (jdx, j) in own.iter().enumerate() {
             // dS_j/dU (consumed form).
             let ds = if active {
                 match &c.kind {
                     Kind::QU { points } => C::new(0.0, -curve(points, u).1 * c.share),
-                    Kind::PU { start, end } => {
+                    Kind::PU { start, end } if feeds => {
                         let available = s.get(c.injections.start + jdx).map_or(0.0, |x| x.re);
                         C::new(available * reduction(*start, *end, u).1, 0.0)
                     }
-                    Kind::CosPhi { .. } | Kind::CosPhiP { .. } => C::new(0.0, 0.0),
+                    Kind::PU { .. } | Kind::CosPhi { .. } | Kind::CosPhiP { .. } => C::new(0.0, 0.0),
                 }
             } else {
                 C::new(0.0, 0.0)
@@ -286,6 +292,7 @@ pub(crate) fn state(
         let own = s.get(c.injections.clone()).unwrap_or_default();
         *slot = match &c.kind {
             Kind::CosPhi { .. } => (0.0, false),
+            Kind::PU { .. } if !feeds_in(own) => (0.0, false),
             Kind::CosPhiP { points, .. } => {
                 let produced: f64 = own.iter().map(|x| -x.re).sum();
                 let rated = c.share * own.len() as f64;

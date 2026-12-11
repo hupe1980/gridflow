@@ -13,7 +13,8 @@ reported at once as a :class:`gridflow.Error`. Tap regulators choose their posit
 ``Grid.solve``. ``Grid.estimate`` turns the grid's measurements into an :class:`Estimate`.
 ``Grid.short_circuit`` and ``Grid.fault`` compute short-circuit currents (IEC 60909);
 ``Grid.hosting_capacity`` the largest generation or load per node; ``Grid.sensitivities`` how
-voltages and loadings respond to power at each node. Results
+voltages and loadings respond to power at each node. ``Grid.simulation`` steps through time
+with tap changer delays, batteries and transformer temperatures. Results
 are :class:`Table` objects whose columns are NumPy arrays. ``Grid.from_pandapower`` reads a
 pandapower network; :mod:`gridflow.pandapower` also offers a drop-in ``runpp``.
 """
@@ -42,11 +43,14 @@ __all__ = [
     "FaultSolution",
     "Grid",
     "Sensitivities",
+    "Simulation",
     "Solution",
+    "Step",
     "Table",
     "__version__",
     "load",
     "read_text",
+    "transformer_temperature",
 ]
 
 Symmetry = Literal["auto", "symmetric", "asymmetric"]
@@ -56,6 +60,7 @@ Terminal = Literal["a", "b", "c", "n"]
 FaultCase = Literal["max", "min"]
 FaultKind = Literal["three_phase", "two_phase", "two_phase_earth", "phase_earth", "phase_neutral"]
 Direction = Literal["generation", "load"]
+Cooling = Literal["distribution", "onan", "onaf", "of", "od"]
 
 _DTYPES = {"f8": "<f8", "i8": "<i8", "c16": "<c16", "bool": "?"}
 
@@ -465,6 +470,152 @@ class BatchSolution:
         return f"BatchSolution({len(self)} scenarios, {int((~self.ok).sum())} failed)"
 
 
+class Step:
+    """The result of :meth:`Simulation.step`."""
+
+    def __init__(self, native: _native.Step) -> None:
+        self._native = native
+
+    @property
+    def time_s(self) -> float:
+        """The end of the step, in seconds since the start of the simulation."""
+        return self._native.time_s
+
+    @property
+    def solution(self) -> Solution:
+        """The power flow at the end of the step, after its last tap movement."""
+        return Solution(self._native.solution())
+
+    @property
+    def movements(self) -> Table:
+        """Tap movements within the step: time_s, regulator, from, to."""
+        return Table._from_native(self._native.table("movements"))
+
+    @property
+    def batteries(self) -> Table:
+        """id, requested_w, power_w (the mean power delivered; positive discharges), soc and
+        energy_wh at the end of the step."""
+        return Table._from_native(self._native.table("batteries"))
+
+    @property
+    def temperatures(self) -> Table:
+        """Transformers with thermal data: id, loading, top_oil_c and hot_spot_c at the end of
+        the step, hot_spot_max_c within it, ageing_rate (its mean; 1 is normal) and
+        loss_of_life_h since the start of the simulation."""
+        return Table._from_native(self._native.table("temperatures"))
+
+    def __repr__(self) -> str:
+        return f"Step(until {self.time_s:g} s, {self.movements.rows} tap movements)"
+
+
+class Simulation:
+    """A grid that is stepped through time; see :meth:`Grid.simulation`. Tap positions with
+    their delays, states of charge and transformer temperatures carry over from step to step;
+    control is ordinary code between the steps."""
+
+    def __init__(self, native: _native.Simulation) -> None:
+        self._native = native
+
+    def step(
+        self,
+        seconds: float,
+        updates: Mapping[str, _UpdateSpec] | None = None,
+        *,
+        ambient_c: float | None = None,
+    ) -> Step:
+        """Advance by ``seconds`` (at most 31 days) and return the result.
+
+        ``updates`` is a mapping as for :meth:`Grid.solve_batch` without the scenario axis:
+        ``{"loads": {"id": ids, "p_w": powers}}`` with one value per id (or three, one per
+        phase). It holds during the step; what it leaves out keeps the grid's value, not the
+        last step's. A battery is a generator with storage data: its ``p_w`` is the power asked
+        for, positive to discharge, cut to what its limits and its energy allow.
+
+        ``ambient_c`` is the temperature around the transformers from now on; 20 °C at the
+        start. A step that raises :class:`Error` leaves the simulation as it was.
+        """
+        lifted = {
+            component: {
+                field: values if field == "id" else np.asarray(values, dtype="<f8")[None]
+                for field, values in spec.items()
+            }
+            for component, spec in (updates or {}).items()
+        }
+        return Step(self._native.step(seconds, _arrays(lifted)[1], ambient_c))
+
+    def copy(self) -> Simulation:
+        """An independent simulation in the same state, to try an action."""
+        return Simulation(self._native.copy())
+
+    __copy__ = copy
+
+    @property
+    def time_s(self) -> float:
+        """The time since the start in seconds."""
+        return self._native.time_s
+
+    def soc(self, generator: int) -> float | None:
+        """The state of charge of a battery; None for a generator without storage."""
+        return self._native.soc(generator)
+
+    def __repr__(self) -> str:
+        return f"Simulation({self.time_s:g} s)"
+
+
+def transformer_temperature(
+    loading: npt.ArrayLike,
+    ambient_c: npt.ArrayLike,
+    seconds: float,
+    *,
+    loss_ratio: float,
+    cooling: Cooling = "distribution",
+    top_oil_rise_k: float | None = None,
+    hot_spot_rise_k: float | None = None,
+    oil_minutes: float | None = None,
+    winding_minutes: float | None = None,
+    oil_exponent: float | None = None,
+    winding_exponent: float | None = None,
+    k11: float | None = None,
+    k21: float | None = None,
+    k22: float | None = None,
+    upgraded_paper: bool = False,
+) -> Table:
+    """Temperatures and ageing of an oil-immersed transformer after IEC 60076-7, without a
+    grid: one row per step of ``seconds`` with top_oil_c, hot_spot_c, hot_spot_max_c,
+    ageing_rate and loss_of_life_h (since the start).
+
+    ``loading`` is load current over rated current per step, ``ambient_c`` the outside
+    temperature per step or one for all. ``loss_ratio`` is load losses over no-load losses at
+    rated current; what else is left out comes from the standard's tables for ``cooling``. The
+    first step starts in its steady state.
+    """
+    k = np.ascontiguousarray(np.atleast_1d(np.asarray(loading, dtype="<f8")))
+    ambient = np.asarray(ambient_c, dtype="<f8")
+    if k.ndim != 1 or ambient.ndim > 1:
+        raise ValueError("loading and ambient_c must be one-dimensional")
+    if ambient.ndim == 0:
+        ambient = np.full(k.shape, ambient, dtype="<f8")
+    return Table._from_native(
+        _native.transformer_temperature(
+            k.tobytes(),
+            np.ascontiguousarray(ambient).tobytes(),
+            seconds,
+            cooling,
+            loss_ratio,
+            top_oil_rise_k,
+            hot_spot_rise_k,
+            oil_minutes,
+            winding_minutes,
+            oil_exponent,
+            winding_exponent,
+            k11,
+            k21,
+            k22,
+            upgraded_paper,
+        )
+    )
+
+
 _UpdateSpec = Mapping[str, Any]
 
 
@@ -516,13 +667,16 @@ class Grid:
         return cls(_native.Grid.from_pgm_json(text))
 
     @classmethod
-    def from_pandapower(cls, net: Mapping[str, Any], *, enforce_q_lims: bool = False) -> Grid:
+    def from_pandapower(
+        cls, net: Mapping[str, Any], *, enforce_q_lims: bool = False, tap_control: bool = False
+    ) -> Grid:
         """Read a pandapower network (any mapping of table names to pandas DataFrames); see
         :mod:`gridflow.pandapower`. Node ids are bus indices. ``enforce_q_lims``: generators
-        keep within ``min_q_mvar`` and ``max_q_mvar``."""
+        keep within ``min_q_mvar`` and ``max_q_mvar``. ``tap_control``: its
+        ``DiscreteTapControl`` controllers become tap regulators."""
         from .pandapower import from_net
 
-        return from_net(net, enforce_q_lims=enforce_q_lims)
+        return from_net(net, enforce_q_lims=enforce_q_lims, tap_control=tap_control)
 
     def to_json(self) -> str:
         """The grid as gridflow JSON."""
@@ -575,6 +729,30 @@ class Grid:
             return BatchSolution(self._native.solve_batch_pgm(updates, *args))
         count, native = _arrays(updates)
         return BatchSolution(self._native.solve_batch_arrays(count, native, *args))
+
+    def simulation(
+        self,
+        symmetry: Symmetry = "auto",
+        method: Method = "auto",
+        tolerance: float = 1e-8,
+        max_iterations: int | None = None,
+        acceleration: bool = True,
+        taps: Literal["band", "hold"] = "band",
+    ) -> Simulation:
+        """A simulation over time that starts from this grid: :meth:`Simulation.step` advances
+        it with the loads of each step, and your own control runs in between.
+
+        Taps move after the delays of their regulators (``delay_s``, ``step_delay_s``) or are
+        held. Generators with ``storage`` are batteries; transformers with ``thermal`` report
+        their temperatures and ageing.
+
+            sim = grid.simulation()
+            for load_w in (60e3, 90e3, 120e3):
+                step = sim.step(900, {"loads": {"id": [40], "p_w": [load_w]}})
+        """
+        return Simulation(
+            self._native.simulation(symmetry, method, tolerance, max_iterations, acceleration, taps)
+        )
 
     def estimate(
         self,

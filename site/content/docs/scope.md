@@ -9,7 +9,7 @@ head_title = "What gridflow covers"
 
 gridflow computes steady-state power flow, state estimation, short-circuit currents,
 hosting capacity, operating envelopes, contingencies and sensitivities of medium- and
-low-voltage grids.
+low-voltage grids, and simulates them over time.
 
 ## Covered
 
@@ -27,11 +27,12 @@ low-voltage grids.
 | Contingencies | N-1: every line and transformer (or chosen branches, links included) out of service in turn, each an exact power flow on its own topology; lowest and highest phase voltage, highest loading, nodes and load lost, violated limits; non-converged outages reported, not failed |
 | Sensitivities | derivatives of every phase-to-neutral voltage and branch loading with respect to active and reactive power at every node, three- or single-phase, at the solved operating point, controls included |
 | Batches | load, generation, voltage set-point, source-voltage and branch-status profiles, each switching state on its own topology; lockstep blocks over all cores; voltages, branch flows and loading, appliance powers and losses of every scenario; bitwise identical for any thread count |
+| Simulation over time | steps that depend on each other, with the caller's control in between: tap changers with definite-time delays, batteries (state of charge, efficiencies, power limits), top-oil and hot-spot temperature and ageing of oil-immersed transformers after IEC 60076-7 |
 | Input | gridflow JSON (read and write), Power Grid Model input (sensors included) and batch updates, pandapower and SimBench networks (Python) with a drop-in `runpp`, `run_timeseries` and `calc_sc` |
 | Results | voltages per conductor, branch flows, currents and loading, conductor currents, appliance powers in total and per phase connection, curtailed power and limited controls, tap positions, losses, convergence history |
 | Python | NumPy tables, pandas and polars export, batches from arrays |
 | Command line | `gridflow` command for every calculation on a grid file, batches included; aligned table, CSV or JSON |
-| Verification | Power Grid Model, pandapower (public feeders, its bundled and the SimBench networks, time series, every result column) and OpenDSS (four-wire feeders, inverter control) on the same grids, in the test suite |
+| Verification | Power Grid Model, pandapower (public feeders, its bundled and the SimBench networks, time series, every result column) and OpenDSS (four-wire feeders, inverter control, tap changer delays, batteries) on the same grids, in the test suite |
 
 ## Not covered
 
@@ -39,8 +40,9 @@ low-voltage grids.
   capability curves and phase-shifting transformers.
 - FACTS devices and direct-current grids.
 - Single-phase step-voltage regulators, and three-winding transformers as an element of their own (pandapower's load as their star equivalent).
-- Time-domain tap changer behaviour: delays, operation counters, hunting.
-- Time-delayed or dynamic control and plant controllers.
+- In a simulation: inverse-time tap delays, time constants of inverter controls, battery
+  dispatch strategies, battery ageing, dry-type transformers.
+- Plant controllers.
 - In short-circuit calculation: doubly fed generators, power station units, negative-sequence
   current of converters, decaying and breaking currents, capacitive earth-fault currents in isolated or resonant
   earthed networks.
@@ -50,7 +52,7 @@ low-voltage grids.
   generators, remedial switching.
 - In state estimation: current angle measurements, topology estimation and dynamic
   (Kalman) estimation.
-- Optimal power flow, dynamics and protection coordination.
+- Optimal power flow, electromechanical and electromagnetic dynamics, and protection coordination.
 
 The API may change between 0.x versions; the
 [changelog](https://github.com/hupe1980/gridflow/blob/main/CHANGELOG.md) lists every change.

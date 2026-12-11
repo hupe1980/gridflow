@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.0 (2026-12-11)
+
+Simulation over time: tap changer delays, batteries and transformer temperatures, with the
+caller's control between the steps.
+
+- `Grid::simulation`, `Simulation::step`, `Step` (Python `Grid.simulation`): tap positions with
+  delays, states of charge and transformer temperatures carry over from step to step. A failed
+  step leaves the simulation as it was; a copy is independent.
+- `Regulator::delay_s` and `step_delay_s` (default 15 s and 2 s), `Regulator::delays`.
+- `Load::storage` (`Storage`, `Load::storing`): a generator as a battery with state of charge,
+  efficiencies and power limits.
+- `Transformer::thermal` (`Thermal`, `Cooling`): top-oil and hot-spot temperature, ageing rate and
+  loss of life after IEC 60076-7; `Thermal::temperatures` (Python `transformer_temperature`)
+  without a grid.
+- `Grid.from_pandapower`: `storage` with `max_e_mwh` is a battery, and `tap_control=True` reads
+  `DiscreteTapControl` controllers as regulators.
+- Changed: pandapower `storage` rows are generators of the grid, so their powers in batches go
+  under `generators`, positive to discharge. They were loads. `runpp` and `run_timeseries` keep
+  pandapower's sign.
+- `Batch::scenario`: one scenario of a batch as a batch of its own.
+- Changed: `Regulator`, `Transformer` and `Load` have these new public fields, so struct literals
+  need them.
+- Fixed: a P(U) control reduces feed-in only. It also reduced the power of a generator that draws,
+  such as a charging battery, at high voltage.
+
 ## 0.8.0 (2026-12-10)
 
 Short-circuit contributions of inverters and machines, voltage-controlled generators, zigzag

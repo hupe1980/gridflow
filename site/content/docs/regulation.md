@@ -30,6 +30,7 @@ Give the transformer a `tap` and add a regulator with its set point and band, li
 | `u_band_v` | V | required | band width: the voltage is kept in `u_set_v ± u_band_v/2` |
 | `side` | | `to` | the controlled side |
 | `r_ohm`, `x_ohm` | Ω | 0 | line-drop compensation |
+| `delay_s`, `step_delay_s` | s | 15, 2 | delays in a [simulation](@/docs/simulation.md#tap-changers) |
 | `status` | | `true` | |
 
 The controlled voltage is the positive-sequence voltage of the controlled side, line to
@@ -85,6 +86,12 @@ per scenario, and in Python `result.regulators` holds `tap` and `u_control` shap
 (scenarios, regulators). A year of hourly scenarios with a regulated HV/MV transformer takes
 about twice as long as the same year with the tap fixed (see
 [performance](@/docs/verification.md#performance)).
+
+## Delays
+
+A power flow gives the positions at which the taps come to rest. A
+[simulation](@/docs/simulation.md#tap-changers) gives each movement at its time, after the
+regulator's delays.
 
 ## Power Grid Model input
 

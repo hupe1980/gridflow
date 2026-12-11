@@ -39,6 +39,7 @@ wasm:
 # Regenerate the oracle data in tests/data (Power Grid Model, OpenDSS, pandapower) and check
 # its bundled networks and SimBench against pandapower (needs uv).
 oracle:
+    uv sync -q --project oracle --reinstall-package gridflow
     uv run --project oracle python oracle/generate.py
     uv run --project oracle python oracle/four_wire.py
     uv run --project oracle python oracle/controls.py
@@ -47,6 +48,7 @@ oracle:
     uv run --project oracle python oracle/short_circuit.py
     uv run --project oracle python oracle/hosting.py
     uv run --project oracle python oracle/sensitivity.py
+    uv run --project oracle python oracle/simulation.py
     uv run --project oracle python oracle/contingency.py
     uv run --project oracle python oracle/envelopes.py
     uv run --project oracle python oracle/pandapower_nets.py

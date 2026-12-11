@@ -72,6 +72,7 @@ fn violations(grid: &Grid, o: &HostingOptions, nodes: &[Id], p_w: f64) -> Option
         sn: None,
         control: None,
         short_circuit: None,
+        storage: None,
     }));
     let base = grid.solve(&o.solve).unwrap();
     let Ok(sol) = Grid::new(model).unwrap().solve(&o.solve) else { return None };

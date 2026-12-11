@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -479,3 +480,100 @@ def test_envelopes_agree_with_the_oracle() -> None:
     with pytest.raises(gridflow.Error) as err:
         grid.envelopes(nodes=[999_999], u_max_pu=0.9)
     assert {p["rule"] for p in err.value.problems} == {"out_of_range", "unknown_node"}
+
+
+def _substation() -> dict[str, Any]:
+    """A regulated transformer with thermal data, a load (40) and a battery (50)."""
+    return {
+        "nodes": [{"id": 1, "u_rated_v": 20000}, {"id": 2, "u_rated_v": 400}],
+        "sources": [{"id": 10, "node": 1}],
+        "transformers": [
+            {
+                "id": 20, "from": 1, "to": 2, "u1_v": 20000, "u2_v": 400, "sn_va": 400000,
+                "uk": 0.04, "pk_w": 4600, "i0": 0.003, "p0_w": 600,
+                "winding_from": "d", "winding_to": "yn", "clock": 5,
+                "tap": {"side": "from", "pos": 0, "min": -4, "max": 4, "size_v": 300},
+                "thermal": {"cooling": "distribution"},
+            }
+        ],
+        "loads": [{"id": 40, "node": 2, "p_w": 100e3}],
+        "generators": [
+            {"id": 50, "node": 2, "storage": {"energy_wh": 100e3, "efficiency_charge": 0.9}}
+        ],
+        "regulators": [
+            {"id": 80, "transformer": 20, "u_set_v": 400, "u_band_v": 8, "delay_s": 60}
+        ],
+    }  # fmt: skip
+
+
+def test_a_simulation_remembers_taps_charge_and_temperature() -> None:
+    sim = gridflow.Grid.from_json(json.dumps(_substation())).simulation()
+    low = {"sources": {"id": [10], "u_ref_pu": [0.97]}}
+    first = sim.step(45, low)
+    assert first.movements.rows == 0 and first.time_s == 45
+    second = sim.step(30, low, ambient_c=5.0)
+    np.testing.assert_allclose(second.movements["time_s"], [60, 62])
+    assert list(second.movements["to"]) == [-1, -2]
+    assert second.solution.regulators["tap"][0] == -2
+    assert second.solution.regulators["state"][0] == "in_band"
+    assert "2 tap movements" in repr(second)
+
+    charge = {"generators": {"id": [50], "p_w": [-20e3]}, "loads": {"id": [40], "p_w": [300e3]}}
+    trial = sim.copy()
+    step = trial.step(3600, charge)
+    np.testing.assert_allclose(step.batteries["soc"], [0.5 + 0.9 * 0.2])
+    assert trial.soc(50) == step.batteries["soc"][0] and sim.soc(50) == 0.5
+    assert sim.soc(40) is None and sim.time_s == 75
+
+    # The series without a grid gives the simulation's temperatures.
+    loading = step.temperatures["loading"][0]
+    sim = gridflow.Grid.from_json(json.dumps(_substation())).simulation(taps="hold")
+    hot = [sim.step(3600, u, ambient_c=10.0).temperatures for u in ({}, charge, charge)]
+    k = [t["loading"][0] for t in hot]
+    assert abs(k[1] - loading) < 0.05
+    alone = gridflow.transformer_temperature(k, 10.0, 3600, loss_ratio=4600 / 600)
+    np.testing.assert_allclose(alone["hot_spot_c"], [t["hot_spot_c"][0] for t in hot])
+    np.testing.assert_allclose(alone["loss_of_life_h"][-1], hot[-1]["loss_of_life_h"][0])
+
+
+def test_a_refused_step_leaves_the_simulation_as_it_was() -> None:
+    sim = gridflow.Grid.from_json(json.dumps(_substation())).simulation()
+    other = sim.copy()
+    for bad, kind in (
+        ({"loads": {"id": [40], "p_w": [50e6]}}, "not_converged"),
+        ({"loads": {"id": [99], "p_w": [1.0]}}, "invalid"),
+    ):
+        with pytest.raises(gridflow.Error) as info:
+            sim.step(900, bad, ambient_c=-20.0)
+        assert info.value.kind == kind
+    with pytest.raises(gridflow.Error, match="31 days"):
+        sim.step(-1)
+    with pytest.raises(ValueError, match="shaped"):
+        sim.step(900, {"loads": {"id": [40], "p_w": [1.0, 2.0]}})
+    with pytest.raises(gridflow.Error, match="delays"):
+        gridflow.load(FEEDER).simulation(taps="lowest")  # type: ignore[arg-type]
+    a, b = sim.step(900).temperatures, other.step(900).temperatures
+    assert a["hot_spot_c"][0] == b["hot_spot_c"][0]
+
+
+def test_transformer_temperature_is_validated() -> None:
+    with pytest.raises(gridflow.Error, match="load factor -1"):
+        gridflow.transformer_temperature([-1.0], 20.0, 60, loss_ratio=5)
+    with pytest.raises(ValueError, match="cooling"):
+        gridflow.transformer_temperature([1.0], 20.0, 60, loss_ratio=5, cooling="air")  # type: ignore[arg-type]
+    rated = gridflow.transformer_temperature([1.0], 20.0, 60, loss_ratio=5)
+    np.testing.assert_allclose(rated["hot_spot_c"], [98.0])
+    np.testing.assert_allclose(rated["ageing_rate"], [1.0])
+
+
+def test_the_simulation_guide_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = Path(__file__).resolve().parents[2]
+    guide = (root / "site/content/docs/simulation.md").read_text(encoding="utf-8")
+    blocks = [b.split("```")[0] for b in guide.split("```python\n")[1:]]
+    assert len(blocks) == 2
+    monkeypatch.chdir(root)
+    names: dict[str, Any] = {}
+    for block in blocks:
+        exec(block, names)
+    np.testing.assert_allclose(names["step"].temperatures["loss_of_life_h"], [0.36], atol=0.005)
+    np.testing.assert_allclose(names["day"]["hot_spot_max_c"].max(), 97.5, atol=0.1)

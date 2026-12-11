@@ -29,6 +29,18 @@ pub(crate) struct Net<'a> {
     pub base: Cow<'a, Case>,
 }
 
+impl Net<'_> {
+    /// The same network, independent of the grid it came from.
+    pub fn into_owned(self) -> Net<'static> {
+        Net {
+            model: Cow::Owned(self.model.into_owned()),
+            topology: Cow::Owned(self.topology.into_owned()),
+            prep: self.prep,
+            base: Cow::Owned(self.base.into_owned()),
+        }
+    }
+}
+
 /// Which network a scenario ends on: a switching state of the plan and tap positions
 /// (transformer index, position) other than the grid's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -93,7 +105,7 @@ impl Grid {
     }
 
     /// `net` with the given tap positions.
-    fn tapped<'a>(
+    pub(crate) fn tapped<'a>(
         net: &Net<'a>,
         symmetry: Symmetry,
         positions: impl Iterator<Item = (usize, i32)>,

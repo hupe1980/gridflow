@@ -7,8 +7,11 @@ __all__ = [
     "FaultSolution",
     "Grid",
     "Sensitivities",
+    "Simulation",
     "Solution",
+    "Step",
     "__version__",
+    "transformer_temperature",
 ]
 
 __version__: str
@@ -115,6 +118,15 @@ class Grid:
         acceleration: bool,
         taps: str,
     ) -> Solution: ...
+    def simulation(
+        self,
+        symmetry: str,
+        method: str,
+        tolerance: float,
+        max_iterations: int | None,
+        acceleration: bool,
+        taps: str,
+    ) -> Simulation: ...
     def estimate(
         self,
         symmetry: str,
@@ -155,6 +167,39 @@ class Grid:
         threads: int | None,
         taps: str,
     ) -> BatchSolution: ...
+
+def transformer_temperature(
+    loading: bytes,
+    ambient_c: bytes,
+    seconds: float,
+    cooling: str,
+    loss_ratio: float | None,
+    top_oil_rise_k: float | None,
+    hot_spot_rise_k: float | None,
+    oil_minutes: float | None,
+    winding_minutes: float | None,
+    oil_exponent: float | None,
+    winding_exponent: float | None,
+    k11: float | None,
+    k21: float | None,
+    k22: float | None,
+    upgraded_paper: bool,
+) -> _Columns: ...
+
+@final
+class Simulation:
+    def step(self, seconds: float, updates: list[_Update], ambient_c: float | None) -> Step: ...
+    def copy(self) -> Simulation: ...
+    @property
+    def time_s(self) -> float: ...
+    def soc(self, generator: int) -> float | None: ...
+
+@final
+class Step:
+    @property
+    def time_s(self) -> float: ...
+    def solution(self) -> Solution: ...
+    def table(self, name: str) -> _Columns: ...
 
 @final
 class FaultSolution:

@@ -5,11 +5,12 @@
 #![forbid(unsafe_code)]
 
 use gridflow::{
-    Batch, BatchSolution as RsBatch, BranchProfile, ContingencyOptions, Direction, ElementKind,
+    Batch, BatchSolution as RsBatch, BranchProfile, ContingencyOptions, Cooling, Direction, ElementKind,
     EnvelopeOptions, Error as RsError, Estimate as RsEstimate, Fault, FaultCase, FaultKind,
     FaultSolution as RsFaultSolution, Grid as RsGrid, HostingOptions, MeasurementProfile, Method, Model,
     Options, Profile, Sensitivities as RsSensitivities, SensitivityOptions, ShortCircuitOptions, Side,
-    Solution as RsSolution, SourceProfile, Symmetry, Taps, Terminal,
+    Simulation as RsSimulation, Solution as RsSolution, SourceProfile, Step as RsStep, Symmetry, Taps,
+    Terminal, Thermal,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -205,6 +206,46 @@ fn table<'py>(py: Python<'py>, s: &RsSolution, name: &str) -> PyResult<Columns<'
                 ("tap", "i8", i64_bytes(py, t.tap.iter().map(|&x| i64::from(x))).into_any()),
                 ("u_control", "f8", f64_bytes(py, t.u_control.iter().copied()).into_any()),
                 ("state", "str", strs(py, t.state.iter().map(|x| x.as_str()))?.into_any()),
+            ]
+        }
+        other => return Err(PyValueError::new_err(format!("no table {other:?}"))),
+    })
+}
+
+/// A table of a simulation's step.
+fn step_table<'py>(py: Python<'py>, s: &RsStep, name: &str) -> PyResult<Columns<'py>> {
+    let col = |v: &Vec<f64>| f64_bytes(py, v.iter().copied()).into_any();
+    let ids = |v: &Vec<i64>| i64_bytes(py, v.iter().copied()).into_any();
+    Ok(match name {
+        "movements" => {
+            let m = &s.movements;
+            vec![
+                ("time_s", "f8", f64_bytes(py, m.iter().map(|m| m.time_s)).into_any()),
+                ("regulator", "i8", i64_bytes(py, m.iter().map(|m| m.regulator)).into_any()),
+                ("from", "i8", i64_bytes(py, m.iter().map(|m| i64::from(m.from))).into_any()),
+                ("to", "i8", i64_bytes(py, m.iter().map(|m| i64::from(m.to))).into_any()),
+            ]
+        }
+        "batteries" => {
+            let b = &s.batteries;
+            vec![
+                ("id", "i8", ids(&b.id)),
+                ("requested_w", "f8", col(&b.requested_w)),
+                ("power_w", "f8", col(&b.power_w)),
+                ("soc", "f8", col(&b.soc)),
+                ("energy_wh", "f8", col(&b.energy_wh)),
+            ]
+        }
+        "temperatures" => {
+            let t = &s.temperatures;
+            vec![
+                ("id", "i8", ids(&t.id)),
+                ("loading", "f8", col(&t.loading)),
+                ("top_oil_c", "f8", col(&t.top_oil_c)),
+                ("hot_spot_c", "f8", col(&t.hot_spot_c)),
+                ("hot_spot_max_c", "f8", col(&t.hot_spot_max_c)),
+                ("ageing_rate", "f8", col(&t.ageing_rate)),
+                ("loss_of_life_h", "f8", col(&t.loss_of_life_h)),
             ]
         }
         other => return Err(PyValueError::new_err(format!("no table {other:?}"))),
@@ -462,6 +503,22 @@ mod _native {
             let o = options(symmetry, method, tolerance, max_iterations, acceleration, None, taps)?;
             let grid = self.0.clone();
             py.detach(move || grid.solve(&o)).map(Solution).map_err(|e| to_py(py, &e))
+        }
+
+        #[pyo3(signature = (symmetry, method, tolerance, max_iterations, acceleration, taps))]
+        #[allow(clippy::too_many_arguments)]
+        fn simulation(
+            &self,
+            py: Python<'_>,
+            symmetry: &str,
+            method: &str,
+            tolerance: f64,
+            max_iterations: Option<u32>,
+            acceleration: bool,
+            taps: &str,
+        ) -> PyResult<Simulation> {
+            let o = options(symmetry, method, tolerance, max_iterations, acceleration, None, taps)?;
+            self.0.simulation(&o).map(Simulation).map_err(|e| to_py(py, &e))
         }
 
         #[pyo3(signature = (symmetry, tolerance, max_iterations, pseudo_sigma))]
@@ -815,6 +872,121 @@ mod _native {
             let grid = self.0.clone();
             py.detach(move || grid.fault(&fault, &o)).map(FaultSolution).map_err(|e| to_py(py, &e))
         }
+    }
+
+    /// A grid that is stepped through time.
+    #[pyclass(module = "gridflow._native")]
+    struct Simulation(RsSimulation);
+
+    #[pymethods]
+    impl Simulation {
+        fn step<'py>(
+            &mut self,
+            py: Python<'py>,
+            seconds: f64,
+            updates: Vec<Update<'py>>,
+            ambient_c: Option<f64>,
+        ) -> PyResult<Step> {
+            let batch = batch(self.0.grid().model(), 1, &updates)?;
+            // The temperature belongs to the step: a step that fails leaves it as it was.
+            let mut next = self.0.clone();
+            if let Some(celsius) = ambient_c {
+                next.set_ambient(celsius);
+            }
+            let (next, step) = py.detach(move || {
+                let step = next.step(seconds, &batch);
+                (next, step)
+            });
+            let step = step.map_err(|e| to_py(py, &e))?;
+            self.0 = next;
+            Ok(Step(step))
+        }
+
+        fn copy(&self) -> Simulation {
+            Simulation(self.0.clone())
+        }
+
+        #[getter]
+        fn time_s(&self) -> f64 {
+            self.0.time_s()
+        }
+
+        fn soc(&self, generator: i64) -> Option<f64> {
+            self.0.soc(generator)
+        }
+    }
+
+    /// The result of a step.
+    #[pyclass(module = "gridflow._native", frozen)]
+    struct Step(RsStep);
+
+    #[pymethods]
+    impl Step {
+        #[getter]
+        fn time_s(&self) -> f64 {
+            self.0.time_s
+        }
+
+        fn solution(&self) -> Solution {
+            Solution(self.0.solution.clone())
+        }
+
+        fn table<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Columns<'py>> {
+            step_table(py, &self.0, name)
+        }
+    }
+
+    /// Transformer temperatures without a grid.
+    #[pyfunction]
+    #[pyo3(signature = (loading, ambient_c, seconds, cooling, loss_ratio, top_oil_rise_k, hot_spot_rise_k, oil_minutes, winding_minutes, oil_exponent, winding_exponent, k11, k21, k22, upgraded_paper))]
+    #[allow(clippy::too_many_arguments)]
+    fn transformer_temperature<'py>(
+        py: Python<'py>,
+        loading: &[u8],
+        ambient_c: &[u8],
+        seconds: f64,
+        cooling: &str,
+        loss_ratio: Option<f64>,
+        top_oil_rise_k: Option<f64>,
+        hot_spot_rise_k: Option<f64>,
+        oil_minutes: Option<f64>,
+        winding_minutes: Option<f64>,
+        oil_exponent: Option<f64>,
+        winding_exponent: Option<f64>,
+        k11: Option<f64>,
+        k21: Option<f64>,
+        k22: Option<f64>,
+        upgraded_paper: bool,
+    ) -> PyResult<Columns<'py>> {
+        let all = [Cooling::Distribution, Cooling::Onan, Cooling::Onaf, Cooling::Of, Cooling::Od];
+        let Some(cooling) = all.into_iter().find(|c| c.as_str() == cooling) else {
+            return Err(PyValueError::new_err(format!(
+                "cooling must be distribution, onan, onaf, of or od, not {cooling:?}"
+            )));
+        };
+        let t = Thermal {
+            cooling,
+            loss_ratio,
+            top_oil_rise_k,
+            hot_spot_rise_k,
+            oil_minutes,
+            winding_minutes,
+            oil_exponent,
+            winding_exponent,
+            k11,
+            k21,
+            k22,
+            upgraded_paper,
+        };
+        let t = t.temperatures(&f64s(loading), &f64s(ambient_c), seconds).map_err(|e| to_py(py, &e))?;
+        let col = |v: &Vec<f64>| f64_bytes(py, v.iter().copied()).into_any();
+        Ok(vec![
+            ("top_oil_c", "f8", col(&t.top_oil_c)),
+            ("hot_spot_c", "f8", col(&t.hot_spot_c)),
+            ("hot_spot_max_c", "f8", col(&t.hot_spot_max_c)),
+            ("ageing_rate", "f8", col(&t.ageing_rate)),
+            ("loss_of_life_h", "f8", col(&t.loss_of_life_h)),
+        ])
     }
 
     /// One fault solved.

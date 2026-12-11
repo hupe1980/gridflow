@@ -99,6 +99,22 @@ df = result.branches.to_pandas()          # scenario, id, kind, p_from, …, loa
 df.groupby("id")["loading"].max()         # the highest loading of each branch over the year
 ```
 
+## Solving a kept grid again
+
+A `Grid` keeps its network and factorisation. To solve it with new loads, keep it and give a
+batch of one instead of building a new grid:
+
+```python
+now = grid.solve_batch({"loads": {"id": [40], "p_w": [[75e3]]}}).solution(0)
+```
+
+```rust
+let batch = Batch::new(1).load(Profile::new(40).p_w(vec![75e3]));
+let now = grid.solve_batch(batch, &Options::default())?.solution(0)?;
+```
+
+That skips reading the grid, assembling its network and ordering its matrix. When a step depends on the one before, use a [simulation](@/docs/simulation.md).
+
 ## Power Grid Model batch updates
 
 A Power Grid Model update dataset (`"type": "update"`, `"is_batch": true`) reads directly:

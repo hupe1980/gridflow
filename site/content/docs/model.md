@@ -120,6 +120,7 @@ A two-winding, three-phase transformer, given by nameplate values.
 | `tap` | | none | `side`, `pos`, `min`, `max`, `nom`, `size_v` (volts per step); the tapped winding's voltage rises from `min` towards `max`, so `min` may lie above `max` |
 | `earthing_from`, `earthing_to` | Ω | solid | star-point earthing of a `yn` or `zn` side whose node has no neutral |
 | `from_status`, `to_status` | | `true` | |
+| `thermal` | | none | how it heats up, for a [simulation](@/docs/simulation.md#transformer-temperature-and-ageing) |
 
 A `yn` or `zn` winding at a four-wire node connects its star point to the node's neutral.
 Every standard vector group (Dyn5, Yzn5, Dyn11, Yyn0, Yd11, YNyn0, Dzn0, …) is supported,
@@ -184,7 +185,7 @@ a fixed cos φ. `p_w` is then the available active power, and `q_var` is left ou
 | `cos_phi` | `cos_phi`, `excitation` | fixed power factor |
 | `cos_phi_p` | `points` `[P/sn, cos φ]`, `excitation` | power factor from the active power; without points the VDE-AR-N 4105:2018-11 standard curve: 1 up to half the rating, then linear to 0.95 (sn ≤ 4.6 kVA) or 0.90 at the rating |
 | `q_u` | `points` `[U in pu, Q/sn]` | reactive power from the voltage; Q > 0 produced (over-excited) |
-| `p_u` | `start_pu`, `end_pu` | active power reduced linearly from the available power at `start_pu` to zero at `end_pu` |
+| `p_u` | `start_pu`, `end_pu` | feed-in reduced linearly from the available power at `start_pu` to zero at `end_pu`; a generator that draws power, such as a charging battery, is left alone |
 
 `excitation` is `under` (the default: the generator absorbs reactive power and lowers the
 voltage) or `over`. Characteristics are linear between their points and constant beyond the
@@ -202,6 +203,15 @@ that page lists the fields.
 
 ```json
 {"id": 55, "node": 7, "p_w": 8000, "sn_va": 10000, "short_circuit": {"type": "converter", "k": 1.2}}
+```
+
+### Batteries
+
+`storage` makes a generator a battery in a [simulation](@/docs/simulation.md#batteries), which
+lists the fields. Every other calculation takes its `p_w` as it is, negative while it charges.
+
+```json
+{"id": 56, "node": 7, "p_w": 5000, "storage": {"energy_wh": 10000}}
 ```
 
 ### Voltage control
@@ -254,6 +264,7 @@ A tap regulator moves a transformer's tap to keep a voltage in a band; see
 | `u_set_v`, `u_band_v` | V | required | set point and band width, line to line |
 | `side` | | `to` | the controlled side |
 | `r_ohm`, `x_ohm` | Ω | 0 | line-drop compensation |
+| `delay_s`, `step_delay_s` | s | 15, 2 | time outside the band before the first movement, and between movements, in a [simulation](@/docs/simulation.md#tap-changers) |
 | `status` | | `true` | |
 
 ## Measurements

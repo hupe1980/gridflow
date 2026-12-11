@@ -30,6 +30,7 @@ fn state(grid: &Grid, node: Id, phase: Option<Terminal>, s: (f64, f64), o: &Opti
         sn: None,
         control: None,
         short_circuit: None,
+        storage: None,
     });
     let sol = Grid::new(model).unwrap().solve(o).unwrap();
     let nodes = sol.nodes();

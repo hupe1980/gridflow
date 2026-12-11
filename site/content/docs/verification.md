@@ -185,6 +185,10 @@ transformer model), and every column of every result table is compared:
 - a 220/110 kV grid with generators, extended wards and DC lines, with and without reactive
   limits.
 
+Tap controllers: over 60 seeded supply voltages and loads on a cascade of three regulated
+transformers, every tap position equals that of pandapower's control loop, and voltages agree
+within 1e-6 pu.
+
 For time series, pandapower's `run_timeseries` (constant controllers, output writer) runs 48
 seeded steps of load, generator, storage and external-grid profiles on the Kerber Vorstadtnetz:
 
@@ -253,11 +257,38 @@ loads. Compared per conductor: phase and neutral voltages and line currents.
 | Phase and neutral voltages | 4e-8 pu |
 | Conductor currents | 6e-7 relative |
 
+### Simulation over time
+
+OpenDSS in time mode, one second per step, over a day of changing loads: a 110/20 kV and a
+20/0.4 kV transformer in series, each with its own regulator and delays. OpenDSS Storage over a
+profile of charging and discharging.
+
+| | |
+|---|---|
+| Tap movements | 25 of 26 at the same second and to the same position |
+| State of charge | within 1e-4 |
+
+The other movement differs by rule. The voltage crosses from one side of the band to the other
+while a movement is pending: OpenDSS makes that movement in the new direction, gridflow starts
+the first delay anew.
+
+Transformer temperatures are compared with the examples of IEC 60076-7:2005:
+
+| | |
+|---|---|
+| Overload of an OF transformer (annex E) | temperatures within 0.06 K, loss of life within 0.01 days |
+| Varying load in 40 steps of three minutes (annex C) | the standard's differences with gridflow's constants give its table within 0.06 K |
+
+gridflow solves the equations exactly, the annex by differences of three minutes. At the steep
+overload of the second example the exact hot spot is up to 3.7 K below the table, and the loss
+of life 7867 min instead of 8851 min. With finer differences the annex's method approaches
+gridflow's result within 0.01 K.
+
 ## Built-in checks
 
 Analytic cases with closed-form answers (a two-node line), power balance on every solved
 grid (generation = load + losses), symmetric equal to asymmetric on balanced grids,
-batches equal to single solves, results bitwise identical for any thread count, and
+batches equal to single solves, one long simulation step equal to 900 short ones, results bitwise identical for any thread count, and
 randomised input mutations that must yield a result or a validation error, never a
 panic.
 

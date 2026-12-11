@@ -397,3 +397,31 @@ A phase voltage `u = v_p − v_n` changes by `d|u| = Re(ū·du)/|u|`. A conducto
 neutral, earthing and controls are included. The loading is the largest conductor current
 over the rating. Among conductors within 1e-9 of the largest, the derivative is the
 largest one: the one-sided derivative of the maximum under added consumption.
+
+## Simulation over time
+
+Nothing in the grid changes between two tap movements, so a step jumps from one movement to the
+next: solve, measure every controlled voltage, let the earliest delay run out, move, solve again.
+Delays are definite-time, one position per movement, as the `Delay` and `TapDelay` properties of
+OpenDSS's `RegControl` (EPRI, OpenDSS documentation).
+
+A battery's energy changes at `η_c·P` while charging and at `P/η_d` while discharging, with `P`
+the power at the grid connection (EPRI, OpenDSS documentation, `Storage`). The power asked for is
+cut once per step to the constant power that reaches the end of the range at the end of the step.
+
+Transformer temperatures follow the differential equations of IEC 60076-7:2005, 8.2.3, with the
+load factor `K`, the loss ratio `R`, the outside temperature `θ_a` and the constants of its
+Tables 5 and E.1:
+
+```text
+k₁₁·τ_o·dθ_o/dt     = ((1 + K²R)/(1 + R))^x·Δθ_or + θ_a − θ_o
+k₂₂·τ_w·dΔθ_h1/dt   = k₂₁·K^y·Δθ_hr − Δθ_h1
+(τ_o/k₂₂)·dΔθ_h2/dt = (k₂₁ − 1)·K^y·Δθ_hr − Δθ_h2
+θ_h = θ_o + Δθ_h1 − Δθ_h2
+```
+
+While `K` and `θ_a` are constant the solutions are exponentials, so they are evaluated exactly
+for any step length, where the standard's annex solves them by differences. The relative ageing
+rate (6.2) is `V = 2^((θ_h − 98)/6)` for plain paper and
+`V = exp(15000/383 − 15000/(θ_h + 273))` for thermally upgraded paper; the loss of life (6.3) is
+its integral over time, by Gauss-Legendre quadrature.

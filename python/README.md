@@ -4,10 +4,10 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/hupe1980/gridflow#license)
 
 **Power flow, state estimation, short-circuit currents, hosting capacity, operating
-envelopes, N-1 contingencies and sensitivities for distribution grids: symmetric and
-three-phase unbalanced, radial and meshed, three- and four-wire, from high to low
-voltage, with Q(U) and P(U) inverter control, voltage-controlled generators and on-load
-tap changers.** The Python package of the Rust crate
+envelopes, N-1 contingencies, sensitivities and time simulation for distribution grids:
+symmetric and three-phase unbalanced, radial and meshed, three- and four-wire, from high
+to low voltage, with Q(U) and P(U) inverter control, voltage-controlled generators,
+on-load tap changers and batteries.** The Python package of the Rust crate
 [`gridflow`](https://crates.io/crates/gridflow).
 
 ```sh
@@ -49,6 +49,10 @@ n1[n1.violated]
 
 s = grid.sensitivities()  # the linear model of the grid at its operating point
 s.du_dp  # V per W consumed: (voltage rows, sites); s.voltages names the rows
+
+sim = grid.simulation()  # tap delays, batteries and transformer temperatures carry over
+step = sim.step(900, {"loads": {"id": [40], "p_w": [80e3]}})  # your control between steps
+step.solution.nodes, step.movements, step.batteries, step.temperatures
 ```
 
 A pandapower or SimBench network loads in one call, and gridflow stands in for
@@ -61,7 +65,7 @@ gpp.runpp(net)  # net.res_bus, net.res_line, net.res_trafo, …
 gpp.runpp(net, enforce_q_lims=True)  # generators within their reactive limits
 results = gpp.run_timeseries(net, profiles)  # results["res_bus.vm_pu"]: steps × buses
 gpp.calc_sc(net, case="max", ip=True)  # net.res_bus_sc: IEC 60909 at every bus
-grid = gridflow.Grid.from_pandapower(net)  # node ids are bus indices
+grid = gridflow.Grid.from_pandapower(net)  # node ids are bus indices; storage is a battery
 ```
 
 The package installs a `gridflow` command for the shell:

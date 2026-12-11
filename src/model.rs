@@ -631,6 +631,22 @@ pub struct Regulator {
     /// Line-drop compensation reactance (default 0).
     #[serde(rename = "x_ohm", default)]
     pub x: Ohms,
+    /// In a [`crate::Simulation`]: how long the voltage is outside the band before the first
+    /// movement, in seconds (default 15, as in `OpenDSS`).
+    #[serde(default = "default_delay")]
+    pub delay_s: f64,
+    /// In a [`crate::Simulation`]: the time from one movement to the next, in seconds
+    /// (default 2, as in `OpenDSS`).
+    #[serde(default = "default_step_delay")]
+    pub step_delay_s: f64,
+}
+
+pub(crate) const fn default_delay() -> f64 {
+    15.0
+}
+
+pub(crate) const fn default_step_delay() -> f64 {
+    2.0
 }
 
 const fn default_to() -> Side {
@@ -641,7 +657,27 @@ impl Regulator {
     /// A regulator of `transformer` holding its to side in `u_set ± u_band/2`.
     #[must_use]
     pub fn new(id: Id, transformer: Id, u_set: Volts, u_band: Volts) -> Regulator {
-        Regulator { id, transformer, status: true, side: Side::To, u_set, u_band, r: Ohms(0.0), x: Ohms(0.0) }
+        Regulator {
+            id,
+            transformer,
+            status: true,
+            side: Side::To,
+            u_set,
+            u_band,
+            r: Ohms(0.0),
+            x: Ohms(0.0),
+            delay_s: default_delay(),
+            step_delay_s: default_step_delay(),
+        }
+    }
+
+    /// The same regulator with other delays in a [`crate::Simulation`]: before the first
+    /// movement, and from one movement to the next (s).
+    #[must_use]
+    pub fn delays(mut self, first_s: f64, next_s: f64) -> Regulator {
+        self.delay_s = first_s;
+        self.step_delay_s = next_s;
+        self
     }
 
     /// The same regulator controlling the given side.
@@ -711,6 +747,85 @@ pub struct Transformer {
     /// Star-point earthing of side 2 when it is `yn` or `zn` and its node has no neutral (default solid).
     #[serde(default)]
     pub earthing_to: Impedance,
+    /// How an oil-immersed transformer heats up, for a [`crate::Simulation`] (default not
+    /// known). Power flow does not use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<Thermal>,
+}
+
+/// The cooling of an oil-immersed transformer, which selects the constants of IEC 60076-7:2005,
+/// Tables 5 and E.1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cooling {
+    /// A distribution transformer with natural oil and air flow.
+    #[default]
+    Distribution,
+    /// A medium or large power transformer, natural oil and air flow (ONAN).
+    Onan,
+    /// Natural oil flow, fans (ONAF).
+    Onaf,
+    /// Pumped oil (OF).
+    Of,
+    /// Pumped oil directed into the windings (OD).
+    Od,
+}
+
+impl Cooling {
+    /// `distribution`, `onan`, `onaf`, `of` or `od`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Cooling::Distribution => "distribution",
+            Cooling::Onan => "onan",
+            Cooling::Onaf => "onaf",
+            Cooling::Of => "of",
+            Cooling::Od => "od",
+        }
+    }
+}
+
+/// How an oil-immersed transformer heats up (IEC 60076-7:2005, 8.2). What is left out comes
+/// from the standard's tables for its [`Cooling`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Thermal {
+    /// The kind of cooling (default distribution transformer).
+    pub cooling: Cooling,
+    /// Load losses over no-load losses at rated current `R` (default `pk_w/p0_w` of the
+    /// transformer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loss_ratio: Option<f64>,
+    /// Top-oil temperature rise at rated losses `Δθ_or` (K).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_oil_rise_k: Option<f64>,
+    /// Hot-spot to top-oil gradient at rated current `Δθ_hr` (K).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hot_spot_rise_k: Option<f64>,
+    /// Oil time constant `τ_o` (min).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oil_minutes: Option<f64>,
+    /// Winding time constant `τ_w` (min).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winding_minutes: Option<f64>,
+    /// Oil exponent `x`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oil_exponent: Option<f64>,
+    /// Winding exponent `y`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winding_exponent: Option<f64>,
+    /// Constant `k_11`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k11: Option<f64>,
+    /// Constant `k_21`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k21: Option<f64>,
+    /// Constant `k_22`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k22: Option<f64>,
+    /// Whether the winding insulation is thermally upgraded paper, which ages at the normal
+    /// rate at 110 °C instead of 98 °C (default false).
+    pub upgraded_paper: bool,
 }
 
 /// An external grid: an ideal voltage source behind its short-circuit impedance.
@@ -845,6 +960,80 @@ pub struct Load {
     /// nothing). Power flow does not use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_circuit: Option<ShortCircuitModel>,
+    /// What makes a generator a battery in a [`crate::Simulation`] (generators only). Power
+    /// flow does not use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<Storage>,
+}
+
+/// The energy store behind a generator: positive power discharges it, negative power charges
+/// it. Powers are those at the grid connection.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Storage {
+    /// Usable energy between a state of charge of 0 and 1 (Wh).
+    pub energy_wh: f64,
+    /// State of charge at the start (default 0.5).
+    #[serde(default = "default_half")]
+    pub soc: f64,
+    /// Lowest state of charge (default 0).
+    #[serde(default)]
+    pub soc_min: f64,
+    /// Highest state of charge (default 1).
+    #[serde(default = "default_one")]
+    pub soc_max: f64,
+    /// Stored over drawn energy when charging (default 0.95).
+    #[serde(default = "default_efficiency")]
+    pub efficiency_charge: f64,
+    /// Fed-in over taken energy when discharging (default 0.95).
+    #[serde(default = "default_efficiency")]
+    pub efficiency_discharge: f64,
+    /// Largest charging power (W; default no limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charge_max_w: Option<f64>,
+    /// Largest discharging power (W; default no limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discharge_max_w: Option<f64>,
+}
+
+const fn default_half() -> f64 {
+    0.5
+}
+
+const fn default_efficiency() -> f64 {
+    0.95
+}
+
+impl Storage {
+    /// A half-charged store of `energy_wh` with efficiencies of 0.95 and without power limits.
+    #[must_use]
+    pub fn new(energy_wh: f64) -> Storage {
+        Storage {
+            energy_wh,
+            soc: default_half(),
+            soc_min: 0.0,
+            soc_max: 1.0,
+            efficiency_charge: default_efficiency(),
+            efficiency_discharge: default_efficiency(),
+            charge_max_w: None,
+            discharge_max_w: None,
+        }
+    }
+
+    /// The same store at another state of charge.
+    #[must_use]
+    pub fn soc(mut self, soc: f64) -> Storage {
+        self.soc = soc;
+        self
+    }
+
+    /// The same store with power limits for charging and discharging (W).
+    #[must_use]
+    pub fn limits(mut self, charge_max_w: f64, discharge_max_w: f64) -> Storage {
+        self.charge_max_w = Some(charge_max_w);
+        self.discharge_max_w = Some(discharge_max_w);
+        self
+    }
 }
 
 /// How a load or generator acts during a short circuit (IEC 60909-0:2016, clause 6).
@@ -928,7 +1117,7 @@ pub enum Control {
         points: Vec<[f64; 2]>,
     },
     /// Active power reduced linearly from the available power at `start_pu` to zero at
-    /// `end_pu`.
+    /// `end_pu`. It limits feed-in only: a generator that draws power is left alone.
     PU {
         /// Voltage in pu where the reduction starts.
         start_pu: f64,
@@ -967,7 +1156,15 @@ impl Load {
             sn: None,
             control: None,
             short_circuit: None,
+            storage: None,
         }
+    }
+
+    /// The same generator as a battery.
+    #[must_use]
+    pub fn storing(mut self, storage: Storage) -> Load {
+        self.storage = Some(storage);
+        self
     }
 
     /// The same element with a rated power and a contribution to short circuits.

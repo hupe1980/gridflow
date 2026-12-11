@@ -331,6 +331,7 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<(Model, Vec<VoltageRe
                         sn: None,
                         control: None,
                         short_circuit: None,
+                        storage: None,
                     };
                     if component == "sym_load" { model.loads.push(load) } else { model.generators.push(load) }
                 }
@@ -352,6 +353,7 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<(Model, Vec<VoltageRe
                         sn: None,
                         control: None,
                         short_circuit: None,
+                        storage: None,
                     };
                     if component == "asym_load" { asym_loads.push(load) } else { asym_gens.push(load) }
                 }
@@ -421,6 +423,8 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<(Model, Vec<VoltageRe
                         x: Ohms(
                             row.opt_f64("line_drop_compensation_x")?.filter(|x| !x.is_nan()).unwrap_or(0.0),
                         ),
+                        delay_s: crate::model::default_delay(),
+                        step_delay_s: crate::model::default_step_delay(),
                     });
                 }
                 c if IGNORED.contains(&c) => {}
@@ -692,6 +696,7 @@ fn transformer(row: &Row<'_>) -> Result<Transformer, Error> {
         tap,
         earthing_from: earthing("r_grounding_from", "x_grounding_from")?,
         earthing_to: earthing("r_grounding_to", "x_grounding_to")?,
+        thermal: None,
     })
 }
 

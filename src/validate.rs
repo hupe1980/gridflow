@@ -312,6 +312,9 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
                 "give the relative no-load current, e.g. 0.005",
             );
         }
+        if let Some(thermal) = &t.thermal {
+            c.problems.extend(crate::thermal::problems(thermal, Some(t.id), crate::thermal::loss_ratio(t)));
+        }
         c.non_negative(k, t.id, "p0_w", t.p0.0);
         if t.sn.0 > 0.0 && t.p0.0 / t.sn.0 > t.i0 {
             c.push(
@@ -514,6 +517,18 @@ fn regulators(c: &mut Check, model: &Model) {
         c.positive(k, r.id, "u_band_v", r.u_band.0);
         c.non_negative(k, r.id, "r_ohm", r.r.0);
         c.non_negative(k, r.id, "x_ohm", r.x.0);
+        for (field, value) in [("delay_s", r.delay_s), ("step_delay_s", r.step_delay_s)] {
+            if c.finite(k, r.id, field, value) && value < 1.0 {
+                c.push(
+                    k,
+                    Some(r.id),
+                    Some(field),
+                    "out_of_range",
+                    format!("{value} s is less than one second"),
+                    "give the regulator's delay in seconds, at least 1",
+                );
+            }
+        }
         let Some(t) = transformers.get(&r.transformer) else {
             c.push(
                 k,
@@ -999,6 +1014,54 @@ fn appliance(c: &mut Check, nodes: &HashMap<Id, &Node>, kind: K, l: &Load) {
     }
     control(c, kind, l);
     short_circuit(c, kind, l, &phases);
+    storage(c, kind, l);
+}
+
+/// The storage data of a generator.
+fn storage(c: &mut Check, kind: K, l: &Load) {
+    let Some(s) = &l.storage else { return };
+    let mut bad = |rule: &'static str, message: String, fix: &str| {
+        c.push(kind, Some(l.id), Some("storage"), rule, message, fix);
+    };
+    if kind != K::Generator {
+        bad(
+            "storage_on_load",
+            "only generators carry storage".to_string(),
+            "move the element to generators (negative p_w charges it), or remove the storage",
+        );
+        return;
+    }
+    if l.model != crate::model::LoadModel::Power {
+        bad(
+            "storage_needs_constant_power",
+            "a battery delivers the power it is asked for, not one that follows the voltage".to_string(),
+            "remove `model`, or remove the storage",
+        );
+    }
+    let mut field = |name: &str, value: f64, ok: bool, fix: &str| {
+        if !(value.is_finite() && ok) {
+            bad("out_of_range", format!("{name} {value} is out of range"), fix);
+        }
+    };
+    field("energy_wh", s.energy_wh, s.energy_wh > 0.0, "give the usable energy in Wh");
+    field("soc_min", s.soc_min, s.soc_min >= 0.0 && s.soc_min < s.soc_max, "give 0 ≤ soc_min < soc_max ≤ 1");
+    field("soc_max", s.soc_max, s.soc_max <= 1.0, "give 0 ≤ soc_min < soc_max ≤ 1");
+    field(
+        "soc",
+        s.soc,
+        s.soc >= s.soc_min && s.soc <= s.soc_max,
+        "give a state of charge from soc_min to soc_max",
+    );
+    for (name, value) in
+        [("efficiency_charge", s.efficiency_charge), ("efficiency_discharge", s.efficiency_discharge)]
+    {
+        field(name, value, value > 0.0 && value <= 1.0, "give an efficiency in (0, 1], e.g. 0.95");
+    }
+    for (name, value) in [("charge_max_w", s.charge_max_w), ("discharge_max_w", s.discharge_max_w)] {
+        if let Some(value) = value {
+            field(name, value, value >= 0.0, "give the limit in W as zero or more, or leave it out");
+        }
+    }
 }
 
 /// The short-circuit data of a load or generator.

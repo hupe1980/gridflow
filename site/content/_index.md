@@ -60,6 +60,11 @@ text = "Fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 410
 link = "@/docs/regulation.md"
 
 [[extra.features]]
+title = "Simulation over time"
+text = "Step a grid through time with your own control in the loop: tap changers that act after their delays, batteries with a state of charge, and the hot-spot temperature and ageing of transformers after IEC 60076-7."
+link = "@/docs/simulation.md"
+
+[[extra.features]]
 title = "State estimation"
 text = "The grid state from smart meters, feeder and transformer measurements, with schedules for unmetered loads and normalized residuals that point to bad data. One snapshot or a time series."
 link = "@/docs/estimation.md"
@@ -81,7 +86,7 @@ link = "@/docs/sensitivities.md"
 
 [[extra.faq]]
 q = "What is gridflow?"
-a = "gridflow is an open-source library for power flow, state estimation, short-circuit currents, hosting capacity, dynamic operating envelopes, N-1 contingency analysis and sensitivities in distribution grids, written in Rust with a Python package and a command line. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
+a = "gridflow is an open-source library for power flow, state estimation, short-circuit currents, hosting capacity, dynamic operating envelopes, N-1 contingency analysis, sensitivities and simulation over time in distribution grids, written in Rust with a Python package and a command line. It computes node voltages, branch currents and flows, loading and losses for medium- and low-voltage grids, symmetric or three-phase unbalanced, three- or four-wire, radial or meshed."
 
 [[extra.faq]]
 q = "What is it for?"
@@ -93,7 +98,7 @@ a = "gridflow reads the Power Grid Model input and batch update format and is te
 
 [[extra.faq]]
 q = "Can I use it with pandapower networks?"
-a = "Yes. gridflow.Grid.from_pandapower(net) loads a pandapower or SimBench network, with bus indices as node ids. gridflow.pandapower.runpp, run_timeseries and calc_sc stand in for pandapower's functions and write the same result tables. The networks bundled with pandapower and SimBench agree with pandapower within 1e-8 in every result column; what gridflow cannot represent is refused by name."
+a = "Yes. gridflow.Grid.from_pandapower(net) loads a pandapower or SimBench network, with bus indices as node ids, its storage as batteries and, on request, its tap controllers as regulators. gridflow.pandapower.runpp, run_timeseries and calc_sc stand in for pandapower's functions and write the same result tables. The networks bundled with pandapower and SimBench agree with pandapower within 1e-8 in every result column; what gridflow cannot represent is refused by name."
 
 [[extra.faq]]
 q = "How fast is it?"
@@ -140,8 +145,16 @@ q = "Does it give voltage sensitivities?"
 a = "Yes. Grid.sensitivities gives, at the solved operating point, the derivative of every phase-to-neutral voltage and every branch loading with respect to active and reactive power at each node: the linear model of the grid for § 14a limits, optimization constraints or a quick connection check. One factorization of the power-flow Jacobian serves all nodes; every node of a 1000-node feeder takes 15 ms."
 
 [[extra.faq]]
+q = "Can I simulate batteries, tap changer delays and my own control?"
+a = "Yes. Grid.simulation steps a grid through time and remembers tap positions with their delays, the state of charge of batteries and the temperature of transformers. Each step takes its own length and loads and returns a converged power flow, so your control is ordinary Python or Rust code between two steps. Tap movements and states of charge are checked against OpenDSS."
+
+[[extra.faq]]
+q = "Does it calculate transformer temperature and ageing?"
+a = "Yes, after IEC 60076-7 for oil-immersed transformers: top-oil and hot-spot temperature, relative ageing rate and loss of life, from the loading in a simulation or, with transformer_temperature, from a series of load factors without a grid. The constants come from the standard's tables for the kind of cooling or from your own data. The results are checked against the standard's examples."
+
+[[extra.faq]]
 q = "What does gridflow not cover?"
-a = "Breaking and steady-state short-circuit currents, phase-shifting transformers, FACTS devices and direct-current grids, time-domain tap changer behaviour, dynamic control and optimal power flow. In state estimation it does not estimate topology and has no dynamic (Kalman) estimator. The scope page has the full list."
+a = "Breaking and steady-state short-circuit currents, phase-shifting transformers, FACTS devices and direct-current grids, electromechanical dynamics, battery dispatch strategies and optimal power flow. In state estimation it does not estimate topology and has no dynamic (Kalman) estimator. The scope page has the full list."
 
 [[extra.faq]]
 q = "How do I install it?"

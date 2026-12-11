@@ -1,7 +1,7 @@
 //! Power flow, state estimation, short-circuit currents, hosting capacity, operating
-//! envelopes, N-1 contingencies and sensitivities for distribution grids in pure Rust:
-//! symmetric and unbalanced, radial and meshed, three- and four-wire, from medium to low
-//! voltage.
+//! envelopes, N-1 contingencies, sensitivities and time simulation for distribution grids in
+//! pure Rust: symmetric and unbalanced, radial and meshed, three- and four-wire, from high to
+//! low voltage.
 //!
 //! ```
 //! use gridflow::{Grid, Options, Terminal};
@@ -24,8 +24,10 @@
 //! per node within voltage and loading limits; [`Grid::envelopes`] the import and export
 //! power every flexible connection can use at once per forecast step;
 //! [`Grid::contingencies`] the grid with each branch out of service in turn;
-//! [`Grid::sensitivities`] how voltages and loadings respond to power at each node. A result
-//! either converged within the tolerance or is an [`Error`] that says why.
+//! [`Grid::sensitivities`] how voltages and loadings respond to power at each node. A
+//! [`Simulation`] steps through time with tap changer delays, batteries and transformer
+//! temperatures, the caller's own control running between the steps. A result either converged
+//! within the tolerance or is an [`Error`] that says why.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -45,7 +47,9 @@ mod regulate;
 mod results;
 mod sensitivity;
 mod short_circuit;
+mod simulation;
 mod solve;
+mod thermal;
 pub mod units;
 mod validate;
 
@@ -56,7 +60,9 @@ pub use error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
 pub use estimate::{Estimate, MeasurementTable, Quantity};
 pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
 pub use limits::Limits;
-pub use model::{ElementKind, Id, Model, Regulator, ShortCircuitModel, Side, Terminal};
+pub use model::{
+    Cooling, ElementKind, Id, Model, Regulator, ShortCircuitModel, Side, Storage, Terminal, Thermal,
+};
 pub use num_complex::Complex64;
 pub use regulate::{RegulatorState, RegulatorTable};
 pub use results::{
@@ -66,8 +72,10 @@ pub use sensitivity::{Sensitivities, SensitivityOptions};
 pub use short_circuit::{
     Fault, FaultCase, FaultKind, FaultSolution, ShortCircuitOptions, ShortCircuitTable, TerminalSet,
 };
+pub use simulation::{BatteryTable, Simulation, Step, TapMovement, TemperatureTable};
 pub use solve::batch::{Batch, BranchProfile, MeasurementProfile, Profile, SourceProfile};
 pub use solve::{Method, Options, Symmetry, Taps};
+pub use thermal::ThermalSeries;
 
 use network::{Mode, Topology};
 use solve::{Case, Prepared};
@@ -431,6 +439,18 @@ impl Grid {
     /// ```
     pub fn sensitivities(&self, options: &SensitivityOptions) -> Result<Sensitivities, Error> {
         sensitivity::sensitivities(self, options)
+    }
+
+    /// A simulation over time that starts from this grid: tap positions and states of charge
+    /// as given, transformers in the steady state of their first step. See [`Simulation`].
+    ///
+    /// [`Taps::Band`] moves taps after their regulators' delays, [`Taps::Hold`] keeps them.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for invalid options; [`Error::Unsupported`] for the other tap
+    /// strategies; the errors of [`Grid::solve`] that concern the grid's own network.
+    pub fn simulation(&self, options: &Options) -> Result<Simulation, Error> {
+        Simulation::new(self, options)
     }
 
     /// The converged state of [`Grid::solve`] with the network and case it belongs to.

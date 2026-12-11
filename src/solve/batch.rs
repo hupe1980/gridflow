@@ -298,9 +298,27 @@ impl Batch {
         &self.branches
     }
 
+    /// Scenario `k` alone, as a batch of one: a step of a [`crate::Simulation`]. Measurement
+    /// profiles are left out; past the end it is a batch without scenarios. Values that do not fit the
+    /// batch's scenarios are refused by the step.
+    #[must_use]
+    pub fn scenario(&self, k: usize) -> Batch {
+        if k < self.scenarios { self.select(&[k]) } else { Batch::new(0) }
+    }
+
+    /// The same batch with the active power (W) per phase connection of one generator
+    /// replaced, for a batch of one scenario.
+    pub(crate) fn with_power(mut self, generator: Id, p: Vec<f64>) -> Batch {
+        match self.generators.iter_mut().find(|g| g.id == generator) {
+            Some(profile) => profile.p_w = Some(p),
+            None => self.generators.push(Profile::new(generator).p_w(p)),
+        }
+        self
+    }
+
     /// A batch of the given scenarios of this one, in that order (repeats allowed), without
-    /// measurement profiles. A profile whose length does not fit the scenario count is kept
-    /// as it is, so validation still reports it.
+    /// measurement profiles. Values whose number does not fit the scenario count become none,
+    /// which validation refuses: kept, they could fit the new count by chance.
     pub(crate) fn select(&self, scenarios: &[usize]) -> Batch {
         let n = self.scenarios;
         let pick = |v: &[f64]| -> Vec<f64> {
@@ -308,11 +326,11 @@ impl Batch {
                 Some(w) if w > 0 && w * n == v.len() => {
                     scenarios.iter().flat_map(|&k| v[k * w..(k + 1) * w].iter().copied()).collect()
                 }
-                _ => v.to_vec(),
+                _ => Vec::new(),
             }
         };
         let flags = |v: &[bool]| -> Vec<bool> {
-            if v.len() == n { scenarios.iter().map(|&k| v[k]).collect() } else { v.to_vec() }
+            if v.len() == n { scenarios.iter().map(|&k| v[k]).collect() } else { Vec::new() }
         };
         let profile = |p: &Profile| Profile {
             id: p.id,
@@ -770,6 +788,21 @@ impl Plan {
         self.state_of = state_of;
     }
 
+    /// The active power (W) `generator` is asked for per phase connection in scenario `k`;
+    /// zeros when it is switched off.
+    pub fn requested(&self, generator: &Load, model: &Model, k: usize) -> Vec<f64> {
+        let profile = self.batch.generators.iter().find(|p| p.id == generator.id);
+        let nodes = model.nodes.iter().position(|n| n.id == generator.node);
+        let phases = phase_count(generator, model, &nodes.map(|i| (generator.node, i)).into_iter().collect());
+        let status = profile.and_then(|p| p.status.as_ref()?.get(k).copied()).unwrap_or(generator.status);
+        if !status {
+            return vec![0.0; phases];
+        }
+        let grid = appliance::split(&generator.p, phases);
+        let p = profile.and_then(|p| p.p_w.as_ref());
+        (0..phases).map(|j| per_phase(p, &grid, j, k, self.batch.scenarios, phases)).collect()
+    }
+
     /// The case of the grid as given.
     pub fn base(&self) -> &Case {
         &self.base
@@ -912,16 +945,8 @@ impl Plan {
             return;
         }
         let phases = slot.p.len();
-        // The value per phase connection `j`: a total spread evenly, a per-phase value, or
-        // the grid's where NaN.
         let value = |values: &Option<Vec<f64>>, grid: &[f64], j: usize| {
-            let grid = grid.get(j).copied().unwrap_or(0.0);
-            let v = match values {
-                None => return grid,
-                Some(v) if v.len() == n => v.get(k).map(|t| t / phases.max(1) as f64),
-                Some(v) => v.get(k * phases + j).copied(),
-            };
-            v.filter(|x| !x.is_nan()).unwrap_or(grid)
+            per_phase(values.as_ref(), grid, j, k, n, phases)
         };
         let sign = if slot.generator { -1.0 } else { 1.0 };
         if self.symmetric {
@@ -938,6 +963,18 @@ impl Plan {
             }
         }
     }
+}
+
+/// The value per phase connection `j` of scenario `k` of `n`: a total spread evenly, a
+/// per-phase value, or the grid's where `None` or NaN.
+fn per_phase(values: Option<&Vec<f64>>, grid: &[f64], j: usize, k: usize, n: usize, phases: usize) -> f64 {
+    let grid = grid.get(j).copied().unwrap_or(0.0);
+    let v = match values {
+        None => return grid,
+        Some(v) if v.len() == n => v.get(k).map(|t| t / phases.max(1) as f64),
+        Some(v) => v.get(k * phases + j).copied(),
+    };
+    v.filter(|x| !x.is_nan()).unwrap_or(grid)
 }
 
 /// Check the branch profiles of `batch` (problems into `problems`) and reduce them to

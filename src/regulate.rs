@@ -230,6 +230,33 @@ impl Search {
         self.regs.iter().map(|r| controlled(net, fixed, v, r.transformer, r.side, r.z)).collect()
     }
 
+    /// Per active regulator: its index in the model and the position its tap is at.
+    pub fn taps(&self) -> impl Iterator<Item = (usize, i32)> + '_ {
+        self.regs.iter().map(|r| (r.index, r.tap.pos))
+    }
+
+    /// The position next to `position` towards the band of active regulator `k` at the
+    /// controlled voltage `u`, with the side of the band it lies on (−1 below, 1 above);
+    /// `None` in the band, at the end of the range or without voltage.
+    pub fn towards_band(&self, k: usize, position: i32, u: f64) -> Option<(i32, i8)> {
+        let reg = self.regs.get(k)?;
+        let side: i8 = if u < reg.lo {
+            -1
+        } else if u > reg.hi {
+            1
+        } else {
+            return None;
+        };
+        let raise = side < 0;
+        let step = reg.step_of(position) + if raise == reg.rising { 1 } else { -1 };
+        (0..=reg.steps).contains(&step).then(|| (reg.position(step), side))
+    }
+
+    /// The transformer (its index in the model) of active regulator `k`.
+    pub fn transformer(&self, k: usize) -> Option<usize> {
+        self.regs.get(k).map(|r| r.transformer)
+    }
+
     /// Decide the next positions of `state` from the controlled voltages `u` of the solve at
     /// its current positions.
     ///

@@ -1,6 +1,6 @@
 +++
 title = "Documentation"
-description = "Guides for power flow, state estimation, short circuit, hosting capacity, envelopes, N-1 and sensitivities in Rust, Python and the shell, with their methods."
+description = "Guides for power flow, state estimation, short circuit, hosting capacity, envelopes, N-1, sensitivities and time simulation in Rust and Python."
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
@@ -18,7 +18,8 @@ transformer overloaded, how large are the losses.
 Low-voltage feeders are **unbalanced**: households, heat pumps and solar inverters connect
 to single phases, and the **neutral** carries the rest. gridflow models every conductor,
 neutral and earthing included, and uses the faster symmetric model when a grid is balanced.
-The guides cover [batches](@/docs/batches.md) of many scenarios, [state
+The guides cover [batches](@/docs/batches.md) of many scenarios,
+[simulation over time](@/docs/simulation.md) with your own control, [state
 estimation](@/docs/estimation.md), [short circuit](@/docs/short-circuit.md), [hosting
 capacity](@/docs/hosting-capacity.md), [operating envelopes](@/docs/envelopes.md),
 [contingencies](@/docs/contingencies.md) (N-1),

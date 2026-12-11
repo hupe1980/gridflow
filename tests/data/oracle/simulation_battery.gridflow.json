@@ -1,0 +1,1 @@
+{"nodes": [{"id": 1, "u_rated_v": 400}], "sources": [{"id": 10, "node": 1, "sk_va": 11313708.49898476, "rx_ratio": 1.0}], "generators": [{"id": 50, "node": 1, "storage": {"energy_wh": 80000.0, "soc": 0.35, "efficiency_charge": 0.94, "efficiency_discharge": 0.91}}]}

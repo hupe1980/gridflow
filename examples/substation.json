@@ -1,0 +1,17 @@
+{
+  "nodes": [
+    {"id": 1, "u_rated_v": 20000},
+    {"id": 2, "u_rated_v": 400}
+  ],
+  "sources": [{"id": 10, "node": 1}],
+  "transformers": [
+    {"id": 20, "from": 1, "to": 2, "u1_v": 20000, "u2_v": 400, "sn_va": 400000,
+     "uk": 0.04, "pk_w": 4600, "i0": 0.003, "p0_w": 600,
+     "winding_from": "d", "winding_to": "yn", "clock": 5,
+     "tap": {"side": "from", "pos": 0, "min": -4, "max": 4, "size_v": 300},
+     "thermal": {"cooling": "distribution"}}
+  ],
+  "loads": [{"id": 40, "node": 2, "p_w": 100000}],
+  "generators": [{"id": 50, "node": 2, "storage": {"energy_wh": 200000, "charge_max_w": 100000, "discharge_max_w": 100000}}],
+  "regulators": [{"id": 60, "transformer": 20, "u_set_v": 400, "u_band_v": 8, "delay_s": 60, "step_delay_s": 5}]
+}

@@ -71,6 +71,8 @@ OFFSETS: Mapping[str, int] = {
     # A DC line is a generator at each end.
     "dcline": 28 * _STRIDE,
     "dcline_to": 29 * _STRIDE,
+    # The regulator of a transformer with a tap controller, by transformer index.
+    "tap_control": 30 * _STRIDE,
 }
 """The id offset per pandapower table: an element's gridflow id is offset + index."""
 
@@ -980,10 +982,14 @@ def _convert(
     losses: str = "hv",
     limits: bool = False,
     fault: _Fault | None = None,
+    batteries: bool = False,
+    tap_control: bool = False,
 ) -> dict[str, Any]:
     """The network as a gridflow model. ``ideal``: external grids hold their bus voltage;
     ``limits``: reactive limits of generators apply (``enforce_q_lims``); ``fault``: the
-    short-circuit model, without tap positions, corrected as the standard asks for."""
+    short-circuit model, without tap positions, corrected as the standard asks for;
+    ``batteries``: storage carries its energy data; ``tap_control``: discrete tap controllers
+    become regulators."""
     r = _Reader(net)
     for table in _UNSUPPORTED + (_UNSUPPORTED_SC if fault else ()):
         df = r.rows(table)
@@ -1265,7 +1271,7 @@ def _convert(
     gens: list[dict[str, Any]] = []
     for table, out, kind in (
         ("load", loads, "zip"),
-        ("storage", loads, "power"),
+        ("storage", gens, "power"),
         ("sgen", gens, "power"),
     ):
         df = r.rows(table)
@@ -1277,6 +1283,8 @@ def _convert(
         service = r.flags(df)
         if limits and table == "sgen":
             q = _clipped(df, q)
+        if table == "storage":  # positive power charges it; a generator's discharges
+            p, q = 0.0 - p, 0.0 - q
         shares: list[np.ndarray] | None = None
         if kind == "zip":
             shares = [
@@ -1396,10 +1404,146 @@ def _convert(
             )
     _wards_and_motors(r, doc, bus_vn, live, plants)
     _hold(r, doc, plants, ideal, limits)
+    if batteries:
+        _batteries(r, doc)
+    if tap_control:
+        _tap_control(r, doc, bus_vn)
 
     if r.problems:
         raise _error(r.problems)
     return doc
+
+
+def _batteries(r: _Reader, doc: dict[str, Any]) -> None:
+    """The energy data of ``storage`` rows in service: the range ``min_e_mwh`` to
+    ``max_e_mwh``, ``soc_percent``, and the limits of ``p_mw`` (positive charges), else the
+    rated power."""
+    df = r.rows("storage")
+    if df is None:
+        return
+    most, least = r.column(df, "max_e_mwh"), r.column(df, "min_e_mwh", 0.0)
+    soc = r.column(df, "soc_percent")
+    sn = r.column(df, "sn_mva")
+    charge, discharge = r.column(df, "max_p_mw"), 0.0 - r.column(df, "min_p_mw")
+    generators = {g["id"]: g for g in doc["generators"]}
+    service = r.flags(df)
+    for k, i in enumerate(r.indices("storage", df)):
+        g = generators.get(OFFSETS["storage"] + i) if i >= 0 else None
+        if g is None or not service[k] or not (0 < most[k] < math.inf):
+            continue
+        low = least[k] if math.isfinite(least[k]) else 0.0
+        if not 0 <= low < most[k]:
+            message = f"storage {i}: min_e_mwh {low} is not between 0 and max_e_mwh {most[k]}"
+            fix = "give the lowest energy content, below max_e_mwh"
+            r.problem("storage", i, "min_e_mwh", "out_of_range", message, fix)
+            continue
+        store = {"energy_wh": most[k] * 1e6, "soc_min": low / most[k]}
+        if math.isfinite(soc[k]):
+            # The bounds are quotients too: equal up to rounding is equal.
+            store["soc"] = min(max(soc[k] / 100, store["soc_min"]), 1.0)
+            if abs(store["soc"] - soc[k] / 100) > 1e-9:
+                message = f"storage {i}: soc_percent {soc[k]} is outside its energy range"
+                fix = "give a state of charge from min_e_mwh / max_e_mwh to 100 percent"
+                r.problem("storage", i, "soc_percent", "out_of_range", message, fix)
+                continue
+        elif store["soc_min"] > 0.5:
+            message = f"storage {i}: soc_percent is blank"
+            fix = "give the state of charge in percent of max_e_mwh"
+            r.problem("storage", i, "soc_percent", "not_finite", message, fix)
+            continue
+        for name, limit in (("charge_max_w", charge[k]), ("discharge_max_w", discharge[k])):
+            given = limit if math.isfinite(limit) else sn[k]
+            if math.isfinite(given):
+                store[name] = max(given, 0.0) * 1e6
+        g["storage"] = store
+
+
+# Controllers besides DiscreteTapControl that act on transformers.
+_OTHER_TAP_CONTROL = {"TrafoController", "VmSetTapControl", "TapDependentImpedance"}
+
+
+def _tap_control(r: _Reader, doc: dict[str, Any], bus_vn: dict[int, float]) -> None:
+    """pandapower's ``DiscreteTapControl`` objects as regulators. Left out, as their control
+    does nothing: transformers that are missing or out of service, and those with an external
+    grid at the controlled bus. Controllers that do not act on transformers are ignored."""
+    df = r.rows("controller")
+    if df is None:
+        return
+    transformers = {t["id"] - OFFSETS["trafo"]: t for t in doc["transformers"]}
+    grids = r.rows("ext_grid")
+    working: dict[str, set[Any]] = {}
+    for table in ("trafo", "trafo3w"):
+        rows = r.rows(table)
+        working[table] = set() if rows is None else set(rows.index[r.flags(rows)])
+    held = set() if grids is None else set(r.column(grids, "bus")[r.flags(grids)])
+    regulators: dict[int, dict[str, Any]] = {}
+    for index, control in zip(df.index[r.flags(df)], df["object"][r.flags(df)], strict=True):
+
+        def refuse(
+            rule: str, message: str, fix: str, index: int = int(index), field: str = "object"
+        ) -> None:
+            r.problem("controller", index, field, rule, f"controller {index} {message}", fix)
+
+        kind = type(control).__name__
+        tapped = bool(_OTHER_TAP_CONTROL & {c.__name__ for c in type(control).__mro__})
+        if kind != "DiscreteTapControl" and not tapped:
+            continue
+        # pandapower 2 names the table and the index differently.
+        element = str(getattr(control, "element", None) or getattr(control, "trafotable", "trafo"))
+        ids = getattr(control, "element_index", None)
+        ids = getattr(control, "tid", None) if ids is None else ids
+        if ids is not None:
+            ids = [int(i) for i in np.atleast_1d(ids) if int(i) in working.get(element, ())]
+            if not ids:
+                continue
+        if kind != "DiscreteTapControl" or ids is None:
+            refuse(
+                "unsupported_element",
+                f"is a {kind}",
+                "use a DiscreteTapControl, or take it out of service",
+            )
+            continue
+        if element != "trafo":
+            refuse(
+                "unsupported_element",
+                f"regulates a {element}",
+                "only two-winding transformers can be regulated",
+            )
+            continue
+        low, high = float(control.vm_lower_pu), float(control.vm_upper_pu)
+        if not 0 < low < high < math.inf:
+            refuse(
+                "out_of_range", f"has the band {low} to {high} pu", "give vm_lower_pu < vm_upper_pu"
+            )
+            continue
+        side = "from" if control.side == "hv" else "to"
+        for i in ids:
+            t = transformers.get(i)
+            if t is None or t[side] in held:
+                continue
+            tap = t.get("tap")
+            if tap is None or tap["min"] == tap["max"]:
+                refuse(
+                    "no_tap_changer",
+                    f"regulates trafo {i}, which has no tap changer with a range",
+                    "give tap_changer_type, tap_pos, tap_min, tap_max and tap_step_percent",
+                )
+            elif i in regulators:
+                refuse(
+                    "conflicting_controllers",
+                    f"regulates trafo {i}, as another controller does",
+                    "leave one controller per transformer in service",
+                )
+            else:
+                vn = bus_vn[t[side]] * 1e3
+                regulators[i] = {
+                    "id": OFFSETS["tap_control"] + i,
+                    "transformer": t["id"],
+                    "side": side,
+                    "u_set_v": (low + high) / 2 * vn,
+                    "u_band_v": (high - low) * vn,
+                }
+    doc["regulators"] = list(regulators.values())
 
 
 def _clipped(df: pandas.DataFrame, q: np.ndarray) -> np.ndarray:
@@ -1427,14 +1571,20 @@ def _error(problems: list[dict[str, Any]]) -> Error:
     return error
 
 
-def from_net(net: Mapping[str, Any], *, enforce_q_lims: bool = False) -> Grid:
+def from_net(
+    net: Mapping[str, Any], *, enforce_q_lims: bool = False, tap_control: bool = False
+) -> Grid:
     """A pandapower network as a :class:`gridflow.Grid` (also ``Grid.from_pandapower``).
 
     External grids keep their short-circuit power (``s_sc_max_mva``, ``rx_max``) when given
     and take gridflow's default (10 GVA) otherwise. With ``enforce_q_lims`` generators keep
     within ``min_q_mvar`` and ``max_q_mvar``. Generators, static generators and motors whose
-    short-circuit data is complete contribute to :meth:`Grid.short_circuit`."""
-    doc = _convert(net, limits=enforce_q_lims)
+    short-circuit data is complete contribute to :meth:`Grid.short_circuit`.
+
+    ``storage`` rows become generators (positive power discharges) and, with ``max_e_mwh``,
+    batteries of :meth:`Grid.simulation`. With ``tap_control`` every ``DiscreteTapControl`` in
+    service becomes a tap regulator; other controllers of transformers are refused."""
+    doc = _convert(net, limits=enforce_q_lims, batteries=True, tap_control=tap_control)
     units = _units(_Reader(net), None)
     for e in (*doc["loads"], *doc["generators"]):
         if e["id"] in units:
@@ -1580,6 +1730,12 @@ def runpp(net: Any, **options: Any) -> None:
         elif key in ("distributed_slack", "enforce_p_lims"):
             if value:
                 raise ValueError(f"{key}=True is not supported by gridflow")
+        elif key == "run_control":
+            if value:
+                raise ValueError(
+                    "run_control=True is not supported by runpp; Grid.from_pandapower(net, "
+                    "tap_control=True) regulates the taps of DiscreteTapControl controllers"
+                )
         elif key == "trafo_loading":
             if value != "current":
                 raise ValueError(
@@ -1968,6 +2124,8 @@ def _results(
         if df is None or len(df) == 0 or (f"res_{table}" not in tables and not bus_power):
             continue
         p, q = powers(table, df.index)
+        if table == "storage":  # a generator of the model, a load in pandapower's sign
+            p, q = 0.0 - p, 0.0 - q
         buses = df["bus"].to_numpy(dtype=float)
         cols = {"p_mw": p, "q_mvar": q}
         if table in ("ward", "xward"):
@@ -2201,8 +2359,8 @@ def _results(
 _PROFILES = {
     ("load", "p_mw"): ("loads", "p_w"),
     ("load", "q_mvar"): ("loads", "q_var"),
-    ("storage", "p_mw"): ("loads", "p_w"),
-    ("storage", "q_mvar"): ("loads", "q_var"),
+    ("storage", "p_mw"): ("generators", "p_w"),
+    ("storage", "q_mvar"): ("generators", "q_var"),
     ("sgen", "p_mw"): ("generators", "p_w"),
     ("sgen", "q_mvar"): ("generators", "q_var"),
     ("gen", "p_mw"): ("generators", "p_w"),
@@ -2420,6 +2578,8 @@ def _profiles(
                 else np.ones(len(ids))
             )
             values = values * np.where(np.isfinite(scaling), scaling, 1.0) * 1e6
+            if table == "storage":
+                values = 0.0 - values
         apply(kind, field, ids, values)
     if "sources" in update:
         given = update.pop("sources")

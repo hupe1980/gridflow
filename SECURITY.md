@@ -1,6 +1,6 @@
 # Security policy
 
-gridflow will read grid models from files and other parties. On any input, each of these
+gridflow reads grid models from files and other parties. On any input, each of these
 is a bug; please report it privately:
 
 - a panic, a hang, or unbounded memory;

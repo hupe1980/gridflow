@@ -656,3 +656,218 @@ def test_a_transformer_on_a_common_base_keeps_its_impedance_and_loading() -> Non
     np.testing.assert_allclose(
         net["res_trafo"]["loading_percent"] * 100, want["res_trafo"]["loading_percent"], rtol=1e-7
     )
+
+
+# Networks over time: batteries and tap controllers.
+
+
+def storage_net(**columns: Any) -> dict[str, Any]:
+    net, _ = fixture("kerber_landnetz")
+    row: dict[str, Any] = {
+        "bus": net["load"]["bus"].iloc[3],
+        "p_mw": 0.0,
+        "q_mvar": 0.0,
+        "scaling": 1.0,
+        "sn_mva": math.nan,
+        "soc_percent": math.nan,
+        "min_e_mwh": 0.0,
+        "max_e_mwh": 0.02,
+        "in_service": True,
+    }
+    net["storage"] = pd.DataFrame([row | columns])
+    return net
+
+
+def battery(net: dict[str, Any]) -> dict[str, Any]:
+    doc = json.loads(gridflow.Grid.from_pandapower(net).to_json())
+    (found,) = (g for g in doc["generators"] if g["id"] == gpp.element_id("storage", 0))
+    return dict(found)
+
+
+def test_storage_becomes_a_battery() -> None:
+    net = storage_net(
+        p_mw=0.004, q_mvar=0.001, scaling=0.5, soc_percent=40.0, min_e_mwh=0.002, max_p_mw=0.006
+    )
+    net["storage"]["min_p_mw"] = -0.008
+    found = battery(net)
+    assert found["p_w"] == pytest.approx(-2000.0)
+    assert found["q_var"] == pytest.approx(-500.0)
+    store = found["storage"]
+    assert store["energy_wh"] == pytest.approx(20e3)
+    assert (store["soc"], store["soc_min"]) == pytest.approx((0.4, 0.1))
+    assert (store["charge_max_w"], store["discharge_max_w"]) == pytest.approx((6000.0, 8000.0))
+
+    sim = gridflow.Grid.from_pandapower(net).simulation()
+    ids = gpp.element_id("storage", net["storage"].index)
+    step = sim.step(900.0, {"generators": {"id": ids, "p_w": [-8000.0]}})
+    assert step.batteries["power_w"][0] == pytest.approx(-6000.0)  # the limit
+    assert sim.soc(int(ids[0])) == pytest.approx(0.4 + 6000.0 * 0.25 * 0.95 / 20e3, abs=1e-9)
+
+
+@pytest.mark.parametrize("percent", range(101))
+def test_storage_at_its_lowest_energy_is_accepted(percent: int) -> None:
+    net = storage_net(max_e_mwh=0.01, min_e_mwh=min(percent, 99) / 1e4, soc_percent=percent)
+    assert battery(net)["storage"]["soc"] == pytest.approx(percent / 100)
+
+
+def test_storage_limits_fall_back_to_the_rated_power() -> None:
+    store = battery(storage_net(sn_mva=0.005, max_p_mw=-0.001))["storage"]
+    assert (store["charge_max_w"], store["discharge_max_w"]) == (0.0, 5000.0)
+    assert store["soc"] == 0.5
+    assert "charge_max_w" not in battery(storage_net())["storage"]
+
+
+def test_storage_without_energy_is_a_generator() -> None:
+    for columns in ({"max_e_mwh": 0.0}, {"max_e_mwh": math.nan}):
+        assert "storage" not in battery(storage_net(**columns))
+    assert "storage" not in battery(storage_net(soc_percent=400.0, in_service=False))
+
+
+def test_storage_out_of_range_is_refused() -> None:
+    net = storage_net(soc_percent=120.0)
+    rows = [net["storage"].iloc[0].to_dict() for _ in range(3)]
+    rows[1] |= {"soc_percent": 50.0, "min_e_mwh": 0.03}
+    rows[2] |= {"soc_percent": math.nan, "min_e_mwh": 0.015}
+    net["storage"] = pd.DataFrame(rows)
+    with pytest.raises(gridflow.Error) as err:
+        gridflow.Grid.from_pandapower(net)
+    found = {(p["element"], p["id"], p["field"], p["rule"]) for p in err.value.problems}
+    assert found == {
+        ("storage", 0, "soc_percent", "out_of_range"),
+        ("storage", 1, "min_e_mwh", "out_of_range"),
+        ("storage", 2, "soc_percent", "not_finite"),
+    }
+    gpp.runpp(net)  # a power flow does not need the energy
+    assert net["res_storage"]["p_mw"].tolist() == [0.0, 0.0, 0.0]
+
+
+def controller(kind: str = "DiscreteTapControl", base: type = object, **given: Any) -> Any:
+    """What pandapower's controller table holds, without pandapower."""
+    attributes = {"element": "trafo", "side": "lv", "vm_lower_pu": 0.99, "vm_upper_pu": 1.02}
+    return type(kind, (base,), attributes | given)()
+
+
+def with_controllers(net: dict[str, Any], *controllers: Any) -> dict[str, Any]:
+    net["controller"] = pd.DataFrame(
+        {"object": list(controllers), "in_service": [True] * len(controllers)}
+    )
+    return net
+
+
+def cascade() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    doc = json.loads((DATA / "tap_control" / "cascade.json").read_text())
+    cases, given = doc.pop("cases"), doc.pop("controllers")
+    net = {k: pd.DataFrame(**v) for k, v in doc.items()}
+    return with_controllers(net, *(controller(**c) for c in given)), cases
+
+
+def test_tap_controllers_agree_with_pandapowers_control_loop() -> None:
+    net, cases = cascade()
+    grid = gridflow.Grid.from_pandapower(net, tap_control=True)
+    p = np.array([c["p_mw"] for c in cases]) * 1e6
+    batch = grid.solve_batch(
+        {
+            "loads": {"id": gpp.element_id("load", net["load"].index), "p_w": p, "q_var": 0.3 * p},
+            "sources": {
+                "id": gpp.element_id("ext_grid", net["ext_grid"].index),
+                "u_ref_pu": np.array([[c["vm_pu"]] for c in cases]),
+            },
+        }
+    )
+    assert batch.ok.all()
+    regulators = batch.regulators
+    order = [list(regulators["id"]).index(gpp.element_id("tap_control", i)) for i in range(3)]
+    want = np.array([c["tap_pos"] for c in cases])
+    assert min(len(set(column)) for column in want.T) > 3
+    assert np.array_equal(regulators["tap"][:, order], want)
+    vm = np.abs(batch.nodes["voltage"]) / batch.nodes["base"]
+    assert np.abs(vm - np.array([c["bus_vm_pu"] for c in cases])).max() < 1e-6
+
+
+def test_tap_controllers_act_on_request_only() -> None:
+    net, cases = cascade()
+    net["ext_grid"]["vm_pu"] = cases[0]["vm_pu"]
+    assert gridflow.Grid.from_pandapower(net).solve().regulators.rows == 0
+    gpp.runpp(net, run_control=False)
+    with pytest.raises(ValueError, match="tap_control=True"):
+        gpp.runpp(net, run_control=True)
+
+
+def test_controllers_of_pandapower_2_are_read() -> None:
+    net, _ = cascade()
+    old = type("DiscreteTapControl", (), {"tid": 0, "trafotable": "trafo", "side": "lv"})()
+    old.vm_lower_pu, old.vm_upper_pu = 1.0, 1.025
+    grid = gridflow.Grid.from_pandapower(with_controllers(net, old), tap_control=True)
+    (regulator,) = json.loads(grid.to_json())["regulators"]
+    assert (regulator["u_set_v"], regulator["u_band_v"]) == pytest.approx((20250.0, 500.0))
+
+
+def test_tap_controllers_without_effect_are_left_out() -> None:
+    net, _ = cascade()
+    net["trafo"].loc[1, "in_service"] = False
+    net = with_controllers(
+        net,
+        controller(element_index=np.array([1, 2])),
+        controller(element_index=0, side="hv"),  # an external grid holds that bus
+        controller(element_index=7),
+        controller("ConstControl", element_index=0),
+        controller(element="trafo3w", element_index=0),  # there is none
+        controller("ContinuousTapControl", type("TrafoController", (), {}), element_index=0),
+    )
+    net["controller"].loc[5, "in_service"] = False
+    grid = gridflow.Grid.from_pandapower(net, tap_control=True)
+    assert [r["id"] for r in json.loads(grid.to_json())["regulators"]] == [
+        gpp.element_id("tap_control", 2)
+    ]
+
+
+def test_tap_controllers_that_cannot_be_represented_are_refused() -> None:
+    net, _ = cascade()
+    net["trafo"].loc[2, "tap_changer_type"] = None
+    net["trafo3w"] = pd.DataFrame({"in_service": [True]})
+    base = type("TrafoController", (), {})
+    net = with_controllers(
+        net,
+        controller("ContinuousTapControl", base, element_index=0),
+        controller("VmSetTapControl", element_index=0),
+        controller(element="trafo3w", element_index=0),
+        controller(element_index=0),
+        controller(element=None, element_index=None, trafotable="trafo", tid=0),
+        controller(element_index=2),
+        controller(element_index=1, vm_lower_pu=1.02, vm_upper_pu=1.0),
+    )
+    with pytest.raises(gridflow.Error) as err:
+        gridflow.Grid.from_pandapower(net, tap_control=True)
+    assert {(p["element"], p["id"], p["rule"]) for p in err.value.problems} == {
+        ("trafo3w", 0, "not_finite"),  # the bare row itself
+        ("controller", 0, "unsupported_element"),
+        ("controller", 1, "unsupported_element"),
+        ("controller", 2, "unsupported_element"),
+        ("controller", 4, "conflicting_controllers"),
+        ("controller", 5, "no_tap_changer"),
+        ("controller", 6, "out_of_range"),
+    }
+
+
+def test_the_guides_simulation_runs() -> None:
+    net, _ = cascade()
+    net["storage"] = storage_net(p_mw=0.01, soc_percent=20.0, max_e_mwh=0.1, max_p_mw=0.01)[
+        "storage"
+    ]
+    net["storage"]["bus"] = 3
+    net["trafo"]["pfe_kw"] = 1.0  # thermal data needs the no-load losses
+    page = Path(__file__).resolve().parents[2] / "site/content/docs/pandapower.md"
+    section = page.read_text().split("## Over time", 1)[1].split("\n## ", 1)[0]
+    scope: dict[str, Any] = {"gridflow": gridflow, "gpp": gpp, "net": AsAttributes(net)}
+    for block in section.split("```python\n")[1:]:
+        exec(block.split("```", 1)[0], scope)
+    assert scope["step"].batteries["soc"][0] == pytest.approx(0.2 + 0.01 * 0.25 * 0.95 / 0.1)
+    doc = json.loads(scope["grid"].to_json())
+    assert {r["delay_s"] for r in doc["regulators"]} == {60}
+    assert scope["grid"].simulation().step(60).temperatures.rows == 3
+
+
+class AsAttributes(dict[str, Any]):
+    """Tables as attributes, as a pandapower network has them."""
+
+    __getattr__ = dict.__getitem__

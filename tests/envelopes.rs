@@ -79,6 +79,7 @@ fn violations(
         sn: None,
         control: None,
         short_circuit: None,
+        storage: None,
     }));
     let sol = Grid::new(model).unwrap().solve(&o.solve).ok()?;
     let nodes = sol.nodes();

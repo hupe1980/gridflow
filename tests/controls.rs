@@ -283,3 +283,25 @@ fn an_unsettled_control_is_named_in_the_error() {
     let text = e.to_string();
     assert!(text.contains("generator 50 controls the voltage") && text.contains("flatten"), "{text}");
 }
+
+#[test]
+fn p_u_reduces_feed_in_and_never_consumption() {
+    // The source at 1.1 pu: above the end of the characteristic everywhere.
+    let solve = |p: f64, control: &str, method: Method| {
+        let mut model = feeder(&format!(r#"{{"id": 50, "node": 6, "p_w": {p}, "sn_va": 30000{control}}}"#));
+        model.sources[0].u_ref_pu = 1.1;
+        Grid::new(model).unwrap().solve(&Options { method, ..Options::default() }).unwrap()
+    };
+    let p_u = r#", "control": {"mode": "p_u", "start_pu": 1.02, "end_pu": 1.05}"#;
+    for method in [Method::FixedPoint, Method::Newton] {
+        assert!(generator(&solve(20e3, p_u, method), 50).0.abs() < 1e-6);
+        // A battery that charges: as without the control.
+        let charging = solve(-20e3, p_u, method);
+        let (p, _, curtailed, limited) = generator(&charging, 50);
+        assert!((p + 20e3).abs() < 1e-6, "{p}");
+        assert_eq!((curtailed, limited), (0.0, false));
+        for (a, b) in charging.nodes().voltage.iter().zip(&solve(-20e3, "", method).nodes().voltage) {
+            assert!((a - b).norm() < 1e-6, "{a} and {b}");
+        }
+    }
+}

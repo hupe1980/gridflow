@@ -4,7 +4,8 @@ Run: uv run --project oracle python oracle/pandapower_nets.py
 Writes tests/data/pandapower/<name>.json: the element tables and pandapower's result tables
 (`runpp` with the pi transformer model, the model gridflow uses), and
 tests/data/pandapower/timeseries/kerber_vorstadtnetz.json: seeded load, generator, storage
-and external grid profiles with pandapower's `run_timeseries` outputs, and
+and external grid profiles with pandapower's `run_timeseries` outputs,
+tests/data/pandapower/tap_control/cascade.json: discrete tap controllers in its control loop, and
 tests/data/pandapower/shortcircuit/<name>.json: networks with `calc_sc` results for several
 option sets; plain JSON in pandas' "split" layout, so the tests need no pandapower.
 pandapower is a black box.
@@ -22,7 +23,7 @@ import pandas as pd
 import pandapower as pp
 import pandapower.networks as pn
 import pandapower.shortcircuit as sc
-from pandapower.control import ConstControl
+from pandapower.control import ConstControl, DiscreteTapControl
 from pandapower.timeseries import DFData, OutputWriter, run_timeseries
 
 warnings.filterwarnings("ignore")
@@ -249,6 +250,57 @@ LOGGED = [
 ]
 
 
+def tap_control() -> None:
+    """Discrete tap controllers in pandapower's control loop, 60 seeded cases of supply voltage
+    and loads: a 110/20 kV transformer tapped at its high-voltage side, below it a 20/0.4 kV one
+    with a set point and a tap at the low-voltage side, and one that feeds a 20 kV bus from
+    0.4 kV and regulates its high-voltage side."""
+    net = pp.create_empty_network()
+    hv, mv, far = pp.create_bus(net, 110.0), pp.create_bus(net, 20.0), pp.create_bus(net, 20.0)
+    lv, up = pp.create_bus(net, 0.4), pp.create_bus(net, 20.0)
+    pp.create_ext_grid(net, hv, s_sc_max_mva=1e9, rx_max=0.1)  # gridflow sees it as stiff
+    tap = dict(tap_neutral=0, tap_pos=0, tap_changer_type="Ratio", pfe_kw=0.0, i0_percent=0.0,
+               shift_degree=0)
+    pp.create_transformer_from_parameters(
+        net, hv, mv, 40.0, 110.0, 20.0, 0.4, 12.0, tap_side="hv", tap_min=-9, tap_max=9,
+        tap_step_percent=1.5, **tap)
+    pp.create_line(net, mv, far, 6.0, "NA2XS2Y 1x150 RM/25 12/20 kV")
+    pp.create_transformer_from_parameters(
+        net, far, lv, 0.63, 20.0, 0.4, 1.2, 4.0, tap_side="lv", tap_min=-4, tap_max=4,
+        tap_step_percent=2.5, **tap)
+    pp.create_transformer_from_parameters(
+        net, up, lv, 0.4, 20.0, 0.4, 1.2, 4.0, tap_side="hv", tap_min=-4, tap_max=4,
+        tap_step_percent=2.0, **tap)
+    for bus in (mv, lv, up):
+        pp.create_load(net, bus, 0.0)
+    DiscreteTapControl(net, 0, 1.0, 1.025, side="lv", level=0)
+    DiscreteTapControl.from_tap_step_percent(net, 1, 1.01, side="lv", tol=2e-3, level=1)
+    DiscreteTapControl(net, 2, 0.99, 1.015, side="hv", level=2)
+    rng = np.random.default_rng(18)
+    cases = []
+    for _ in range(60):
+        net.trafo["tap_pos"] = 0
+        vm = float(rng.uniform(0.9, 1.1))
+        p = rng.uniform([0.0, -1.0, 0.0], [30.0, 1.0, 0.6])
+        net.ext_grid["vm_pu"] = vm
+        net.load["p_mw"], net.load["q_mvar"] = p, 0.3 * p
+        pp.runpp(net, run_control=True, trafo_model="pi", tolerance_mva=1e-11)
+        cases.append({"vm_pu": vm, "p_mw": p.tolist(), "tap_pos": net.trafo.tap_pos.tolist(),
+                      "bus_vm_pu": net.res_bus.vm_pu.tolist()})
+    net.trafo["tap_pos"] = 0
+    doc = {"cases": cases, "controllers": [
+        {"element": "trafo", "element_index": c.element_index, "side": c.side,
+         "vm_lower_pu": float(c.vm_lower_pu), "vm_upper_pu": float(c.vm_upper_pu)}
+        for c in net.controller.object]}
+    for table in ("bus", "line", "trafo", "load", "ext_grid"):
+        doc[table] = split(net[table].drop(columns=["geo", "name", "std_type"], errors="ignore"))
+    (OUT / "tap_control").mkdir(exist_ok=True)
+    path = OUT / "tap_control" / "cascade.json"
+    path.write_text(json.dumps(doc, separators=(",", ":")) + "\n")
+    print("tap control", len(cases), "cases, positions",
+          [len({c["tap_pos"][k] for c in cases}) for k in range(3)])
+
+
 def split(df: pd.DataFrame) -> dict:
     return json.loads(df.to_json(orient="split", double_precision=15))
 
@@ -425,6 +477,7 @@ def main() -> None:
         (OUT / f"{name}.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n")
         print(name, len(net.bus), "buses, min vm", round(float(net.res_bus.vm_pu.min()), 6))
     timeseries()
+    tap_control()
     short_circuits()
 
 
