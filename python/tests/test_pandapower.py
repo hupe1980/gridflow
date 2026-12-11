@@ -857,7 +857,7 @@ def test_the_guides_simulation_runs() -> None:
     net["storage"]["bus"] = 3
     net["trafo"]["pfe_kw"] = 1.0  # thermal data needs the no-load losses
     page = Path(__file__).resolve().parents[2] / "site/content/docs/pandapower.md"
-    section = page.read_text().split("## Over time", 1)[1].split("\n## ", 1)[0]
+    section = page.read_text(encoding="utf-8").split("## Over time", 1)[1].split("\n## ", 1)[0]
     scope: dict[str, Any] = {"gridflow": gridflow, "gpp": gpp, "net": AsAttributes(net)}
     for block in section.split("```python\n")[1:]:
         exec(block.split("```", 1)[0], scope)
