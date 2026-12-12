@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1 (2026-12-12)
+
+- The README on crates.io and PyPI gives the benchmark of 0.13.0. No change to the code.
+
 ## 0.13.0 (2026-12-12)
 
 Phase-to-neutral voltages, and the same bits for Python batches.
