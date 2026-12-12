@@ -202,7 +202,7 @@ class Solution:
 
     @property
     def nodes(self) -> Table:
-        """node, terminal, voltage (complex V), u, u_pu, angle, base, energized."""
+        """node, terminal, voltage (complex V), u, u_pu, u_neutral_pu, angle, base, energized."""
         return Table._from_native(self._native.table("nodes"))
 
     @property
@@ -449,15 +449,15 @@ class BatchSolution:
 
     @property
     def nodes(self) -> Table:
-        """Row keys (node, terminal, base) and, shaped (scenarios, rows): voltage, u_pu."""
+        """Row keys (node, terminal, base) and, shaped (scenarios, rows): voltage, u_pu and
+        u_neutral_pu (against the node's neutral, NaN on the neutral's row)."""
         if self._nodes is None:
             columns: dict[str, npt.NDArray[Any]] = {}
             for name, kind, payload in self._native.nodes():
                 columns[name] = _column(kind, payload)
             rows = len(columns["node"])
-            voltage = columns["voltage"].reshape(len(self), rows)
-            columns["voltage"] = voltage
-            columns["u_pu"] = np.abs(voltage) / columns["base"]
+            for name in ("voltage", "u_pu", "u_neutral_pu"):
+                columns[name] = columns[name].reshape(len(self), rows)
             self._nodes = Table(columns)
         return self._nodes
 

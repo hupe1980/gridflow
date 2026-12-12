@@ -96,7 +96,7 @@ grid = gridflow.load("feeder.json")      # or Power Grid Model, pandapower, SimB
 solution = grid.solve()
 print(solution)                          # Solution(symmetric, fixed_point, 5 iterations, losses 3919.5 W)
 print(solution.u_pu(3))                  # 0.9551…
-solution.nodes.to_pandas()               # node, terminal, voltage, u, u_pu, angle, base, energized
+solution.nodes.to_pandas()               # node, terminal, voltage, u, u_pu, u_neutral_pu, angle, base, energized
 ```
 
 Result tables are mappings of column name to NumPy array; `to_pandas()` and `to_polars()`
@@ -117,13 +117,15 @@ The [command line](@/docs/cli.md) guide lists every command and option.
 
 | Table | Rows | Columns |
 |---|---|---|
-| nodes | one per node terminal (one per node in a symmetric solve) | node, terminal, voltage (complex V to earth), u (V), u_pu, angle (rad), base (V), energized |
+| nodes | one per node terminal (one per node in a symmetric solve) | node, terminal, voltage (complex V to earth), u (V), u_pu, u_neutral_pu, angle (rad), base (V), energized |
 | branches | lines, links, transformers | id, kind, from, to, p/q at each side (W, var, into the branch), i_from, i_to (A), loading, energized |
 | conductors | one per branch conductor and side | id, side, terminal, current (complex A) |
 | appliances | sources, loads, generators, shunts | id, kind, node, p, q (W, var; consumed by loads and shunts, produced by generators and sources), energized, curtailed (W a P(U) control holds back), limited (a control at the end of its characteristic or reducing P) |
 | connections | one per phase connection of an appliance (a third per phase in a symmetric solve) | id, kind, node, terminal, to (a terminal or earth), p, q |
 
-`u_pu` is the voltage magnitude over the node's phase-to-earth base `U_n/√3`. Loading is
+`u_pu` is the voltage magnitude over the node's phase-to-earth base `U_n/√3`. `u_neutral_pu` is the
+phase-to-neutral voltage over the same base, as EN 50160 judges four-wire grids; it equals `u_pu` at
+a node without a neutral and is NaN on the neutral's own row. Loading is
 the largest conductor current over `i_rated_a` for lines, and for transformers the largest
 phase current over the rated current `sn_va/(√3·u_v)` of its side. A solution also reports the method that converged, its
 iterations and the largest voltage change of each iteration.

@@ -16,10 +16,10 @@ gridflow solve grid.json       # node voltages
 ```
 
 ```text
-node  terminal  voltage_re  voltage_im        u      u_pu         angle    base  energized
-   1  a            5773.48  -0.0526741  5773.48  0.999997  -9.12346e-06  5773.5  true
-   2  a           -199.998    -113.239  229.831  0.995196       -2.6264  230.94  true
-   3  a           -192.593    -107.506  220.567  0.955083      -2.63247  230.94  true
+node  terminal  voltage_re  voltage_im        u      u_pu  u_neutral_pu         angle    base  energized
+   1  a            5773.48  -0.0526741  5773.48  0.999997      0.999997  -9.12346e-06  5773.5  true
+   2  a           -199.998    -113.239  229.831  0.995196      0.995196       -2.6264  230.94  true
+   3  a           -192.593    -107.506  220.567  0.955083      0.955083      -2.63247  230.94  true
 ```
 
 The grid is a file of gridflow JSON, [Power Grid Model](@/docs/power-grid-model.md) input JSON or

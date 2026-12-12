@@ -133,6 +133,12 @@ flows, short circuits, estimation and transformer ageing on Linux, macOS, Window
 WebAssembly. Results may differ in the last digits between versions; 32-bit x86 without SSE2
 is not covered.
 
+The guarantee ends at gridflow's results. `Complex::norm`, `Complex::arg`, `f64::sin` or NumPy's
+`abs` and `angle` applied to them use the platform's functions again. Portable magnitudes are
+`u_pu`, `u_neutral_pu` or `norm_sqr().sqrt()`; other functions come from the `libm` crate, and a
+clippy `disallowed-methods` list, as in gridflow's
+[`clippy.toml`](https://github.com/hupe1980/gridflow/blob/main/clippy.toml), keeps the platform's out.
+
 ## Convergence
 
 The tolerance (default `1e-8` pu) bounds the largest voltage change of the last iteration

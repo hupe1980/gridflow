@@ -149,6 +149,30 @@ fn single_phase_load_returns_through_the_neutral() {
     assert_eq!(rows.len(), 1, "one phase connection");
     assert_eq!((k.terminal[rows[0]], k.to[rows[0]]), (Terminal::A, Some(Terminal::N)));
     assert!((k.p[rows[0]] - 10_000.0).abs() < 1.0, "constant power at the connection");
+
+    // Against the neutral, as EN 50160 judges: the same in a table and a batch, NaN on the
+    // neutral's row, against earth at the medium-voltage node without a neutral.
+    let nodes = sol.nodes();
+    let against = nodes.u_neutral_pu();
+    for r in 0..nodes.len() {
+        let n =
+            (0..nodes.len()).find(|&m| nodes.node[m] == nodes.node[r] && nodes.terminal[m] == Terminal::N);
+        let expected = match n {
+            Some(n) if n == r => f64::NAN,
+            Some(n) => (nodes.voltage[r] - nodes.voltage[n]).norm() / nodes.base[r],
+            None => nodes.u_pu()[r],
+        };
+        assert!(against[r].to_bits() == expected.to_bits() || (against[r] - expected).abs() < 1e-15);
+    }
+    let a3 = (0..nodes.len()).find(|&r| nodes.node[r] == 3 && nodes.terminal[r] == Terminal::A).unwrap();
+    assert!(against[a3] < nodes.u_pu()[a3], "the risen neutral lowers the loaded phase");
+    let batch = grid.solve_batch(gridflow::Batch::new(2), &Options::default()).unwrap();
+    let rows = batch.nodes();
+    let twice = rows.u_neutral_pu();
+    assert_eq!(twice.len(), 2 * rows.rows());
+    for (x, y) in twice.iter().zip(against.iter().chain(&against)) {
+        assert!(x.to_bits() == y.to_bits(), "{x} {y}");
+    }
 }
 
 #[test]

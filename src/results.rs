@@ -45,6 +45,13 @@ impl NodeTable {
     pub fn u_pu(&self) -> Vec<f64> {
         self.voltage.iter().zip(&self.base).map(|(v, b)| math::abs(*v) / b).collect()
     }
+    /// Voltage magnitudes against the node's neutral relative to `U_n/√3`: phase to neutral, as
+    /// EN 50160:2010 (§4.2, low voltage) judges four-wire grids. Against earth at a node without
+    /// a neutral terminal, NaN on the neutral's own row.
+    #[must_use]
+    pub fn u_neutral_pu(&self) -> Vec<f64> {
+        against_neutral(&self.node, &self.terminal, &self.base, &self.voltage)
+    }
     /// Voltage angles in radians.
     #[must_use]
     pub fn angle(&self) -> Vec<f64> {
@@ -337,6 +344,35 @@ impl BatchNodes {
         let n = self.rows().max(1);
         self.voltage.iter().enumerate().map(|(i, v)| math::abs(*v) / self.base[i % n]).collect()
     }
+    /// Voltage magnitudes against the node's neutral in per unit of `base`, scenario-major: phase
+    /// to neutral, as EN 50160:2010 (§4.2, low voltage) judges four-wire grids. Against earth at a
+    /// node without a neutral terminal, NaN on the neutral's own row.
+    #[must_use]
+    pub fn u_neutral_pu(&self) -> Vec<f64> {
+        against_neutral(&self.node, &self.terminal, &self.base, &self.voltage)
+    }
+}
+
+/// `|U − U_N| / base` per row of scenario-major voltages whose rows are keyed by `node` and
+/// `terminal`; see [`BatchNodes::u_neutral_pu`].
+fn against_neutral(node: &[Id], terminal: &[Terminal], base: &[f64], voltage: &[Complex64]) -> Vec<f64> {
+    let rows = node.len();
+    if rows == 0 {
+        return Vec::new();
+    }
+    let neutrals: BTreeMap<Id, usize> =
+        (0..rows).filter(|&r| terminal[r] == Terminal::N).map(|r| (node[r], r)).collect();
+    let neutral: Vec<Option<usize>> = (0..rows).map(|r| neutrals.get(&node[r]).copied()).collect();
+    voltage
+        .chunks_exact(rows)
+        .flat_map(|v| {
+            (0..rows).map(|r| match neutral[r] {
+                Some(n) if n == r => f64::NAN,
+                Some(n) => math::abs(v[r] - v[n]) / base[r],
+                None => math::abs(v[r]) / base[r],
+            })
+        })
+        .collect()
 }
 
 /// Branch and appliance results of every scenario of a batch, from

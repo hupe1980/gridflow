@@ -11,6 +11,7 @@ Key facts:
 - Solvers: fixed point with Anderson acceleration and current-injection Newton, chosen automatically. A result is converged within the tolerance or an error that says why.
 - Transformers: every vector group, zigzag included; ratio taps, phase shifts of any angle, taps that add voltage at an angle.
 - Control inside the power flow: fixed cos φ, cos φ(P), Q(U), P(U) after EN 50549-1 and VDE-AR-N 4105; generators holding a voltage within reactive limits (PV nodes); on-load tap changers with line-drop compensation and cascades.
+- Results: node voltages against earth (`u_pu`) and phase to neutral as EN 50160 judges four-wire grids (`u_neutral_pu`); branch currents, loading, losses.
 - Batches (`Grid.solve_batch`): load, generation, source-voltage, switching and line-parameter profiles on all cores; bitwise identical for any thread count and on every platform, WebAssembly included.
 - State estimation (`Grid.estimate`): weighted least squares with pseudo-measurements and normalized residuals; symmetric or per phase.
 - Short circuit (`Grid.short_circuit`, `Grid.fault`): IEC 60909 maximum and minimum I_k'', i_p and I_th at every node for every fault type, with converters, synchronous and asynchronous machines.

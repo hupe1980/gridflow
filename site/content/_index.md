@@ -114,7 +114,11 @@ a = "Yes. Grid::from_pandapower_json reads the file pandapower.to_json writes, a
 
 [[extra.faq]]
 q = "Are the results the same in the browser and on every system?"
-a = "Yes, bit for bit. One version of gridflow gives identical results on Linux, macOS and Windows, on x86-64 and ARM, in WebAssembly and for any number of threads, because its sines, exponentials and powers come from one portable implementation rather than the system's math library. A test checks this on every change."
+a = "Yes, bit for bit. One version of gridflow gives identical results on Linux, macOS and Windows, on x86-64 and ARM, in WebAssembly and for any number of threads, because its sines, exponentials and powers come from one portable implementation rather than the system's math library. A test checks this on every change. Math done afterwards with the platform's functions, such as NumPy's abs, can differ in the last bit; u_pu and u_neutral_pu are portable."
+
+[[extra.faq]]
+q = "Does it give phase-to-neutral voltages for EN 50160?"
+a = "Yes. In a four-wire grid every node reports its voltages against earth (u_pu) and against its own neutral (u_neutral_pu), so a single-phase load's neutral-point shift shows in the voltage EN 50160 judges. Both are computed for every scenario of a batch."
 
 [[extra.faq]]
 q = "Does it model inverter control such as Q(U) and P(U)?"

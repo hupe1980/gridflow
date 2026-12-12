@@ -85,7 +85,8 @@ totals for the line's length.
 | `length_m` | m | none | for [distances](#voltage-over-distance); changes no calculation |
 
 A matrix line whose neutral is not Kron-reduced keeps the neutral as a conductor, so a
-four-wire feeder computes neutral voltage rise and neutral current. A symmetric solve uses
+four-wire feeder computes neutral voltage rise, neutral current and the phase-to-neutral voltages
+that EN 50160 judges (`u_neutral_pu` in the [results](@/docs/getting-started.md#results)). A symmetric solve uses
 the positive sequence of a matrix line and needs all three phases.
 
 ### Voltage over distance

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.0 (2026-12-12)
+
+Phase-to-neutral voltages, and the same bits for Python batches.
+
+- `NodeTable::u_neutral_pu` and `BatchNodes::u_neutral_pu` (Python and command-line column
+  `u_neutral_pu`): voltages against the node's neutral, as EN 50160 judges four-wire grids; against
+  earth at a node without a neutral, NaN on the neutral's own row.
+- Changed: Python batch `nodes["u_pu"]` is computed in the core instead of with NumPy, so it has the
+  same bits on every platform.
+- The methods guide says where identical bits end: math on the results with the platform's functions
+  (`Complex::norm`, NumPy's `abs`) is not covered; `norm_sqr().sqrt()` and the `libm` crate are.
+
 ## 0.12.0 (2026-12-12)
 
 The same bits on every platform, and imports that say what they assumed.

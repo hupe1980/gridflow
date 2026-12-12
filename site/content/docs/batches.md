@@ -84,7 +84,7 @@ p = np.array([[60e3], [90e3], [120e3]])
 result = grid.solve_batch({"loads": {"id": [40], "p_w": p, "q_var": p * 0.2}})
 
 result.ok                    # array([ True,  True,  True])
-result.nodes["u_pu"]         # shape (3, 3): scenarios × node rows
+result.nodes["u_pu"]         # shape (3, 3): scenarios × node rows; also u_neutral_pu, voltage
 result.branches["loading"]   # shape (3, 2): scenarios × branches, NaN where a scenario failed
 result.appliances["p"]       # shape (3, 2): scenarios × appliances; also q, curtailed, limited
 result.losses                # shape (3,): watts per scenario

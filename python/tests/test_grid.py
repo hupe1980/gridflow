@@ -713,3 +713,68 @@ def test_imports_list_what_they_assumed() -> None:
     native = [tuple(a.values()) for a in grid.assumptions]
     assert native == grid._native.assumptions()
     assert gridflow.Grid.from_json(grid.to_json()).assumptions == []
+
+
+FOUR_WIRE = {
+    "nodes": [
+        {"id": 1, "u_rated_v": 10000},
+        {"id": 2, "u_rated_v": 400, "terminals": ["a", "b", "c", "n"], "earthing": {"n": {}}},
+        {"id": 3, "u_rated_v": 400, "terminals": ["a", "b", "c", "n"]},
+    ],
+    "sources": [{"id": 10, "node": 1}],
+    "transformers": [
+        {
+            "id": 20,
+            "from": 1,
+            "to": 2,
+            "u1_v": 10000,
+            "u2_v": 400,
+            "sn_va": 250000,
+            "uk": 0.04,
+            "pk_w": 3250,
+            "winding_from": "d",
+            "winding_to": "yn",
+            "clock": 5,
+        }
+    ],
+    "lines": [
+        {
+            "id": 30,
+            "from": 2,
+            "to": 3,
+            "matrix": {
+                "conductors": ["a", "b", "c", "n"],
+                "r_ohm": [
+                    [0.04, 0.01, 0.01, 0.01],
+                    [0.01, 0.04, 0.01, 0.01],
+                    [0.01, 0.01, 0.04, 0.01],
+                    [0.01, 0.01, 0.01, 0.04],
+                ],
+                "x_ohm": [
+                    [0.03, 0.012, 0.012, 0.012],
+                    [0.012, 0.03, 0.012, 0.012],
+                    [0.012, 0.012, 0.03, 0.012],
+                    [0.012, 0.012, 0.012, 0.03],
+                ],
+            },
+        }
+    ],
+    "loads": [{"id": 40, "node": 3, "phases": ["a"], "p_w": 10000, "q_var": 0}],
+}
+
+
+def test_voltages_against_the_neutral() -> None:
+    grid = gridflow.Grid.from_json(json.dumps(FOUR_WIRE))
+    nodes = grid.solve().nodes
+    neutral = nodes["terminal"] == "n"
+    assert np.isnan(nodes["u_neutral_pu"][neutral]).all()
+    at = (nodes["node"] == 3) & (nodes["terminal"] == "a")
+    v_n = nodes["voltage"][(nodes["node"] == 3) & neutral][0]
+    expected = abs(nodes["voltage"][at][0] - v_n) / nodes["base"][at][0]
+    assert nodes["u_neutral_pu"][at][0] == pytest.approx(expected, rel=1e-15)
+    assert nodes["u_neutral_pu"][at][0] < nodes["u_pu"][at][0]
+    # The batch gives the same bits per scenario, computed in the core like u_pu.
+    batch = grid.solve_batch({"loads": {"id": [40], "p_w": np.array([[10e3], [10e3]])}}).nodes
+    assert batch["u_neutral_pu"].shape == (2, len(nodes["node"]))
+    np.testing.assert_array_equal(batch["u_neutral_pu"][1], nodes["u_neutral_pu"])
+    np.testing.assert_array_equal(batch["u_pu"][1], nodes["u_pu"])

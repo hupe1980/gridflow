@@ -156,6 +156,7 @@ fn table<'py>(py: Python<'py>, s: &RsSolution, name: &str) -> PyResult<Columns<'
                 ("voltage", "c16", complex_bytes(py, t.voltage.iter().copied()).into_any()),
                 ("u", "f8", f64_bytes(py, t.u().into_iter()).into_any()),
                 ("u_pu", "f8", f64_bytes(py, t.u_pu().into_iter()).into_any()),
+                ("u_neutral_pu", "f8", f64_bytes(py, t.u_neutral_pu().into_iter()).into_any()),
                 ("angle", "f8", f64_bytes(py, t.angle().into_iter()).into_any()),
                 ("base", "f8", f64_bytes(py, t.base.iter().copied()).into_any()),
                 ("energized", "bool", bool_bytes(py, t.energized.iter().copied()).into_any()),
@@ -1390,12 +1391,18 @@ mod _native {
             self.0.solution(k).map(Solution).map_err(|e| to_py(py, &e))
         }
         fn nodes<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
-            let t = py.detach(|| self.0.nodes());
+            let (t, u, u_neutral) = py.detach(|| {
+                let t = self.0.nodes();
+                let (u, u_neutral) = (t.u_pu(), t.u_neutral_pu());
+                (t, u, u_neutral)
+            });
             Ok(vec![
                 ("node", "i8", i64_bytes(py, t.node.iter().copied()).into_any()),
                 ("terminal", "str", strs(py, t.terminal.iter().map(|x| x.as_str()))?.into_any()),
                 ("base", "f8", f64_bytes(py, t.base.iter().copied()).into_any()),
                 ("voltage", "c16", complex_bytes(py, t.voltage.iter().copied()).into_any()),
+                ("u_pu", "f8", f64_bytes(py, u.into_iter()).into_any()),
+                ("u_neutral_pu", "f8", f64_bytes(py, u_neutral.into_iter()).into_any()),
             ])
         }
         fn regulators<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
