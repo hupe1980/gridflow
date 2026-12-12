@@ -18,7 +18,8 @@ Power flow for distribution grids in pure Rust. `README.md` describes the produc
 
 ## Invariants
 
-- `unsafe_code` forbidden, MSRV 1.85, MIT OR Apache-2.0 for every dependency.
+- `unsafe_code` forbidden, MSRV 1.85; gridflow is MIT OR Apache-2.0, every dependency MIT or
+  Apache-2.0, Unicode-3.0 at build time only (`deny.toml` enforces it).
 - A result is either converged within the stated tolerance or an error that says why;
   never a silent best effort.
 
