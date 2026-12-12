@@ -5,6 +5,7 @@
 //! each field. A [`Model`] is plain data; [`crate::Grid::new`] validates it.
 #![deny(clippy::indexing_slicing)]
 
+use crate::math;
 use crate::units::{Amperes, Farads, Meters, Ohms, Vars, VoltAmperes, Volts, Watts};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -621,7 +622,8 @@ impl Tap {
     /// Stevenson 1994, §2.9, regulating transformers).
     pub(crate) fn ratio(&self, u: f64) -> num_complex::Complex64 {
         // Exact without an angle.
-        let turn = if self.angle_deg == 0.0 { (0.0, 1.0) } else { self.angle_deg.to_radians().sin_cos() };
+        let turn =
+            if self.angle_deg == 0.0 { (0.0, 1.0) } else { math::sin_cos(self.angle_deg.to_radians()) };
         let k = self.shift() / u;
         num_complex::Complex64::new(1.0 + k * turn.1, k * turn.0)
     }
@@ -786,8 +788,8 @@ impl Transformer {
     /// and the angle of the tapped winding's voltage, which adds to it on side 1.
     pub(crate) fn turn(&self) -> f64 {
         let tap = self.tap.map_or(0.0, |tap| match tap.side {
-            Side::From => tap.ratio(self.u1.0).arg(),
-            Side::To => -tap.ratio(self.u2.0).arg(),
+            Side::From => math::arg(tap.ratio(self.u1.0)),
+            Side::To => -math::arg(tap.ratio(self.u2.0)),
         });
         self.shift_deg.to_radians() + tap
     }

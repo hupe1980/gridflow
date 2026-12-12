@@ -17,6 +17,7 @@
 use crate::Grid;
 use crate::error::{Error, Problem};
 use crate::hosting::{self, Binding, Direction, HostingOptions, Limit, Search};
+use crate::math;
 use crate::model::{ElementKind, Id, Terminal};
 use crate::solve::Options;
 use crate::solve::batch::Batch;
@@ -161,7 +162,7 @@ pub(crate) fn envelopes(
     // First trial: 10 kW at 400 V scaled with the level, shared by the connections.
     let first = connections
         .iter()
-        .map(|id| 1e4 * (rated.get(id).copied().unwrap_or(400.0) / 400.0).powi(2))
+        .map(|id| 1e4 * math::powi(rated.get(id).copied().unwrap_or(400.0) / 400.0, 2))
         .fold(f64::INFINITY, f64::min)
         / connections.len() as f64;
 

@@ -10,7 +10,8 @@ crate ``gridflow``.
 
 Grids load from gridflow JSON, Power Grid Model input JSON, pandapower JSON or a folder of
 SimBench tables; every problem of a grid is
-reported at once as a :class:`gridflow.Error`. Tap regulators choose their positions in
+reported at once as a :class:`gridflow.Error`, and ``Grid.assumptions`` lists the values an
+import filled in where the file left them open. Tap regulators choose their positions in
 ``Grid.solve``. ``Grid.estimate`` turns the grid's measurements into an :class:`Estimate`.
 ``Grid.short_circuit`` and ``Grid.fault`` compute short-circuit currents (IEC 60909);
 ``Grid.hosting_capacity`` the largest generation or load per node; ``Grid.sensitivities`` how
@@ -26,7 +27,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterable, Iterator, Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     import polars
 
 __all__ = [
+    "Assumption",
     "BatchSolution",
     "Error",
     "Estimate",
@@ -65,6 +67,22 @@ FaultCase = Literal["max", "min"]
 FaultKind = Literal["three_phase", "two_phase", "two_phase_earth", "phase_earth", "phase_neutral"]
 Direction = Literal["generation", "load"]
 Cooling = Literal["distribution", "onan", "onaf", "of", "od"]
+
+
+class Assumption(TypedDict):
+    """A value an import filled in where the file left it open: ``table`` and ``index`` (the
+    pandapower index, or the SimBench row from 0) as in the file, the ``field`` left open (None
+    when the file has no column for it), a
+    stable ``rule`` (``vector_group``, ``short_circuit_power``, ``zero_sequence``,
+    ``tap_position``), the ``value`` taken as text and a ``message`` that says why."""
+
+    table: str
+    index: int | None
+    field: str | None
+    rule: str
+    value: str
+    message: str
+
 
 _DTYPES = {"f8": "<f8", "i8": "<i8", "c16": "<c16", "bool": "?"}
 
@@ -721,8 +739,23 @@ class Grid:
         elements. ``enforce_q_lims``: generators keep within ``qMin`` and ``qMax``."""
         return cls(_native.Grid.from_simbench(_simbench(source), enforce_q_lims))
 
+    @property
+    def assumptions(self) -> list[Assumption]:
+        """The values a pandapower or SimBench import filled in where the file left them open,
+        such as a transformer's vector group, in the order of the file's tables and rows; empty
+        for other grids.
+
+            >>> for a in gridflow.load("1-LV-rural1--0-sw").assumptions:  # doctest: +SKIP
+            ...     print(a["message"])
+            Transformer "LV1.101 Trafo 1": no vector group; taken as Dyn5 ...
+        """
+        return [
+            Assumption(table=t, index=i, field=f, rule=r, value=v, message=m)
+            for t, i, f, r, v, m in self._native.assumptions()
+        ]
+
     def to_json(self) -> str:
-        """The grid as gridflow JSON."""
+        """The grid as gridflow JSON: the values, without the assumptions."""
         return self._native.to_json()
 
     def solve(

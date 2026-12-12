@@ -1,6 +1,9 @@
 //! Power Grid Model oracle: every stored grid solved by gridflow agrees with Power Grid
 //! Model's answer, and every solution balances (current and power).
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::{Grid, Options, Symmetry, Terminal};

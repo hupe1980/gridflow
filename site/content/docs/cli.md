@@ -69,6 +69,10 @@ the first failed scenario and why.
 `-o FILE` writes to a file. Complex columns (voltages, conductor currents) become two
 columns, `_re` and `_im`.
 
+A pandapower or SimBench grid notes on stderr what its import [assumed](@/docs/simbench.md#what-is-assumed)
+where the file is silent, one line per kind; `-q` (`--quiet`) leaves the notes out. The table on stdout
+is the same either way.
+
 ## Errors
 
 A grid that cannot be loaded or solved prints every problem to stderr, each with the

@@ -15,6 +15,7 @@
 //! grid, behind the line-drop compensation `Z = r + jx` (Kersting 2017, ch. 7), line to line.
 
 use crate::error::Error;
+use crate::math;
 use crate::model::{Id, Model, Side, Tap, Terminal};
 use crate::network::{Network, Pin, Port, S_BASE};
 use crate::solve::{Converged, Taps, pin_voltage};
@@ -503,7 +504,7 @@ fn controlled(net: &Network, fixed: &[C], v: &[C], t: usize, side: Side, z: C) -
         return f64::NAN;
     };
     let m = stamp.pins.len();
-    let a = C::from_polar(1.0, 2.0 * core::f64::consts::FRAC_PI_3);
+    let a = math::polar(1.0, 2.0 * core::f64::consts::FRAC_PI_3);
     let mut u1 = C::new(0.0, 0.0);
     let mut i1 = C::new(0.0, 0.0);
     let mut phases = 0;
@@ -531,8 +532,8 @@ fn controlled(net: &Network, fixed: &[C], v: &[C], t: usize, side: Side, z: C) -
     }
     match phases {
         0 => f64::NAN,
-        1 => 3f64.sqrt() * (u1 - i1 * z).norm(),
-        _ => 3f64.sqrt() * ((u1 - i1 * z) / 3.0).norm(),
+        1 => 3f64.sqrt() * math::abs(u1 - i1 * z),
+        _ => 3f64.sqrt() * math::abs((u1 - i1 * z) / 3.0),
     }
 }
 

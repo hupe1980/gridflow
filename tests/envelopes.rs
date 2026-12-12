@@ -1,6 +1,9 @@
 //! Operating envelopes: every envelope is feasible in an independent power flow of its
 //! scenario, and a little more violates the reported limit.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 use gridflow::model::{Load, LoadModel, Model, PowerSpec};
 use gridflow::{
     Batch, Direction, EnvelopeOptions, EnvelopeTable, Grid, HostingOptions, Id, Limit, Options, Profile,

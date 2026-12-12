@@ -3,6 +3,7 @@
 use super::{Mode, Owner, Pin, Pins, Port, SiStamp, Ties};
 use crate::dense::Dense;
 use crate::error::{Error, Problem};
+use crate::math;
 use crate::model::{ElementKind, Line, Side, Terminal, Transformer, Winding};
 use core::f64::consts::{FRAC_PI_6, PI};
 use num_complex::Complex64 as C;
@@ -123,7 +124,7 @@ pub(crate) fn line(pins: &Pins<'_>, l: &Line, frequency: f64) -> Result<Option<S
     // A shunt without zero sequence (c0 = 0) holds the phases together, not to earth.
     let earthed = |k: usize| {
         let sum: C = (0..n).map(|j| ysh.get(k, j)).sum();
-        sum.norm() > 1e-9 * ysh.max_abs()
+        math::abs(sum) > 1e-9 * ysh.max_abs()
     };
     let ties = if shunt && (0..n).all(earthed) {
         Ties::All
@@ -198,7 +199,7 @@ fn tapped(t: &Transformer) -> (f64, f64) {
             Side::From => &mut u1,
             Side::To => &mut u2,
         };
-        *u = if tap.angle_deg == 0.0 { *u + tap.shift() } else { *u * tap.ratio(*u).norm() };
+        *u = if tap.angle_deg == 0.0 { *u + tap.shift() } else { *u * math::abs(tap.ratio(*u)) };
     }
     (u1, u2)
 }
@@ -220,17 +221,17 @@ fn turn(t: &Transformer, sides: &[([usize; 3], Option<usize>)], y: &Dense) -> Op
         _ => C::new(1.0, 0.0),
     };
     let (t1, t2) = (tap(Side::From, t.u1.0), tap(Side::To, t.u2.0));
-    let turns = [(-(t.shift_deg.to_radians() + t1.arg()), t1), (-t2.arg(), t2)];
+    let turns = [(-(t.shift_deg.to_radians() + math::arg(t1)), t1), (-math::arg(t2), t2)];
     if turns.iter().all(|(phi, t)| *phi == 0.0 && t.im == 0.0) {
         return None;
     }
     let mut b = Dense::from_fn(y.rows, y.rows, |i, j| C::new(f64::from(u8::from(i == j)), 0.0));
     for (&(phase, star), (phi, t)) in sides.iter().zip(turns) {
-        let z = if star.is_some() { t.norm() / t.re } else { 1.0 };
+        let z = if star.is_some() { math::abs(t) / t.re } else { 1.0 };
         for (i, &row) in phase.iter().enumerate() {
             for (j, &column) in phase.iter().enumerate() {
                 let k = ((j + 3 - i) % 3) as f64;
-                let m = z / 3.0 + 2.0 / 3.0 * (phi + 2.0 * PI / 3.0 * k).cos();
+                let m = z / 3.0 + 2.0 / 3.0 * math::cos(phi + 2.0 * PI / 3.0 * k);
                 b.set(row, column, C::new(m, 0.0));
             }
             if let Some(star) = star {
@@ -272,7 +273,7 @@ pub(crate) fn transformer(pins: &mut Pins<'_>, t: &Transformer) -> Option<SiStam
         let zbase = u2 * u2 / t.sn.0;
         let y = 1.0 / (z * zbase);
         let ym = ym / zbase;
-        let ratio = C::from_polar(u1 / u2, f64::from(clock) * FRAC_PI_6 + t.turn());
+        let ratio = math::polar(u1 / u2, f64::from(clock) * FRAC_PI_6 + t.turn());
         let mut m = Dense::zeros(2, 2);
         m.set(0, 0, y / ratio.norm_sqr());
         m.set(0, 1, -y / ratio.conj());
@@ -504,13 +505,14 @@ fn zigzag(t: &Transformer, sides: &[([usize; 3], Option<usize>)], y: &mut Dense)
     };
     // Balanced limb voltages, in the other side's frame: star 0°, delta +30°.
     let lead = if delta { FRAC_PI_6 } else { 0.0 };
-    let limb = |k: f64| C::from_polar(1.0, lead - 2.0 * PI / 3.0 * k);
+    let limb = |k: f64| math::polar(1.0, lead - 2.0 * PI / 3.0 * k);
     let shift = f64::from(t.clock.rem_euclid(12)) * FRAC_PI_6 * if on_from { 1.0 } else { -1.0 };
     let pairs = [(0, 1), (1, 2), (2, 0), (1, 0), (2, 1), (0, 2)];
     for (p, k) in v.iter().zip([0.0, 1.0, 2.0]) {
-        let target = C::from_polar(3f64.sqrt(), shift - 2.0 * PI / 3.0 * k);
-        let &(i, j) =
-            pairs.iter().find(|&&(i, j)| (limb(f64::from(i)) - limb(f64::from(j)) - target).norm() < 1e-6)?;
+        let target = math::polar(3f64.sqrt(), shift - 2.0 * PI / 3.0 * k);
+        let &(i, j) = pairs
+            .iter()
+            .find(|&&(i, j)| math::abs(limb(f64::from(i)) - limb(f64::from(j)) - target) < 1e-6)?;
         let d = combine(&[(w.get(usize::try_from(i).ok()?)?, 1.0), (w.get(usize::try_from(j).ok()?)?, -1.0)]);
         add(yk / (n * n), &d, &d);
         add(-yk / n, &d, p);

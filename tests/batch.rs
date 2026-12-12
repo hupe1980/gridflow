@@ -1,5 +1,8 @@
 //! Batches: Power Grid Model batch oracle, batch = single solves, bitwise determinism.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::model::PowerSpec;

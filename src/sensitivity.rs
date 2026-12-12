@@ -21,6 +21,7 @@
 use crate::dense::Dense;
 use crate::error::{Error, Problem};
 use crate::hosting::{phase_rows, site_problems};
+use crate::math;
 use crate::model::{ElementKind, Id, Model, Node, Side, Tap, Terminal};
 use crate::network::{Network, Pin, S_BASE, hold};
 use crate::results::loading_slopes;
@@ -344,7 +345,7 @@ pub(crate) fn sensitivities(grid: &Grid, options: &SensitivityOptions) -> Result
         let (mut active, mut reactive) = (Vec::new(), Vec::new());
         for from in phases.iter().filter_map(|&t| pin_of(site, t)) {
             let u = pin_voltage(from, x, &case.fixed) - pin_voltage(reference, x, &case.fixed);
-            if u.norm() > 0.0 {
+            if math::abs(u) > 0.0 {
                 let i = 1.0 / (share * S_BASE) / u.conj();
                 for (pin, sign) in [(from, -1.0), (reference, 1.0)] {
                     if let Pin::Free(a) = pin {
@@ -394,7 +395,7 @@ pub(crate) fn sensitivities(grid: &Grid, options: &SensitivityOptions) -> Result
                         let slope = |(&(_, _, r, nr), &u): (&(Id, Terminal, usize, Option<usize>), &C)| {
                             let du = row_voltage(&dv, &zero_fixed, r)
                                 - nr.map_or(C::new(0.0, 0.0), |nr| row_voltage(&dv, &zero_fixed, nr));
-                            if u.norm() > 0.0 { (u.conj() * du).re / u.norm() } else { 0.0 }
+                            if math::abs(u) > 0.0 { (u.conj() * du).re / math::abs(u) } else { 0.0 }
                         };
                         let mut loadings = Vec::with_capacity(loading.len());
                         let changed = drive.admittance.as_ref().map(|(stamp, dy)| (*stamp, dy));
@@ -428,7 +429,7 @@ pub(crate) fn sensitivities(grid: &Grid, options: &SensitivityOptions) -> Result
         position: taps.iter().map(|t| t.1).collect(),
         node: phases.iter().map(|p| p.0).collect(),
         terminal: phases.iter().map(|p| p.1).collect(),
-        u: u.iter().map(|u| u.norm()).collect(),
+        u: u.iter().map(|&u| math::abs(u)).collect(),
         du_dp,
         du_dq,
         du_dtap,

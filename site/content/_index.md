@@ -46,7 +46,7 @@ link = "@/docs/contingencies.md"
 
 [[extra.features]]
 title = "Power Grid Model, pandapower, SimBench"
-text = "Opens their files as they are, in Rust and Python, next to its own JSON with units in every field name. Drop-in runpp, run_timeseries and calc_sc write pandapower's result tables."
+text = "Opens their files as they are, in Rust and Python, next to its own JSON with units in every field name, and lists every value it fills in where a file is silent. Drop-in runpp, run_timeseries and calc_sc write pandapower's result tables."
 link = "@/docs/pandapower.md"
 
 [[extra.features]]
@@ -110,7 +110,11 @@ a = "Yes, for the networks it can represent. gridflow.pandapower.runpp, run_time
 
 [[extra.faq]]
 q = "Can I open pandapower and SimBench files in Rust?"
-a = "Yes. Grid::from_pandapower_json reads the file pandapower.to_json writes, and Grid::from_simbench_csv the CSV tables of a SimBench grid, without Python. In Python and on the command line gridflow.load and gridflow solve take the same files and folders."
+a = "Yes. Grid::from_pandapower_json reads the file pandapower.to_json writes, and Grid::from_simbench_csv the CSV tables of a SimBench grid, without Python. In Python and on the command line gridflow.load and gridflow solve take the same files and folders. Where a file is silent, such as the vector group of a SimBench transformer, the import fills the value in and lists it in Grid.assumptions."
+
+[[extra.faq]]
+q = "Are the results the same in the browser and on every system?"
+a = "Yes, bit for bit. One version of gridflow gives identical results on Linux, macOS and Windows, on x86-64 and ARM, in WebAssembly and for any number of threads, because its sines, exponentials and powers come from one portable implementation rather than the system's math library. A test checks this on every change."
 
 [[extra.faq]]
 q = "Does it model inverter control such as Q(U) and P(U)?"

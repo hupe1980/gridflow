@@ -9,6 +9,7 @@
 
 use super::anderson::Anderson;
 use crate::error::StopReason;
+use crate::math;
 use num_complex::Complex64 as C;
 
 /// Iterations without a new best residual before the attempt counts as stagnating.
@@ -56,7 +57,7 @@ impl Column {
         let mut residual: f64 = 0.0;
         let mut finite = true;
         for (i, (gi, xi)) in g.iter().zip(&self.x).enumerate() {
-            let d = (gi - xi).norm();
+            let d = math::abs(gi - xi);
             if !d.is_finite() {
                 finite = false;
             }

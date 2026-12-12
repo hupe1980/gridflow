@@ -12,7 +12,8 @@ tables.
 
 Output is an aligned table on a terminal and CSV otherwise (``--format`` chooses); complex
 columns become ``_re`` and ``_im`` columns. A grid that cannot be loaded or solved prints
-every problem to stderr and exits with status 1.
+every problem to stderr and exits with status 1. What a pandapower or SimBench import filled in
+where the file left a value open is noted on stderr (``--quiet`` leaves it out).
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from typing import Any, TextIO
 
 import numpy as np
 
-from . import Error, Grid, Sensitivities, Table, __version__, load, read_text
+from . import Assumption, Error, Grid, Sensitivities, Table, __version__, load, read_text
 
 _BATCH_TABLES = ("nodes", "branches", "appliances", "regulators")
 _SOLUTION_TABLES = ("nodes", "branches", "conductors", "appliances", "connections", "regulators")
@@ -46,6 +47,25 @@ def _records(table: Table) -> tuple[list[str], list[list[Any]]]:
             columns.append(column)
     rows = [[_plain(c[i]) for c in columns] for i in range(len(columns[0]) if columns else 0)]
     return names, rows
+
+
+def _printable(text: str) -> str:
+    """``text`` with control characters escaped: names come from the grid's file."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
+
+
+def notes(assumptions: Sequence[Assumption], shown: int = 10) -> list[str]:
+    """The assumptions of an import as lines, one per table and rule with the others counted."""
+    groups: dict[tuple[str, str], list[Assumption]] = {}
+    for a in assumptions:
+        groups.setdefault((a["table"], a["rule"]), []).append(a)
+    lines = []
+    for (table, rule), group in list(groups.items())[:shown]:
+        more = f" (and {len(group) - 1} more {table} rows)" if len(group) > 1 else ""
+        lines.append(f"  - {_printable(group[0]['message'])} [{rule}]{more}")
+    if len(groups) > shown:
+        lines.append(f"  - {len(groups) - shown} more kinds of assumptions")
+    return lines
 
 
 def _plain(value: Any) -> Any:
@@ -142,6 +162,9 @@ def _parser() -> argparse.ArgumentParser:
             help="output format (default: table on a terminal, csv otherwise)",
         )
         c.add_argument("-o", "--output", metavar="FILE", help="write to FILE instead of stdout")
+        c.add_argument(
+            "-q", "--quiet", action="store_true", help="no notes on what the import assumed"
+        )
         return c
 
     def solver(c: argparse.ArgumentParser, method: bool = True, taps: bool = True) -> None:
@@ -241,6 +264,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def _run(args: argparse.Namespace) -> Table | None:
     grid: Grid = load(args.grid)
+    if grid.assumptions and not args.quiet:
+        print("gridflow: the import assumed:", *notes(grid.assumptions), sep="\n", file=sys.stderr)
     if args.command == "check":
         model = json.loads(grid.to_json())
         counts = ", ".join(f"{len(v)} {k}" for k, v in model.items() if isinstance(v, list) and v)

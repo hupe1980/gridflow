@@ -40,9 +40,11 @@ mod envelope;
 mod error;
 mod estimate;
 mod hosting;
+mod import;
 mod ldlt;
 mod limits;
 mod lu;
+mod math;
 pub mod model;
 mod network;
 pub mod pandapower;
@@ -67,6 +69,7 @@ pub use envelope::{EnvelopeOptions, EnvelopeTable};
 pub use error::{Attempt, Error, ImportProblem, NotConverged, Problem, SolveMethod, StopReason};
 pub use estimate::{Estimate, MeasurementTable, Quantity};
 pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
+pub use import::{Assumption, Imported};
 pub use limits::Limits;
 pub use model::{
     Cooling, ElementKind, Id, Model, Regulator, ShortCircuitModel, Side, Storage, Terminal, Thermal,
@@ -115,6 +118,8 @@ struct Inner {
     estimators: [OnceLock<Result<Arc<estimate::Estimator>, Error>>; 2],
     /// The voltage regulators of a Power Grid Model input, which its batch updates name.
     voltage_regulators: Vec<pgm::VoltageRegulator>,
+    /// What an import filled in.
+    assumptions: Vec<Assumption>,
 }
 
 impl core::fmt::Debug for Grid {
@@ -138,12 +143,41 @@ impl Grid {
     /// # Errors
     /// As [`Grid::new`].
     pub fn with_limits(model: Model, limits: &Limits) -> Result<Grid, Error> {
-        Grid::assemble(model, Vec::new(), limits)
+        Grid::assemble(model, Vec::new(), Vec::new(), limits)
+    }
+
+    /// Validate an imported model; the grid keeps the import's [`assumptions`](Grid::assumptions).
+    ///
+    /// ```
+    /// use gridflow::{Grid, Limits, pandapower};
+    ///
+    /// let bus = pandapower::Table::new(vec![0.0]).numbers("vn_kv", vec![0.4]);
+    /// let ext_grid = pandapower::Table::new(vec![0.0]).numbers("bus", vec![0.0]);
+    /// let net = pandapower::Network::new(50.0).table("bus", bus).table("ext_grid", ext_grid);
+    /// let grid = Grid::from_import(net.to_model(&pandapower::Options::default())?, &Limits::default())?;
+    /// for a in grid.assumptions() {
+    ///     println!("{a}"); // ext_grid 0: short-circuit power is blank; taken as 10 GVA with R/X 0.1 [short_circuit_power]
+    /// }
+    /// # Ok::<(), gridflow::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Grid::new`].
+    pub fn from_import(imported: Imported, limits: &Limits) -> Result<Grid, Error> {
+        Grid::assemble(imported.model, Vec::new(), imported.assumptions, limits)
+    }
+
+    /// The values the import of this grid filled in where its file left them open, table by
+    /// table and row by row; none for a grid that was not imported from pandapower or SimBench.
+    #[must_use]
+    pub fn assumptions(&self) -> &[Assumption] {
+        &self.inner.assumptions
     }
 
     fn assemble(
         model: Model,
         voltage_regulators: Vec<pgm::VoltageRegulator>,
+        assumptions: Vec<Assumption>,
         limits: &Limits,
     ) -> Result<Grid, Error> {
         Limits::check("elements", limits.elements, model.element_count())?;
@@ -160,6 +194,7 @@ impl Grid {
                 asymmetric: OnceLock::new(),
                 estimators: [OnceLock::new(), OnceLock::new()],
                 voltage_regulators,
+                assumptions,
             }),
         })
     }
@@ -204,7 +239,7 @@ impl Grid {
     /// As [`Grid::from_pgm_json`].
     pub fn from_pgm_json_with(text: &str, limits: &Limits) -> Result<Grid, Error> {
         let (model, voltage_regulators) = pgm::input(text, limits)?;
-        Grid::assemble(model, voltage_regulators, limits)
+        Grid::assemble(model, voltage_regulators, Vec::new(), limits)
     }
 
     /// Read a pandapower network from the JSON text `pandapower.to_json` writes (format
@@ -230,11 +265,12 @@ impl Grid {
         limits: &Limits,
     ) -> Result<Grid, Error> {
         let net = pandapower::Network::from_json(text, limits)?;
-        Grid::with_limits(net.to_model(options)?, limits)
+        Grid::from_import(net.to_model(options)?, limits)
     }
 
     /// Read a SimBench grid from pairs of a table's name and the text of its CSV file, such as
-    /// `("Node", text)`. [`simbench::Network::id`] gives the ids of its elements by name.
+    /// `("Node", text)`. [`simbench::Network::id`] gives the ids of its elements by name;
+    /// [`Grid::assumptions`] what SimBench leaves open.
     ///
     /// # Errors
     /// [`Error::Limit`]; [`Error::Parse`] for a text that is no table; [`Error::Import`] with
@@ -243,8 +279,20 @@ impl Grid {
     pub fn from_simbench_csv<'a>(
         tables: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Grid, Error> {
-        let net = simbench::Network::from_csv(tables, &Limits::default())?;
-        Grid::new(net.to_model(&pandapower::Options::default())?)
+        Grid::from_simbench_csv_with(tables, &pandapower::Options::default(), &Limits::default())
+    }
+
+    /// Read a SimBench grid with reactive limits, under the given limits.
+    ///
+    /// # Errors
+    /// As [`Grid::from_simbench_csv`].
+    pub fn from_simbench_csv_with<'a>(
+        tables: impl IntoIterator<Item = (&'a str, &'a str)>,
+        options: &pandapower::Options,
+        limits: &Limits,
+    ) -> Result<Grid, Error> {
+        let net = simbench::Network::from_csv(tables, limits)?;
+        Grid::from_import(net.to_model(options)?, limits)
     }
 
     /// Read a Power Grid Model batch update dataset for this grid.

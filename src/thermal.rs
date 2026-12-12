@@ -17,6 +17,7 @@
 #![deny(clippy::indexing_slicing)]
 
 use crate::error::{Error, Problem};
+use crate::math;
 use crate::model::{Cooling, ElementKind, Id, Thermal, Transformer};
 
 /// The longest step: 31 days (s).
@@ -251,9 +252,9 @@ impl Params {
     /// the outside temperature `ambient` (°C).
     pub fn steady(&self, k: Option<f64>, ambient: f64) -> Heat {
         let Some(k) = k else { return Heat { oil: ambient, h1: 0.0, h2: 0.0 } };
-        let gradient = k.powf(self.y) * self.hot_spot_rise;
+        let gradient = math::pow(k, self.y) * self.hot_spot_rise;
         Heat {
-            oil: ambient + ((1.0 + k * k * self.ratio) / (1.0 + self.ratio)).powf(self.x) * self.oil_rise,
+            oil: ambient + math::pow((1.0 + k * k * self.ratio) / (1.0 + self.ratio), self.x) * self.oil_rise,
             h1: self.k21 * gradient,
             h2: (self.k21 - 1.0) * gradient,
         }
@@ -262,9 +263,9 @@ impl Params {
     /// Relative ageing rate at the hot-spot temperature `c` (°C).
     fn ageing(&self, c: f64) -> f64 {
         if self.upgraded {
-            (15_000.0 / (110.0 + 273.0) - 15_000.0 / (c + 273.0)).exp()
+            math::exp(15_000.0 / (110.0 + 273.0) - 15_000.0 / (c + 273.0))
         } else {
-            ((c - 98.0) / 6.0).exp2()
+            math::exp2((c - 98.0) / 6.0)
         }
     }
 
@@ -272,9 +273,9 @@ impl Params {
     pub fn advance(&self, from: Heat, to: Heat, seconds: f64) -> Passed {
         let [oil, winding, flow] = self.tau;
         let at = |t: f64| Heat {
-            oil: to.oil + (from.oil - to.oil) * (-t / oil).exp(),
-            h1: to.h1 + (from.h1 - to.h1) * (-t / winding).exp(),
-            h2: to.h2 + (from.h2 - to.h2) * (-t / flow).exp(),
+            oil: to.oil + (from.oil - to.oil) * math::exp(-t / oil),
+            h1: to.h1 + (from.h1 - to.h1) * math::exp(-t / winding),
+            h2: to.h2 + (from.h2 - to.h2) * math::exp(-t / flow),
         };
         let shortest = oil.min(winding).min(flow);
         let (mut t, mut ageing_s) = (0.0, 0.0);

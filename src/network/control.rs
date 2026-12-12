@@ -13,6 +13,7 @@
 //! and `Q` has `s = −P − jQ`.
 
 use super::{Injection, Network, Pin, S_BASE, hold};
+use crate::math;
 use crate::model::{Control as ModelControl, Excitation};
 use num_complex::Complex64 as C;
 
@@ -127,7 +128,7 @@ pub(super) fn across(inj: &Injection, v: &[C], fixed: &[C]) -> C {
 /// The control voltage: mean of `|u_k|/u_n,k` over the generator's connections.
 fn voltage(net: &Network, c: &Control, v: &[C], fixed: &[C]) -> f64 {
     let injections = net.injections.get(c.injections.clone()).unwrap_or_default();
-    let sum: f64 = injections.iter().map(|inj| across(inj, v, fixed).norm() / inj.vn).sum();
+    let sum: f64 = injections.iter().map(|inj| math::abs(across(inj, v, fixed)) / inj.vn).sum();
     sum / injections.len().max(1) as f64
 }
 
@@ -246,7 +247,7 @@ pub(crate) fn values(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], 
             let uj = across(j, v, fixed);
             for k in own {
                 let uk = across(k, v, fixed);
-                let r = uk.norm();
+                let r = math::abs(uk);
                 let (a, b) = if uj == C::new(0.0, 0.0) || r == 0.0 {
                     (C::new(0.0, 0.0), C::new(0.0, 0.0))
                 } else {

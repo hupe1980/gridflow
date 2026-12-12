@@ -2,6 +2,9 @@
 //! `pandapower.to_json` writes them give pandapower's voltages, and what cannot be read or
 //! represented is refused by name.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 use gridflow::model::Source;
 use gridflow::pandapower::{Options as ImportOptions, Purpose, WindingSide, element_id};
 use gridflow::{Batch, Error, Grid, Limits, Options, SourceProfile, Symmetry, Terminal};
@@ -270,4 +273,60 @@ fn a_shunt_takes_its_powers_from_the_characteristic_table() {
         panic!("a missing step is not refused")
     };
     assert_eq!(problems[0].rule, "step_table");
+}
+
+/// A 20/0.4 kV transformer in front of `small`.
+fn with_transformer(vector_group: Option<&str>, vk0: f64, ext_grid: Value) -> Value {
+    let mut net = small();
+    net["bus"] = frame(&["vn_kv", "in_service"], &json!([[0.4, true], [0.4, true], [20.0, true]]));
+    net["ext_grid"] = ext_grid;
+    let columns = [
+        "hv_bus",
+        "lv_bus",
+        "sn_mva",
+        "vn_hv_kv",
+        "vn_lv_kv",
+        "vk_percent",
+        "vkr_percent",
+        "pfe_kw",
+        "i0_percent",
+        "shift_degree",
+        "vector_group",
+        "vk0_percent",
+        "vkr0_percent",
+        "in_service",
+    ];
+    let row = json!([[2, 0, 0.4, 20.0, 0.4, 6.0, 1.2, 0.6, 0.3, 150.0, vector_group, vk0, 1.2, true]]);
+    net["trafo"] = frame(&columns, &row);
+    net
+}
+
+#[test]
+fn what_a_network_leaves_open_is_listed() {
+    let open =
+        frame(&["bus", "vm_pu", "va_degree", "x0x_max", "in_service"], &json!([[2, 1.0, 0.0, 1.5, true]]));
+    let grid = Grid::from_pandapower_json(&file(&with_transformer(None, 5.0, open))).unwrap();
+    let found: Vec<_> =
+        grid.assumptions().iter().map(|a| (a.table, a.index, a.field, a.rule, a.value.as_str())).collect();
+    assert_eq!(
+        found,
+        [
+            ("trafo", Some(0), Some("vector_group"), "vector_group", "Dyn5"),
+            ("trafo", Some(0), Some("vk0_percent"), "zero_sequence", "6"),
+            ("ext_grid", Some(0), Some("s_sc_max_mva"), "short_circuit_power", "10 GVA"),
+            ("ext_grid", Some(0), Some("r0x0_max"), "zero_sequence", "0.1"),
+        ]
+    );
+    assert_eq!(grid.model().sources[0].z01_ratio, 1.5);
+
+    // Everything given: nothing assumed, the zero sequence of the source read.
+    let given = frame(
+        &["bus", "vm_pu", "va_degree", "s_sc_max_mva", "rx_max", "x0x_max", "r0x0_max", "in_service"],
+        &json!([[2, 1.0, 0.0, 500.0, 0.1, 2.0, 0.1, true]]),
+    );
+    let grid = Grid::from_pandapower_json(&file(&with_transformer(Some("Dyn5"), 6.0, given))).unwrap();
+    assert_eq!(grid.assumptions(), []);
+    assert!((grid.model().sources[0].z01_ratio - 2.0).abs() < 1e-15);
+    // Assumptions belong to the import: a grid of its model has none.
+    assert_eq!(Grid::new(grid.model().clone()).unwrap().assumptions(), []);
 }

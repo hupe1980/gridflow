@@ -36,11 +36,12 @@ for table in simbench::tables() {
 }
 let tables = texts.iter().map(|(name, text)| (*name, text.as_str()));
 let net = simbench::Network::from_csv(tables, &Limits::default())?;
-let grid = Grid::new(net.to_model(&pandapower::Options::default())?)?;
+let grid = Grid::from_import(net.to_model(&pandapower::Options::default())?, &Limits::default())?;
 let node = net.id("Node", "LV1.101 Bus 4");
 ```
 
-`Grid::from_simbench_csv(tables)` does the same in one call when no names are needed.
+`Grid::from_simbench_csv(tables)` does the same in one call when no names are needed, and
+`Grid::from_simbench_csv_with` takes the options and limits.
 `Grid.from_simbench_csv` in Python also takes a mapping of table names to texts, and
 `enforce_q_lims=True` keeps power plants within `qMin` and `qMax`.
 
@@ -69,6 +70,29 @@ The voltages agree with pandapower's on the same grids (see
 [verification](@/docs/verification.md#against-pandapower)). One difference comes from the simbench
 package: simbench 1.6.3 leaves `tap_changer_type` blank, and pandapower 3 then ignores the tap positions.
 Set `net.trafo["tap_changer_type"] = "Ratio"` there to compare.
+
+## What is assumed
+
+SimBench gives no vector group, no short-circuit power and no zero sequence, so the import fills
+them in, and a blank `tappos` too. `grid.assumptions` (Python), `Grid::assumptions` (Rust) and the
+notes of the command line list each by SimBench's table, row and element name, with the column
+where SimBench has one:
+
+| Rule | Open in SimBench | Taken |
+|---|---|---|
+| `vector_group` | every `Transformer` | Dyn for an odd clock number of `va0` (150° gives Dyn5), YNyn for an even one, as German distribution transformers are built |
+| `short_circuit_power` | every `ExternalNet` | 10 GVA, R/X 0.1 |
+| `zero_sequence` | every `Transformer` and `ExternalNet` | the positive sequence's impedance |
+| `tap_position` | a blank `tappos` | `tapNeutr` of its type |
+
+```text
+$ gridflow solve 1-LV-rural1--0-sw
+gridflow: the import assumed:
+  - Transformer "LV1.101 Trafo 1": no vector group; taken as Dyn5 … [vector_group]
+  - Transformer "LV1.101 Trafo 1": zero-sequence short-circuit voltage is blank; … [zero_sequence]
+  - ExternalNet "MV1.101 Grid": short-circuit power is blank; taken as 10 GVA with R/X 0.1 [short_circuit_power]
+  - ExternalNet "MV1.101 Grid": X0/X1 is blank; taken as 1, Z0 = Z1 [zero_sequence]
+```
 
 ## What is refused
 

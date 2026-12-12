@@ -39,6 +39,7 @@
 use crate::dense::Dense;
 use crate::error::{Error, Problem, SolveMethod};
 use crate::lu::{SparseInverse, SparseScratch};
+use crate::math;
 use crate::model::{Connection, ElementKind, Id, Model, PowerSpec, ShortCircuitModel, Shunt, Terminal};
 use crate::network::{self, IdMap, Mode, Network, Pin, S_BASE, Topology};
 use crate::results::Solution;
@@ -669,7 +670,7 @@ impl Engine {
 /// in phase with its no-load voltage; a unit on fewer than three phases takes the direction of
 /// each connection's own voltage.
 fn units(model: &Model, net: &Network, case: &Case, v0: &[C], shunts: &[Shunt]) -> Vec<Unit> {
-    let a = C::from_polar(1.0, 2.0 * core::f64::consts::FRAC_PI_3);
+    let a = math::polar(1.0, 2.0 * core::f64::consts::FRAC_PI_3);
     let data: std::collections::HashMap<Id, &crate::model::Load> =
         model.loads.iter().chain(&model.generators).map(|l| (l.id, l)).collect();
     let machines: std::collections::HashMap<Id, &Shunt> = shunts.iter().map(|s| (s.id, s)).collect();
@@ -683,7 +684,7 @@ fn units(model: &Model, net: &Network, case: &Case, v0: &[C], shunts: &[Shunt]) 
                 let turn = |at: Terminal| a.powu(at.phase_index().unwrap_or(0) as u32);
                 let across: Vec<C> = injections.iter().map(|j| volt(j.from) - volt(j.to)).collect();
                 let set: C = injections.iter().zip(&across).map(|(j, u)| u * turn(j.at.0)).sum();
-                let direction = |u: C| if u.norm() > 0.0 { u / u.norm() } else { C::new(0.0, 0.0) };
+                let direction = |u: C| if math::abs(u) > 0.0 { u / math::abs(u) } else { C::new(0.0, 0.0) };
                 let n = injections.len() as f64;
                 Feed::Source(
                     injections
@@ -782,7 +783,7 @@ fn prefault(engine: &Engine, site: &Site, c: f64) -> Option<Vec<C>> {
         .terminals
         .iter()
         .filter(|(t, _)| t.phase_index().is_some())
-        .map(|&(_, p)| volt(p).norm())
+        .map(|&(_, p)| math::abs(volt(p)))
         .collect();
     let mean = phases.iter().sum::<f64>() / phases.len().max(1) as f64;
     (mean.is_finite() && mean > 1e-9)
@@ -842,14 +843,14 @@ fn driving(site: &Site, e: &[C], fault: &Evaluated, earth: bool) -> C {
 fn kappa(z: C) -> f64 {
     let x = z.im.abs();
     let rx = if x > 0.0 { z.re / x * EQUIVALENT_FREQUENCY } else { f64::INFINITY };
-    1.02 + 0.98 * (-3.0 * rx).exp()
+    1.02 + 0.98 * math::exp(-3.0 * rx)
 }
 
 /// `I_th/I_k'' = √(m + n)` with `n = 1`.
 fn thermal(kappa: f64, frequency: f64, duration: f64) -> f64 {
-    let l = (kappa - 1.0).ln();
+    let l = math::ln(kappa - 1.0);
     let a = frequency * duration * l;
-    let m = if a.abs() < 1e-12 { 2.0 } else { ((4.0 * a).exp() - 1.0) / (2.0 * a) };
+    let m = if a.abs() < 1e-12 { 2.0 } else { (math::exp(4.0 * a) - 1.0) / (2.0 * a) };
     (m + 1.0).sqrt()
 }
 
@@ -908,8 +909,8 @@ fn evaluate(
         if !phase(k) {
             continue;
         }
-        let added = raised.iter().map(|w| transferred(&matrix, k, w, &idx).norm()).sum::<f64>() * unit;
-        let a = i.norm() * unit + added;
+        let added = raised.iter().map(|w| math::abs(transferred(&matrix, k, w, &idx))).sum::<f64>() * unit;
+        let a = math::abs(*i) * unit + added;
         let better = best.is_none_or(|(_, b, _)| beats(a, b, case));
         if better {
             best = Some((k, a, added));
@@ -1129,7 +1130,7 @@ impl<'a> ShortCircuit<'a> {
         let reported = self.reported(&site, &z_c, &infeed.e, &evaluated, fault.earth)?;
 
         // Every converter at the angle that adds its full share to the reported current.
-        let unit_vector = |c: C| if c.norm() > 0.0 { c / c.norm() } else { C::new(1.0, 0.0) };
+        let unit_vector = |c: C| if math::abs(c) > 0.0 { c / math::abs(c) } else { C::new(1.0, 0.0) };
         let towards = unit_vector(evaluated.currents[evaluated.reported]);
         let mut e_total = infeed.e.clone();
         let mut into = vec![C::new(0.0, 0.0); self.main.prep.size()];
@@ -1162,7 +1163,7 @@ impl<'a> ShortCircuit<'a> {
             .iter()
             .zip(&site.terminals)
             .find_map(|(&ev, &(_, p))| match p {
-                Pin::Free(i) if self.main.v0[i].norm() > 0.0 => Some((ev / self.main.v0[i]).norm()),
+                Pin::Free(i) if math::abs(self.main.v0[i]) > 0.0 => Some(math::abs(ev / self.main.v0[i])),
                 _ => None,
             })
             .unwrap_or(1.0);

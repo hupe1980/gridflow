@@ -1,6 +1,9 @@
 //! Switching in batches and contingency analysis: every switched scenario equals a single
 //! solve of the switched grid; results do not depend on the thread count.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::model::{Model, PowerSpec};

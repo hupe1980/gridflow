@@ -1,5 +1,8 @@
 //! Closed-form cases, equivalences and failure reports.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::model::{Connection, Impedance, Line, Link, Load, Node, PowerSpec, SequenceParameters, Source};

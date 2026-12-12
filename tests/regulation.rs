@@ -1,5 +1,8 @@
 //! Tap regulators: on-load tap changers keeping a controlled voltage in a band.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::model::{Measurement, Model, PowerSpec, Regulator, Side};

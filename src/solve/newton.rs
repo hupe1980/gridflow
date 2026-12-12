@@ -19,6 +19,7 @@ use super::fixed_point::State;
 use super::{Case, Prepared, inject, pin_voltage};
 use crate::error::StopReason;
 use crate::lu::Pattern;
+use crate::math;
 use crate::network::hold::{self, Target};
 use crate::network::{Injection, Pin, control};
 use num_complex::Complex64 as C;
@@ -106,14 +107,14 @@ fn signed_blocks(inj: &Injection) -> impl Iterator<Item = f64> {
 
 /// Real 2×2 derivative block of a load current with respect to its across-voltage.
 fn derivative(inj: &Injection, s: C, u: C) -> [[f64; 2]; 2] {
-    let r = u.norm();
+    let r = math::abs(u);
     if r == 0.0 {
         return [[0.0; 2]; 2];
     }
     let k = f64::from(inj.k);
-    let c = s.conj() / inj.vn.powi(i32::from(inj.k));
-    let a = c * (k / 2.0) * r.powf(k - 2.0);
-    let b = c * r.powf(k) / (u.conj() * u.conj()) * (k / 2.0 - 1.0);
+    let c = s.conj() / math::powi(inj.vn, i32::from(inj.k));
+    let a = c * (k / 2.0) * math::pow(r, k - 2.0);
+    let b = c * math::pow(r, k) / (u.conj() * u.conj()) * (k / 2.0 - 1.0);
     let (p, m) = (a + b, a - b);
     [[p.re, -m.im], [p.im, m.re]]
 }
@@ -193,7 +194,7 @@ fn mismatch(
 
 /// Whether a voltage has an angle to speak of: a phase's does, a neutral's is near zero.
 fn turns(v: C) -> bool {
-    v.norm() > 0.5
+    math::abs(v) > 0.5
 }
 
 /// Turns the Jacobian of the current balance `F` into that of the power balance `v̄·F`, divided by
@@ -216,7 +217,7 @@ fn step(x: &[C], dx: &[f64], alpha: f64, n: usize, out: &mut [C]) {
     let polar = !dq.is_empty();
     for ((o, x), d) in out.iter_mut().zip(x).zip(dv.chunks_exact(2)) {
         let d = alpha * C::new(d[0], d[1]);
-        *o = if polar && turns(*x) { x * (d / x).exp() } else { x + d };
+        *o = if polar && turns(*x) { x * math::cexp(d / x) } else { x + d };
     }
     for ((o, x), d) in out.iter_mut().zip(x).skip(n).zip(dq) {
         *o = x + alpha * d;
@@ -289,7 +290,7 @@ pub(crate) fn solve(
         // The full step decides convergence; damping only shortens it.
         let mut full: f64 = 0.0;
         for i in 0..n {
-            let d = C::new(rhs[2 * i], rhs[2 * i + 1]).norm();
+            let d = math::abs(C::new(rhs[2 * i], rhs[2 * i + 1]));
             if d > full {
                 full = d;
                 out.worst = i;

@@ -10,6 +10,7 @@
 //! flows. The outages are one batch: grouped by network, solved in parallel.
 
 use crate::error::{Error, Problem};
+use crate::math;
 use crate::model::{ElementKind, Id, Terminal};
 use crate::network::Topology;
 use crate::results::BatchNodes;
@@ -191,8 +192,8 @@ fn contingencies_within(
             }
             let node = node_of_row[row];
             s.energized[node] = true;
-            let u =
-                (voltage[row] - n.map_or(Complex64::new(0.0, 0.0), |n| voltage[n])).norm() / layout.base[row];
+            let u = math::abs(voltage[row] - n.map_or(Complex64::new(0.0, 0.0), |n| voltage[n]))
+                / layout.base[row];
             if u < s.u_min.0 {
                 s.u_min = (u, Some(nodes[node]));
             }

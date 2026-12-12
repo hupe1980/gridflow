@@ -7,6 +7,7 @@ pub(crate) mod newton;
 
 use crate::error::{Attempt, Error, NotConverged, SolveMethod, StopReason};
 use crate::lu::{Factor, Pattern};
+use crate::math;
 use crate::model::{Connection, Model, PowerSpec, Terminal};
 use crate::network::{Network, Owner, Pin, hold};
 use fixed_point::{Column, State};
@@ -339,7 +340,7 @@ pub(crate) fn load_current(k: u8, vn: f64, s: C, u: C) -> C {
     let i = s.conj() / u.conj();
     match k {
         0 => i,
-        1 => i * (u.norm() / vn),
+        1 => i * (math::abs(u) / vn),
         _ => i * (u.norm_sqr() / (vn * vn)),
     }
 }
@@ -472,7 +473,7 @@ pub(crate) fn newton_attempt(
     } else {
         // Turned with the first source, whose angle a scenario may set.
         let turn = match (case.fixed.first(), net.fixed.first()) {
-            (Some(a), Some(b)) if (a * b.conj()).norm() > 0.0 => a * b.conj() / (a * b.conj()).norm(),
+            (Some(a), Some(b)) if math::abs(a * b.conj()) > 0.0 => a * b.conj() / math::abs(a * b.conj()),
             _ => C::new(1.0, 0.0),
         };
         net.flat.iter().map(|x| x * turn).collect()

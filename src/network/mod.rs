@@ -17,6 +17,7 @@ pub(crate) mod hold;
 
 use crate::dense::Dense;
 use crate::error::{Error, Problem};
+use crate::math;
 use crate::model::{ElementKind, Id, Model, Side, Terminal};
 use num_complex::Complex64 as C;
 use std::collections::HashMap;
@@ -766,7 +767,7 @@ fn floating(pins: &Pins<'_>, stamps: &mut Vec<Stamp>) -> Result<(), Error> {
     for s in stamps.iter() {
         for (i, p) in s.pins.iter().enumerate() {
             if let Pin::Free(f) = p {
-                diagonal[*f] += s.y.get(i, i).norm();
+                diagonal[*f] += math::abs(s.y.get(i, i));
             }
         }
     }

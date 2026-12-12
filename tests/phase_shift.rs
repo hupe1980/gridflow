@@ -1,5 +1,8 @@
 //! Phase shifts on top of the clock number and taps that add voltage at an angle.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::model::Measurement;

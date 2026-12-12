@@ -2,6 +2,9 @@
 //! branch loadings, per watt and per var, three-phase and single-phase, symmetric and
 //! asymmetric, with inverter controls.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 use gridflow::model::{Load, LoadModel, PowerSpec};
 use gridflow::units::Volts;
 use gridflow::{Error, Grid, Id, Options, SensitivityOptions, SitePhase, Symmetry, Taps, Terminal};

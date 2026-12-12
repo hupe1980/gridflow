@@ -1,6 +1,9 @@
 //! State estimation: exact measurements reproduce the power flow, bad data stands out,
 //! unobservable grids are refused, and noisy measurements meet the § 14a accuracy.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::model::{Measurement, Model};

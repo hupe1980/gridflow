@@ -3,6 +3,7 @@
 use super::branch::from_sequence;
 use super::{Injection, Mode, Pin, Pins, Port, S_BASE, SiStamp, Ties};
 use crate::dense::Dense;
+use crate::math;
 use crate::model::{Connection, Load, LoadModel, PowerSpec, Shunt, Side, Source, Terminal};
 use core::f64::consts::PI;
 use num_complex::Complex64 as C;
@@ -18,7 +19,7 @@ fn source_impedance(u_rated: f64, s: &Source) -> C {
 /// Phase voltages of a source at `u_ref`, `angle` (per unit): phase k lags by 120°·k.
 pub(crate) fn source_voltages(u_ref: f64, angle: f64, symmetric: bool) -> Vec<C> {
     let count: u8 = if symmetric { 1 } else { 3 };
-    (0..count).map(|k| C::from_polar(u_ref, angle - 2.0 * PI / 3.0 * f64::from(k))).collect()
+    (0..count).map(|k| math::polar(u_ref, angle - 2.0 * PI / 3.0 * f64::from(k))).collect()
 }
 
 /// A Thevenin source: ideal voltages behind the short-circuit impedance, star point earthed.
@@ -86,7 +87,7 @@ pub(crate) fn shunt(pins: &Pins<'_>, s: &Shunt) -> SiStamp {
     stamp_pins.push(Pin::Earth);
     ports.push(Port::Internal);
     // Without a zero-sequence admittance the star point is free: no current into earth.
-    let earthed = n == 1 || y0.norm() > 0.0;
+    let earthed = n == 1 || math::abs(y0) > 0.0;
     // Currents into earth balance the phase currents.
     let mut full = Dense::zeros(n + 1, n + 1);
     for i in 0..n {

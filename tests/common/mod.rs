@@ -1,4 +1,7 @@
 //! Invariants every solution must satisfy, whatever the grid.
+
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
 #![allow(dead_code)]
 
 use gridflow::{ElementKind, Grid, Solution};

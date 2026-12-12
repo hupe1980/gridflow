@@ -9,6 +9,7 @@
 //! `∂|a|/∂x_j = Re(conj(a)·c_j)/|a|`, `∂ arg a/∂x_j = Im(conj(a)·c_j)/|a|²`,
 //! `∂(a·conj b)/∂x_j = c_j^a·conj(b) + a·conj(c_j^b)`.
 
+use crate::math;
 use num_complex::Complex64 as C;
 
 /// A complex linear form over a row's local unknowns: (local index, coefficient).
@@ -69,7 +70,7 @@ impl Form {
         match self {
             Form::Magnitude(a) => {
                 let s = eval(a, x);
-                let r = s.norm();
+                let r = math::abs(s);
                 if let Some(g) = grad {
                     g.fill(0.0);
                     if r > 0.0 {
@@ -100,7 +101,7 @@ impl Form {
                         }
                     }
                 }
-                s.arg() + offset
+                math::arg(s) + offset
             }
             Form::Power { pairs, imag } => {
                 let part = |z: C| if *imag { z.im } else { z.re };

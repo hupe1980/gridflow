@@ -1,4 +1,4 @@
-//! SimBench grids: the CSV tables of a SimBench grid as a [`Model`].
+//! SimBench grids: the CSV tables of a SimBench grid as a [`Model`](crate::model::Model).
 //!
 //! ```no_run
 //! use gridflow::{Grid, Limits, Options, pandapower, simbench};
@@ -11,7 +11,10 @@
 //!     }
 //! }
 //! let net = simbench::Network::from_csv(texts.iter().map(|(n, t)| (*n, t.as_str())), &Limits::default())?;
-//! let grid = Grid::new(net.to_model(&pandapower::Options::default())?)?;
+//! let grid = Grid::from_import(net.to_model(&pandapower::Options::default())?, &Limits::default())?;
+//! for assumption in grid.assumptions() {
+//!     eprintln!("{assumption}"); // Transformer "LV1.101 Trafo 1": no vector group; taken as Dyn5 …
+//! }
 //! let solution = grid.solve(&Options::default())?;
 //! let node = net.id("Node", "LV1.101 Bus 4").expect("a node of this grid");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -29,7 +32,8 @@
 
 use crate::Limits;
 use crate::error::{Error, ImportProblem};
-use crate::model::{Id, Model};
+use crate::import::{Assumption, Imported};
+use crate::model::Id;
 use crate::pandapower::{self, Options, element_id};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -254,6 +258,19 @@ struct Element {
     index: i64,
 }
 
+impl Element {
+    /// A message of the conversion about this element, by SimBench's table and name.
+    fn message(&self, text: &str) -> String {
+        let own = format!("{} {}: ", self.target, self.index);
+        format!("{} {:?}: {}", self.table, self.name, text.strip_prefix(&own).unwrap_or(text))
+    }
+}
+
+/// The position of a table in [`TABLES`], for the order of assumptions.
+fn table_order(table: &str) -> usize {
+    TABLES.iter().position(|(name, ..)| *name == table).unwrap_or(TABLES.len())
+}
+
 /// A table for the conversion, filled row by row.
 #[derive(Default)]
 struct Frame {
@@ -283,6 +300,7 @@ impl Frame {
 pub struct Network {
     net: pandapower::Network,
     elements: Vec<Element>,
+    assumptions: Vec<Assumption>,
 }
 
 impl Network {
@@ -320,30 +338,42 @@ impl Network {
         Reader::new(&found).read()
     }
 
-    /// Convert the grid. `tap_control` of the options has no effect.
+    /// Convert the grid, with the values filled in where SimBench leaves them open (every
+    /// transformer's vector group, every external net's short-circuit power), named by
+    /// SimBench's tables, rows and elements. `tap_control` of the options has no effect.
     ///
     /// # Errors
     /// [`Error::Import`] with every element and value gridflow cannot represent.
-    pub fn to_model(&self, options: &Options) -> Result<Model, Error> {
-        self.net.to_model(options).map_err(|e| match e {
+    pub fn to_model(&self, options: &Options) -> Result<Imported, Error> {
+        let sources: HashMap<_, _> = self.elements.iter().map(|e| ((e.target, e.index), e)).collect();
+        let source_of =
+            |table: &'static str, index: Option<i64>| index.and_then(|i| sources.get(&(table, i)));
+        let mut imported = self.net.to_model(options).map_err(|e| match e {
             Error::Import { problems, .. } => {
-                let sources: HashMap<_, _> = self.elements.iter().map(|e| ((e.target, e.index), e)).collect();
-                let problems = problems.into_iter().map(|p| {
-                    match p.index.and_then(|index| sources.get(&(p.table, index))) {
-                        Some(e) => ImportProblem {
-                            table: e.table,
-                            index: Some(e.row as i64),
-                            field: p.field.and_then(|field| source(e.table, field)),
-                            message: format!("{} {:?}: {}", e.table, e.name, p.message),
-                            ..p
-                        },
-                        None => p,
-                    }
+                let problems = problems.into_iter().map(|p| match source_of(p.table, p.index) {
+                    Some(e) => ImportProblem {
+                        table: e.table,
+                        index: Some(e.row as i64),
+                        field: p.field.and_then(|field| source(e.table, field)),
+                        message: e.message(&p.message),
+                        ..p
+                    },
+                    None => p,
                 });
                 Error::Import { format: FORMAT, problems: problems.collect() }
             }
             other => other,
-        })
+        })?;
+        for a in &mut imported.assumptions {
+            if let Some(e) = source_of(a.table, a.index) {
+                a.field = a.field.and_then(|field| source(e.table, field));
+                a.message = e.message(&a.message);
+                (a.table, a.index) = (e.table, Some(e.row as i64));
+            }
+        }
+        imported.assumptions.extend(self.assumptions.iter().cloned());
+        imported.assumptions.sort_by_key(|a| (table_order(a.table), a.index));
+        Ok(imported)
     }
 
     /// The id in the grid of the element with this name, `None` when the table has none.
@@ -369,6 +399,7 @@ struct Reader<'a> {
     frames: BTreeMap<&'static str, Frame>,
     elements: Vec<Element>,
     problems: Vec<ImportProblem>,
+    assumptions: Vec<Assumption>,
     /// Cells with a problem: a type is read once per element that has it.
     seen: HashSet<(&'static str, usize, &'static str)>,
 }
@@ -381,6 +412,7 @@ impl<'a> Reader<'a> {
             frames: BTreeMap::new(),
             elements: Vec::new(),
             problems: Vec::new(),
+            assumptions: Vec::new(),
             seen: HashSet::new(),
         }
     }
@@ -451,7 +483,7 @@ impl<'a> Reader<'a> {
             }
             net = net.table(name, table);
         }
-        Ok(Network { net, elements: self.elements })
+        Ok(Network { net, elements: self.elements, assumptions: self.assumptions })
     }
 
     fn table(&self, name: &str) -> Option<&'a Csv<'a>> {
@@ -630,7 +662,22 @@ impl<'a> Reader<'a> {
             let (Some(t), Some(table)) = (found, r.table("TransformerType")) else { return };
             let sn = r.number(table, t, "sR");
             let neutral = r.optional(table, t, "tapNeutr", 0.0);
-            let pos = r.optional(csv, row, "tappos", neutral);
+            let pos = r.optional(csv, row, "tappos", f64::NAN);
+            let pos = if pos.is_nan() {
+                let message =
+                    format!("Transformer {:?}: tappos is blank; taken as tapNeutr {neutral}", csv.name(row));
+                r.assumptions.push(Assumption {
+                    table: "Transformer",
+                    index: Some(row as i64),
+                    field: Some("tappos"),
+                    rule: "tap_position",
+                    value: neutral.to_string(),
+                    message,
+                });
+                neutral
+            } else {
+                pos
+            };
             // Without a tap changer the transformer stays where it is.
             let tapable = r.optional(table, t, "tapable", 1.0) != 0.0;
             let mut end = |column| if tapable { r.optional(table, t, column, pos) } else { pos };

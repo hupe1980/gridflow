@@ -303,7 +303,8 @@ Analytic cases with closed-form answers (a two-node line), power balance on ever
 (generation = load + losses), symmetric equal to asymmetric on balanced grids, transformers
 with a phase shift of 30° × n equal to those with the higher clock number, batches equal to
 single solves, one long simulation step equal to 900 short ones, results bitwise identical for
-any thread count, and randomised input mutations that must yield a result or a validation
+any thread count and on Linux, macOS, Windows and WebAssembly (stored bits of power flows, short
+circuits, estimation and ageing), and randomised input mutations that must yield a result or a validation
 error, never a panic.
 
 ## Performance

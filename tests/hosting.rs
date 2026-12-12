@@ -1,6 +1,9 @@
 //! Hosting capacity: every reported capacity is feasible in an independent power flow, and a
 //! little more violates the reported limit.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 use gridflow::model::{Load, LoadModel, PowerSpec};
 use gridflow::{Direction, Grid, HostingOptions, HostingTable, Id, Limit, Options, Terminal};
 

@@ -1,5 +1,8 @@
 //! Simulation over time: tap changer delays, batteries and transformer temperatures.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::model::{Control, Load, PowerSpec, Storage, Thermal};

@@ -4,6 +4,7 @@
 use super::{Network, Options, Purpose, STRIDE, TABLES, Table};
 use crate::FaultCase;
 use crate::error::{Error, ImportProblem};
+use crate::import::{Assumption, Imported};
 use crate::model::{
     Connection, Control, Id, Line, Link, Load, LoadModel, Model, Node, PowerSpec, Regulator,
     SequenceParameters, ShortCircuitModel, Shunt, Side, Source, Storage, Terminal,
@@ -159,6 +160,16 @@ struct Unit {
     model: ShortCircuitModel,
 }
 
+/// A value of the file in a message: `is blank`, or `is 0, not positive`.
+pub(super) fn given(value: f64) -> String {
+    if value.is_finite() { format!("is {value}, not positive") } else { "is blank".into() }
+}
+
+/// A value of the file the model cannot hold in a message: `is blank` or `is 0.3`.
+pub(super) fn stated(value: f64) -> String {
+    if value.is_finite() { format!("is {value}") } else { "is blank".into() }
+}
+
 /// Rated voltage in kV and service of a bus.
 #[derive(Clone, Copy)]
 struct Bus {
@@ -173,12 +184,13 @@ pub(super) struct Converter<'a> {
     pub(super) fault: Option<Fault>,
     pub(super) model: Model,
     problems: Vec<ImportProblem>,
+    assumptions: Vec<Assumption>,
     buses: HashMap<i64, Bus>,
     /// Ends of branches that a switch opens: table, index, bus.
     open: HashSet<(&'static str, i64, i64)>,
 }
 
-pub(super) fn convert(net: &Network, options: Options) -> Result<Model, Error> {
+pub(super) fn convert(net: &Network, options: Options) -> Result<Imported, Error> {
     let fault = match options.purpose {
         Purpose::ShortCircuit { case, lv_tolerance_percent: tolerance } => Some(Fault { case, tolerance }),
         _ => None,
@@ -192,6 +204,7 @@ pub(super) fn convert(net: &Network, options: Options) -> Result<Model, Error> {
         fault,
         model: Model { frequency_hz, ..Model::default() },
         problems: Vec::new(),
+        assumptions: Vec::new(),
         buses: HashMap::new(),
         open: HashSet::new(),
     };
@@ -215,7 +228,7 @@ pub(super) fn convert(net: &Network, options: Options) -> Result<Model, Error> {
     }
     c.odd_texts();
     if c.problems.is_empty() {
-        Ok(c.model)
+        Ok(Imported { model: c.model, assumptions: c.assumptions })
     } else {
         Err(Error::Import { format: super::FORMAT, problems: c.problems })
     }
@@ -266,6 +279,19 @@ impl<'a> Converter<'a> {
         self.problems.push(ImportProblem { table, index, field, rule, message, fix });
     }
 
+    /// A value filled in where the file leaves it open.
+    pub(super) fn assume(
+        &mut self,
+        (table, index): (&'static str, i64),
+        field: &'static str,
+        rule: &'static str,
+        value: String,
+        message: String,
+    ) {
+        let (index, field) = (Some(index), Some(field));
+        self.assumptions.push(Assumption { table, index, field, rule, value, message });
+    }
+
     /// The rows with an index; a problem for the others.
     pub(super) fn indices(&mut self, rows: Rows<'a>) -> Vec<(usize, i64)> {
         let mut out = Vec::with_capacity(rows.len());
@@ -303,11 +329,12 @@ impl<'a> Converter<'a> {
     /// Convert a row, whose problems count only in service: a row out of service that cannot
     /// be represented is left out, not refused.
     pub(super) fn row<T>(&mut self, service: bool, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
-        let before = self.problems.len();
+        let (before, assumed) = (self.problems.len(), self.assumptions.len());
         let out = f(self);
         let failed = self.problems.len() > before;
         if !service {
             self.problems.truncate(before);
+            self.assumptions.truncate(assumed);
         }
         out.filter(|_| !failed)
     }
@@ -574,13 +601,14 @@ impl<'a> Converter<'a> {
 
     fn ext_grids(&mut self) {
         let Some(rows) = self.rows("ext_grid") else { return };
-        let (power, ratio) = match self.fault.map(|f| f.case) {
-            Some(FaultCase::Min) => ("s_sc_min_mva", "rx_min"),
-            _ => ("s_sc_max_mva", "rx_max"),
+        let (power, ratio, zero) = match self.fault.map(|f| f.case) {
+            Some(FaultCase::Min) => ("s_sc_min_mva", "rx_min", ["x0x_min", "r0x0_min"]),
+            _ => ("s_sc_max_mva", "rx_max", ["x0x_max", "r0x0_max"]),
         };
         let (bus, vm) = (rows.numbers("bus", f64::NAN), rows.numbers("vm_pu", 1.0));
         let va = rows.numbers("va_degree", 0.0);
         let (sk, rx) = (rows.numbers(power, f64::NAN), rows.numbers(ratio, f64::NAN));
+        let [x0x, r0x0] = zero.map(|n| rows.numbers(n, f64::NAN));
         let service = rows.flags("in_service", true);
         for (k, i) in self.indices(rows) {
             let values = [("bus", bus.at(k)), ("vm_pu", vm.at(k)), ("va_degree", va.at(k))];
@@ -605,10 +633,57 @@ impl<'a> Converter<'a> {
                     source.sk = VoltAmperes(sk * 1e6);
                     if rx.is_finite() && rx > 0.0 {
                         source.rx_ratio = rx;
+                    } else if on {
+                        let taken = source.rx_ratio;
+                        let message = format!("ext_grid {i}: R/X {}; taken as {taken}", given(rx));
+                        self.assume(
+                            ("ext_grid", i),
+                            ratio,
+                            "short_circuit_power",
+                            taken.to_string(),
+                            message,
+                        );
                     }
+                } else if on {
+                    let (gva, rx) = (source.sk.0 / 1e9, source.rx_ratio);
+                    let message = format!(
+                        "ext_grid {i}: short-circuit power {}; taken as {gva} GVA with R/X {rx}",
+                        given(sk)
+                    );
+                    self.assume(("ext_grid", i), power, "short_circuit_power", format!("{gva} GVA"), message);
                 }
             }
+            self.zero_sequence(&mut source, (i, on), zero, [x0x.at(k), r0x0.at(k)]);
             self.model.sources.push(source);
+        }
+    }
+
+    /// The zero sequence of an external grid. pandapower gives it as `x0x = X0/X1` and
+    /// `r0x0 = R0/X0` (Thurner et al. 2018, IEEE Trans. Power Systems 33(6), §III-B; pandapower
+    /// documentation, External Grid), so `|Z0/Z1| = x0x·√(1 + r0x0²)/√(1 + (R/X)²)`. A source's
+    /// zero-sequence impedance has the angle of its positive sequence's: another `r0x0` is
+    /// assumed away, a missing `x0x` is 1.
+    fn zero_sequence(
+        &mut self,
+        source: &mut Source,
+        (i, on): (i64, bool),
+        names: [&'static str; 2],
+        [x0x, r0x0]: [f64; 2],
+    ) {
+        let rx = source.rx_ratio;
+        if !(x0x.is_finite() && x0x > 0.0) {
+            if on {
+                let message = format!("ext_grid {i}: X0/X1 {}; taken as 1, Z0 = Z1", given(x0x));
+                self.assume(("ext_grid", i), names[0], "zero_sequence", "1".into(), message);
+            }
+            return;
+        }
+        let known = r0x0.is_finite() && r0x0 >= 0.0;
+        let angle = |r_x: f64| crate::math::hypot(1.0, r_x);
+        source.z01_ratio = if known { x0x * angle(r0x0) / angle(rx) } else { x0x };
+        if on && !(known && r0x0 == rx) {
+            let message = format!("ext_grid {i}: R0/X0 {}; taken as R/X {rx}", stated(r0x0));
+            self.assume(("ext_grid", i), names[1], "zero_sequence", rx.to_string(), message);
         }
     }
 

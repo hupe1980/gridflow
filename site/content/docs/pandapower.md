@@ -107,7 +107,7 @@ In Rust it is `gridflow::pandapower::element_id("load", 7)`.
   [distances](@/docs/model.md#voltage-over-distance).
 - Transformers: nameplate values times `parallel`; the vector group, zigzag included, with
   any `shift_degree`: the clock number is the group's, or the nearest where it has none
-  (without a group: Dyn for an odd clock number, YNyn for an even one), and the rest is
+  (without a group, [assumed](#what-is-assumed) from the shift), and the rest is
   [`shift_deg`](@/docs/model.md#phase-shifters).
 - Taps on either side, at the given position: `Ratio` and `Symmetrical` with their
   `tap_step_degree`, `Ideal` phase shifters, and `Tabular` ones with
@@ -140,8 +140,9 @@ In Rust it is `gridflow::pandapower::element_id("load", 7)`.
 - In-service flags; an out-of-service bus opens the branch sides at it and switches off its
   appliances.
 - External grids: `vm_pu`, `va_degree`; `s_sc_max_mva` and `rx_max` when given, otherwise
-  gridflow's default short-circuit power (10 GVA). A large transmission network may have no
-  solution behind it: give `s_sc_max_mva` there. `runpp` holds the bus itself.
+  10 GVA and 0.1 ([assumed](#what-is-assumed)). A large transmission network may have no
+  solution behind it: give `s_sc_max_mva` there. `x0x_max` and `r0x0_max` give the ratio of the
+  zero- to the positive-sequence impedance. `runpp` holds the bus itself.
 - Short-circuit data of `gen` (`sn_mva`, `vn_kv`, `xdss_pu`, `rdss_ohm`, `cos_phi`), `sgen`
   (`sn_mva` with `k`, or with `lrc_pu` and `rx` for `generator_type` `async`) and `motor`, where
   complete: those units feed the faults of `Grid.short_circuit`.
@@ -290,6 +291,29 @@ Earth faults (`"1ph"`), `topology="radial"`, `kappa_method="B"`, `branch_results
 station units and generators without an external grid are refused.
 [`Grid.short_circuit` and `Grid.fault`](@/docs/short-circuit.md) on the converted grid cover
 earth faults, given zero-sequence line data, and the currents of every branch.
+
+## What is assumed
+
+Where a network leaves a value open and pandapower has no default for it, the import fills it
+in and says so: `grid.assumptions` in Python, `Grid::assumptions` in Rust, notes on stderr from
+the command line (`--quiet` leaves them out). Each entry names the table, the index, the field,
+a rule, the value taken and why:
+
+| Rule | Open in the network | Taken |
+|---|---|---|
+| `vector_group` | `vector_group` of a `trafo` or `trafo3w` | Dyn for an odd clock number of `shift_degree`, YNyn for an even one; three-winding: YN, then d or yn by the shift of each side |
+| `short_circuit_power` | `s_sc_max_mva` or `rx_max` of an `ext_grid` | 10 GVA, R/X 0.1 |
+| `zero_sequence` | `x0x_max` of an `ext_grid` blank | Z0 = Z1 |
+| `zero_sequence` | `r0x0_max` blank or other than `rx_max` | R/X: a source has one angle for both sequences |
+| `zero_sequence` | `vk0_percent`, `vkr0_percent` (`trafo`) or `vk0_*_percent` (`trafo3w`) blank or other than the positive sequence's | the positive sequence's: a transformer has one impedance for both |
+
+With `fault_case = "min"` the `_min` columns of the external grid count instead. The vector group
+and the zero sequence change only unbalanced flows and earth faults:
+
+```python
+for a in grid.assumptions:
+    print(a["table"], a["index"], a["rule"], a["message"])
+```
 
 ## What is refused, by name
 

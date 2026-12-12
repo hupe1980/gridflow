@@ -1,6 +1,7 @@
 //! Small dense complex matrices for element stamps (at most a few dozen rows).
 #![deny(clippy::indexing_slicing)]
 
+use crate::math;
 use num_complex::Complex64 as C;
 
 /// A dense row-major complex matrix.
@@ -74,7 +75,7 @@ impl Dense {
     }
 
     pub fn max_abs(&self) -> f64 {
-        self.data.iter().map(|z| z.norm()).fold(0.0, f64::max)
+        self.data.iter().map(|&z| math::abs(z)).fold(0.0, f64::max)
     }
 
     /// The inverse by Gauss–Jordan elimination with partial pivoting (Golub & Van Loan 2013,
@@ -86,7 +87,7 @@ impl Dense {
         }
         if n == 1 {
             let d = self.get(0, 0);
-            return (d.norm() > 0.0 && d.is_finite()).then(|| Dense {
+            return (math::abs(d) > 0.0 && d.is_finite()).then(|| Dense {
                 rows: 1,
                 cols: 1,
                 data: vec![C::new(1.0, 0.0) / d],
@@ -100,7 +101,7 @@ impl Dense {
         let mut inv = Dense::from_fn(n, n, |i, j| if i == j { C::new(1.0, 0.0) } else { C::new(0.0, 0.0) });
         for col in 0..n {
             let (pivot, best) = (col..n)
-                .map(|r| (r, a.get(r, col).norm()))
+                .map(|r| (r, math::abs(a.get(r, col))))
                 .fold((col, -1.0), |acc, x| if x.1 > acc.1 { x } else { acc });
             if best <= scale * 1e-14 {
                 return None;
@@ -145,17 +146,17 @@ impl Dense {
     pub fn schur(&self, keep: &[usize], drop: &[usize]) -> Dense {
         let mut a = self.clone();
         let mut left: Vec<usize> = drop.to_vec();
-        let size = |a: &Dense, i: usize| (0..a.cols).map(|j| a.get(i, j).norm()).fold(0.0, f64::max);
+        let size = |a: &Dense, i: usize| (0..a.cols).map(|j| math::abs(a.get(i, j))).fold(0.0, f64::max);
         let original: Vec<f64> = (0..self.rows).map(|i| size(self, i)).collect();
         while !left.is_empty() {
             let (at, _) = left
                 .iter()
-                .map(|&i| a.get(i, i).norm())
+                .map(|&i| math::abs(a.get(i, i)))
                 .enumerate()
                 .fold((0, -1.0), |best, x| if x.1 > best.1 { x } else { best });
             let i = left.swap_remove(at);
             let d = a.get(i, i);
-            if d.norm() <= original.get(i).copied().unwrap_or(0.0) * 1e-12 {
+            if math::abs(d) <= original.get(i).copied().unwrap_or(0.0) * 1e-12 {
                 continue;
             }
             for &r in left.iter().chain(keep) {
@@ -183,14 +184,14 @@ mod tests {
         for i in 0..3 {
             for j in 0..3 {
                 let e = if i == j { 1.0 } else { 0.0 };
-                assert!((id.get(i, j) - C::new(e, 0.0)).norm() < 1e-12);
+                assert!(math::abs(id.get(i, j) - C::new(e, 0.0)) < 1e-12);
             }
         }
         // Series admittance with an open end reduces to nothing.
         let y = C::new(2.0, -3.0);
         let series = Dense::from_fn(2, 2, |i, j| if i == j { y } else { -y });
         let r = series.schur(&[0], &[1]);
-        assert!(r.get(0, 0).norm() < 1e-15);
+        assert!(math::abs(r.get(0, 0)) < 1e-15);
         // An open delta: two ends of a closed mesh eliminated with its common mode undefined.
         let delta = Dense::from_fn(4, 4, |i, j| match (i, j) {
             (0, 0) => y,
@@ -200,6 +201,6 @@ mod tests {
             _ if i > 0 && j > 0 => -y,
             _ => C::new(0.0, 0.0),
         });
-        assert!(delta.schur(&[0], &[1, 2, 3]).get(0, 0).norm() < 1e-14);
+        assert!(math::abs(delta.schur(&[0], &[1, 2, 3]).get(0, 0)) < 1e-14);
     }
 }

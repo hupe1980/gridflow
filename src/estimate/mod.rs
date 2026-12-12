@@ -29,6 +29,7 @@ mod forms;
 use crate::error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
 use crate::ldlt::{Ldlt, Slots, Symmetric};
 use crate::lu::{Factor, Pattern};
+use crate::math;
 use crate::model::{ElementKind, Id, Measurement, Model, Side, Terminal};
 use crate::network::{self, IdMap, Mode, Network, Pin, Port, S_BASE, Topology};
 use crate::results::Solution;
@@ -742,7 +743,7 @@ impl Estimator {
                 Origin::Pseudo { injection, imag } => {
                     if on.get(injection).copied().unwrap_or(false) {
                         let s = case.s.get(injection).copied().unwrap_or_default();
-                        (if imag { s.im } else { s.re }, (pseudo_sigma * s.norm()).max(floor))
+                        (if imag { s.im } else { s.re }, (pseudo_sigma * math::abs(s)).max(floor))
                     } else {
                         // Switched off: no current, held to within 1 VA.
                         (0.0, 1.0 / S_BASE)
@@ -1123,8 +1124,12 @@ impl Estimator {
             .map(|(j, inj)| {
                 let u = pin_voltage(inj.from, &v, &fixed) - pin_voltage(inj.to, &v, &fixed);
                 let i = C::new(x[2 * free + 2 * j], x[2 * free + 2 * j + 1]);
-                let r = u.norm();
-                if r == 0.0 { C::new(0.0, 0.0) } else { u * i.conj() * (inj.vn / r).powi(i32::from(inj.k)) }
+                let r = math::abs(u);
+                if r == 0.0 {
+                    C::new(0.0, 0.0)
+                } else {
+                    u * i.conj() * math::powi(inj.vn / r, i32::from(inj.k))
+                }
             })
             .collect();
         let mut estimated =
@@ -1330,7 +1335,7 @@ impl Emf {
     /// Phase `k` of the negative (`sequence` 2: `E⁰_a·e^{+j2πk/3}`) or zero (`E⁰_a`) sequence.
     fn sequence(&self, fixed: &[C], k: usize, sequence: u8) -> C {
         let a = fixed.get(self.fixed.start).copied().unwrap_or_default();
-        if sequence == 0 { a } else { a * C::from_polar(1.0, 2.0 * PI / 3.0 * k as f64) }
+        if sequence == 0 { a } else { a * math::polar(1.0, 2.0 * PI / 3.0 * k as f64) }
     }
 }
 
@@ -1347,6 +1352,7 @@ pub(crate) struct Outcome {
 
 #[cfg(test)]
 mod tests {
+    use crate::math;
     use crate::model::{Measurement, Model};
     use crate::units::{v, var, w};
     use crate::{Grid, Options, Symmetry, Terminal};
@@ -1438,7 +1444,7 @@ mod tests {
         super::START_OVERRIDE.with(|s| s.set(None));
         let rough = rough.unwrap();
         let (a, b) = (&good.solution().nodes().voltage, &rough.solution().nodes().voltage);
-        let gap = a.iter().zip(b).map(|(x, y)| (x - y).norm()).fold(0.0, f64::max);
+        let gap = a.iter().zip(b).map(|(x, y)| math::abs(x - y)).fold(0.0, f64::max);
         assert!(gap < 1e-4, "{gap} V");
     }
 
@@ -1506,7 +1512,7 @@ mod tests {
         super::START_OVERRIDE.with(|s| s.set(None));
         let rough = rough.unwrap();
         let (a, b) = (&good.solution().nodes().voltage, &rough.solution().nodes().voltage);
-        let gap = a.iter().zip(b).map(|(x, y)| (x - y).norm()).fold(0.0, f64::max);
+        let gap = a.iter().zip(b).map(|(x, y)| math::abs(x - y)).fold(0.0, f64::max);
         assert!(gap < 1e-3, "{gap} V");
     }
 }

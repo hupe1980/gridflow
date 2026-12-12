@@ -91,7 +91,7 @@ fn problems(tables: &[(&'static str, String)]) -> Vec<(&'static str, Option<i64>
 #[test]
 fn units_references_and_signs() {
     let net = Network::from_csv(TABLES.iter().copied(), &Limits::default()).unwrap();
-    let m = net.to_model(&pandapower::Options::default()).unwrap();
+    let m = net.to_model(&pandapower::Options::default()).unwrap().model;
     let close = |a: f64, b: f64| assert!((a - b).abs() <= 1e-12 * b.abs(), "{a} is not {b}");
     assert_eq!(net.id("Node", "LV End"), Some(4));
     assert_eq!(net.id("Node", "Trafo"), None);
@@ -136,7 +136,7 @@ fn units_references_and_signs() {
     close(battery.storage.unwrap().soc, 0.25);
 
     let limited = pandapower::Options { enforce_q_lims: true, ..Default::default() };
-    let m = net.to_model(&limited).unwrap();
+    let m = net.to_model(&limited).unwrap().model;
     assert!(
         m.generators.iter().any(
             |g| matches!(g.control, Some(Control::Voltage { q_min_var: Some(low), .. }) if (low + 300e3).abs() < 1e-6)
@@ -249,4 +249,34 @@ fn damaged_tables_never_panic_and_stay_within_the_limits() {
     assert!(matches!(error, Error::Limit { what: "elements", limit: 10, actual: 11 }), "{error:?}");
     let error = read(&changed("Load", "0.05", "\u{1b}[2J")).unwrap_err().to_string();
     assert!(!error.contains('\u{1b}'), "{error:?}");
+}
+
+#[test]
+fn what_simbench_leaves_open_is_listed_by_its_tables() {
+    let grid = read(&changed("Transformer", "Trafo;", "Trafo;")).unwrap();
+    let found: Vec<_> =
+        grid.assumptions().iter().map(|a| (a.table, a.index, a.field, a.rule, a.value.as_str())).collect();
+    assert_eq!(
+        found,
+        [
+            ("Transformer", Some(0), Some("type"), "vector_group", "Dyn5"),
+            ("Transformer", Some(0), Some("type"), "zero_sequence", "6"),
+            ("ExternalNet", Some(0), None, "short_circuit_power", "10 GVA"),
+            ("ExternalNet", Some(0), None, "zero_sequence", "1"),
+        ]
+    );
+    let first = grid.assumptions()[0].to_string();
+    assert!(first.starts_with("Transformer \"Trafo\": no vector group; taken as Dyn5"), "{first}");
+    assert!(first.ends_with("[vector_group]"), "{first}");
+
+    // A blank tap position is the neutral one; names reach messages escaped.
+    let blank =
+        changed("Transformer", "Trafo;MV End;LV Busbar;0.4 MVA;-1", "T\u{1b}[2J;MV End;LV Busbar;0.4 MVA;");
+    let grid = read(&blank).unwrap();
+    let tap = grid.assumptions().iter().find(|a| a.rule == "tap_position").unwrap();
+    assert_eq!(
+        (tap.table, tap.index, tap.field, tap.value.as_str()),
+        ("Transformer", Some(0), Some("tappos"), "0")
+    );
+    assert!(!tap.to_string().contains('\u{1b}'), "{tap}");
 }

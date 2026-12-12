@@ -2,6 +2,7 @@
 
 use crate::dense::Dense;
 use crate::error::SolveMethod;
+use crate::math;
 use crate::model::{ElementKind, Id, Model, Side, Terminal};
 use crate::network::{IdMap, Network, Pin, Port, S_BASE, Topology, control};
 use crate::solve::{Case, Symmetry, load_current, pin_voltage};
@@ -37,17 +38,17 @@ impl NodeTable {
     /// Voltage magnitudes in volts.
     #[must_use]
     pub fn u(&self) -> Vec<f64> {
-        self.voltage.iter().map(|v| v.norm()).collect()
+        self.voltage.iter().map(|&v| math::abs(v)).collect()
     }
     /// Voltage magnitudes relative to `U_n/√3`.
     #[must_use]
     pub fn u_pu(&self) -> Vec<f64> {
-        self.voltage.iter().zip(&self.base).map(|(v, b)| v.norm() / b).collect()
+        self.voltage.iter().zip(&self.base).map(|(v, b)| math::abs(*v) / b).collect()
     }
     /// Voltage angles in radians.
     #[must_use]
     pub fn angle(&self) -> Vec<f64> {
-        self.voltage.iter().map(|v| v.arg()).collect()
+        self.voltage.iter().map(|&v| math::arg(v)).collect()
     }
 }
 
@@ -289,8 +290,8 @@ impl Solution {
             let v = *t.voltage.get(i)?;
             let rot = match terminal {
                 Terminal::A => Complex64::new(1.0, 0.0),
-                Terminal::B => Complex64::from_polar(1.0, -2.0 * core::f64::consts::PI / 3.0),
-                Terminal::C => Complex64::from_polar(1.0, 2.0 * core::f64::consts::PI / 3.0),
+                Terminal::B => math::polar(1.0, -2.0 * core::f64::consts::PI / 3.0),
+                Terminal::C => math::polar(1.0, 2.0 * core::f64::consts::PI / 3.0),
                 Terminal::N => return Some(Complex64::new(0.0, 0.0)),
             };
             return Some(v * rot);
@@ -303,7 +304,7 @@ impl Solution {
     #[must_use]
     pub fn u_pu(&self, node: Id, terminal: Terminal) -> Option<f64> {
         let i = self.nodes.node.iter().position(|&n| n == node)?;
-        Some(self.voltage(node, terminal)?.norm() / self.nodes.base.get(i)?)
+        Some(math::abs(self.voltage(node, terminal)?) / self.nodes.base.get(i)?)
     }
 }
 
@@ -334,7 +335,7 @@ impl BatchNodes {
     #[must_use]
     pub fn u_pu(&self) -> Vec<f64> {
         let n = self.rows().max(1);
-        self.voltage.iter().enumerate().map(|(i, v)| v.norm() / self.base[i % n]).collect()
+        self.voltage.iter().enumerate().map(|(i, v)| math::abs(*v) / self.base[i % n]).collect()
     }
 }
 
@@ -649,9 +650,9 @@ pub(crate) fn tables(
             let side_index = usize::from(side == Side::To);
             let current = i[j] * S_BASE / s.bases[j];
             power[side_index] += volt(s.pins[j]) * i[j].conj() * S_BASE * scale;
-            f.i[side_index] = f.i[side_index].max(current.norm());
+            f.i[side_index] = f.i[side_index].max(math::abs(current));
             if terminal != Terminal::N {
-                f.phase[side_index] = f.phase[side_index].max(current.norm());
+                f.phase[side_index] = f.phase[side_index].max(math::abs(current));
             }
             conductors.id.push(s.id);
             conductors.side.push(side);
@@ -705,7 +706,7 @@ pub(crate) fn tables(
             for (r, v) in rows {
                 let current = currents[r.terminal as usize];
                 power += v * current.conj() * scale;
-                f.i[0] = f.i[0].max(current.norm());
+                f.i[0] = f.i[0].max(math::abs(current));
                 f.i[1] = f.i[0];
                 for side in [Side::From, Side::To] {
                     conductors.id.push(l.id);
@@ -810,7 +811,7 @@ fn loading_terms(
             let Port::Conductor { side, terminal, .. } = *port else { continue };
             let i: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * volt(q)).sum();
             let scale = S_BASE / s.bases[j];
-            let a = i.norm() * scale;
+            let a = math::abs(i) * scale;
             let da = if change.is_some() && a > 0.0 {
                 let mut di: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * dvolt(q)).sum();
                 if let Some((_, Some((changed, dy)))) = change {
@@ -818,7 +819,7 @@ fn loading_terms(
                         di += (0..m).map(|c| dy.get(j, c) * volt(s.pins[c])).sum::<Complex64>();
                     }
                 }
-                (i.conj() * di).re / i.norm() * scale
+                (i.conj() * di).re / math::abs(i) * scale
             } else {
                 0.0
             };

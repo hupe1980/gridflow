@@ -39,7 +39,8 @@ gridflow solve examples/feeder.json --table branches   # the command line, from 
 ```
 
 `gridflow.load` also opens Power Grid Model input, pandapower JSON files and folders of SimBench CSV
-tables. In Rust: `Grid::from_pgm_json`, `from_pandapower_json` and `from_simbench_csv`.
+tables, and `grid.assumptions` lists what an import filled in, such as a vector group SimBench leaves
+open. In Rust: `Grid::from_pgm_json`, `from_pandapower_json` and `from_simbench_csv`.
 
 ## What it does
 
@@ -68,8 +69,9 @@ reproduce them.
 ([verification](https://hupe1980.github.io/gridflow/docs/verification/)). A solve converges within its
 tolerance or says why not, and every problem of a grid is reported at once with its fix.
 
-Pure Rust, `unsafe` forbidden, no C or C++ toolchain, builds for WebAssembly, MIT OR
-Apache-2.0 throughout, including the linear algebra.
+Pure Rust, `unsafe` forbidden, no C or C++ toolchain, own linear algebra, MIT OR Apache-2.0
+with permissive dependencies only. The same bits on Linux, macOS, Windows and in the browser
+(WebAssembly).
 
 ## License
 

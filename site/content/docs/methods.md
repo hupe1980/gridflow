@@ -118,8 +118,20 @@ pivots stay on the diagonal unless a much larger entry stands below it (Duff, Er
 2017, *Direct Methods for Sparse Matrices*, §5.2.3). Network matrices are very sparse and
 nearly symmetric, which is where this beats supernodal methods. The ordering is computed once
 per grid and symmetry and reused by every solve and every scenario; a zero or non-finite pivot
-is reported as a singular grid, not solved. Right-hand sides are solved eight at a time. The
-arithmetic never asks the processor what it supports, so a build computes the same on each.
+is reported as a singular grid, not solved. Right-hand sides are solved eight at a time.
+
+## Reproducible results
+
+One version of gridflow gives the same bits on every platform
+(Linux, macOS and Windows, x86-64 and ARM, WebAssembly in the browser) and for any number of
+threads. System math libraries disagree in the last bit (Gladman, Innocente, Mather &
+Zimmermann 2024, [*Accuracy of Mathematical Functions*](https://hal.science/hal-03141101)), so
+sines, cosines, exponentials and powers come from one portable implementation, the Rust port
+of musl's libm; square roots and the four operations are exact everywhere (IEEE 754-2019,
+§5.4.1). No code path depends on what the processor supports. A test pins the bits of power
+flows, short circuits, estimation and transformer ageing on Linux, macOS, Windows and
+WebAssembly. Results may differ in the last digits between versions; 32-bit x86 without SSE2
+is not covered.
 
 ## Convergence
 
@@ -181,8 +193,8 @@ iteration solves all unconverged scenarios of a block with one multi-right-hand-
 triangular solve, and converged scenarios drop out (scenario-batched fixed point: Salazar
 Duque, Giraldo, Vergara & Nguyen 2024, IJEPES 162, 110275). Scenarios that stop are retried
 with Newton. Blocks are spread over threads. A block's arithmetic never depends on the
-thread count, so results are bitwise identical for any number of threads. Between systems
-the last digits [may differ](@/docs/batches.md#switching).
+thread count, so results are [bitwise identical](#reproducible-results) for any number of threads and on
+every platform.
 
 ## Tap regulation
 

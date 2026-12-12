@@ -831,7 +831,7 @@ mod tests {
             let unknown = |p: usize, i: usize| 4 * p + i;
             let multiplier = |p: usize, i: usize| 4 * p + 2 + i;
             for p in 0..pairs {
-                let w = 10f64.powf(10.0 * next());
+                let w = crate::math::pow(10.0, 10.0 * next());
                 let (g, h) = (next() - 0.5, next() - 0.5);
                 // A gain of rank one at most pins (a magnitude measurement), full at some.
                 let full = next() < 0.3;

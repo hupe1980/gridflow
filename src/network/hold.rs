@@ -22,6 +22,7 @@
 use super::control::{across, signed_pins};
 use super::{Injection, Network, Owner, Pin, Pins, S_BASE};
 use crate::error::Error;
+use crate::math;
 use crate::model::{Control, Id, Load};
 use num_complex::Complex64 as C;
 use std::collections::{HashMap, VecDeque};
@@ -119,7 +120,7 @@ impl Hold {
     /// The mean voltage over the connections.
     fn voltage(&self, net: &Network, v: &[C], fixed: &[C]) -> f64 {
         let own = self.connections(net);
-        own.iter().map(|i| across(i, v, fixed).norm() / i.vn).sum::<f64>() / own.len().max(1) as f64
+        own.iter().map(|i| math::abs(across(i, v, fixed)) / i.vn).sum::<f64>() / own.len().max(1) as f64
     }
 }
 
@@ -152,7 +153,7 @@ pub(crate) fn targets(net: &Network, set: &[f64], on: &[bool]) -> Result<Vec<Tar
     let mut out = Vec::with_capacity(net.holds.len());
     for hold in &net.holds {
         let own = hold.connections(net);
-        let admittance: f64 = own.iter().flat_map(signed_pins).map(|(p, _)| diagonal[p].norm()).sum();
+        let admittance: f64 = own.iter().flat_map(signed_pins).map(|(p, _)| math::abs(diagonal[p])).sum();
         let mut target =
             Target { set: 1.0, limits: [0.0, 0.0], gain: (admittance / own.len().max(1) as f64).max(1e-6) };
         let mut first: Option<(Id, f64)> = None;
@@ -228,7 +229,7 @@ pub(crate) fn flat(pins: &Pins<'_>) -> Vec<C> {
         let Owner::Node(id, terminal) = *owner else { return C::new(0.0, 0.0) };
         let Some(phase) = terminal.phase_index() else { return C::new(0.0, 0.0) };
         let angle = of(id).and_then(|t| angle[t]).unwrap_or(0.0);
-        C::from_polar(1.0, angle - 2.0 * PI / 3.0 * phase as f64)
+        math::polar(1.0, angle - 2.0 * PI / 3.0 * phase as f64)
     };
     pins.free_owner.iter().map(voltage).collect()
 }
@@ -334,7 +335,7 @@ pub(crate) fn values(net: &Network, targets: &[Target], x: &[C], fixed: &[C], ou
         let (_, holding) = target.equation(q, hold.voltage(net, x, fixed));
         for i in own {
             let u = across(i, x, fixed);
-            let r = u.norm();
+            let r = math::abs(u);
             let (di, du) = if r == 0.0 {
                 (C::new(0.0, 0.0), C::new(0.0, 0.0))
             } else {

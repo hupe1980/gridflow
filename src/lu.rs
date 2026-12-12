@@ -853,6 +853,7 @@ fn minimum_degree(n: usize, entries: &[(usize, usize)]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math;
     use num_complex::Complex64 as C;
 
     #[test]
@@ -866,7 +867,7 @@ mod tests {
         // [[2+j, -1], [-1, 2]] x = [1, 0]
         let r0 = C::new(2.0, 1.0) * x[0] - x[1];
         let r1 = -x[0] + C::new(2.0, 0.0) * x[1];
-        assert!((r0 - C::new(1.0, 0.0)).norm() < 1e-14 && r1.norm() < 1e-14);
+        assert!(math::abs(r0 - C::new(1.0, 0.0)) < 1e-14 && math::abs(r1) < 1e-14);
     }
 
     /// Selected entries of the inverse equal those of full solves, on a sparse non-symmetric
@@ -899,7 +900,7 @@ mod tests {
                 x[c] = C::new(1.0, 0.0);
                 f.solve(&mut x);
                 for (a, &r) in idx.iter().enumerate() {
-                    assert!((block[a * idx.len() + b] - x[r]).norm() < 1e-13, "({r}, {c})");
+                    assert!(math::abs(block[a * idx.len() + b] - x[r]) < 1e-13, "({r}, {c})");
                 }
             }
         }
@@ -914,7 +915,7 @@ mod tests {
         let f = p.factor(&[zero, one, one, zero]).unwrap();
         let mut x = [C::new(2.0, 0.0), C::new(3.0, 0.0)];
         f.solve(&mut x);
-        assert!((x[0] - C::new(3.0, 0.0)).norm() < 1e-15 && (x[1] - C::new(2.0, 0.0)).norm() < 1e-15);
+        assert!(math::abs(x[0] - C::new(3.0, 0.0)) < 1e-15 && math::abs(x[1] - C::new(2.0, 0.0)) < 1e-15);
         assert!(p.factor(&[one, one, one, one]).is_err());
     }
 

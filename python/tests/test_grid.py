@@ -686,3 +686,30 @@ def test_simbench_tables_load_from_texts_and_folders(tmp_path: Path) -> None:
     assert e.value.problems[0]["rule"] == "unknown_type"
     with pytest.raises(FileNotFoundError, match=r"Node\.csv"):
         gridflow.load(tmp_path.parent)
+
+
+def test_imports_list_what_they_assumed() -> None:
+    grid = gridflow.Grid.from_simbench_csv(SIMBENCH)
+    assert grid.assumptions == [
+        {
+            "table": "ExternalNet",
+            "index": 0,
+            "field": None,
+            "rule": "short_circuit_power",
+            "value": "10 GVA",
+            "message": 'ExternalNet "Supply": short-circuit power is blank; '
+            "taken as 10 GVA with R/X 0.1",
+        },
+        {
+            "table": "ExternalNet",
+            "index": 0,
+            "field": None,
+            "rule": "zero_sequence",
+            "value": "1",
+            "message": 'ExternalNet "Supply": X0/X1 is blank; taken as 1, Z0 = Z1',
+        },
+    ]
+    # The same entries from the Rust core's tuples, in the same order.
+    native = [tuple(a.values()) for a in grid.assumptions]
+    assert native == grid._native.assumptions()
+    assert gridflow.Grid.from_json(grid.to_json()).assumptions == []

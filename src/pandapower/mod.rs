@@ -1,5 +1,5 @@
 //! pandapower networks: the tables of a network, read from pandapower's JSON or handed over by
-//! a caller who holds them, and their conversion to a [`Model`].
+//! a caller who holds them, and their conversion to a [`Model`](crate::model::Model).
 //!
 //! ```no_run
 //! use gridflow::{Grid, Options};
@@ -13,7 +13,9 @@
 //! Element models follow pandapower's documentation (Thurner et al. 2018, IEEE Trans. Power
 //! Systems 33(6), 6510-6521). Node ids are bus indices; every other element's id is
 //! [`element_id`] of its table and index. Every element or value gridflow cannot represent is
-//! refused, all at once, in one [`Error::Import`].
+//! refused, all at once, in one [`Error::Import`]. A value the network leaves open and
+//! pandapower has no default for, such as a vector group, is filled in and listed as an
+//! [`Assumption`](crate::Assumption).
 #![deny(clippy::indexing_slicing)]
 // Positions, percentages and switches are exact values of the file.
 #![allow(clippy::float_cmp)]
@@ -23,7 +25,8 @@ mod read;
 mod transformers;
 
 use crate::error::Error;
-use crate::model::{Id, Model};
+use crate::import::Imported;
+use crate::model::Id;
 use crate::{FaultCase, Limits};
 use std::collections::BTreeMap;
 
@@ -111,8 +114,8 @@ const TEXTS: &[&str] = &[
 /// The columns read as numbers.
 #[rustfmt::skip]
 const NUMBERS: &[&str] = &[
-    "angle_deg", "bf0_pu", "bf_pu", "bt0_pu", "bt_pu", "bus", "c0_nf_per_km", "c_nf_per_km", "closed",
-    "const_i_p_percent", "const_i_percent", "const_i_q_percent", "const_z_p_percent",
+    "angle_deg", "bf0_pu", "bf_pu", "bt0_pu", "bt_pu", "bus", "c0_nf_per_km", "c_nf_per_km",
+    "closed", "const_i_p_percent", "const_i_percent", "const_i_q_percent", "const_z_p_percent",
     "const_z_percent", "const_z_q_percent", "cos_phi", "cos_phi_n", "current_source", "df",
     "efficiency_n_percent", "efficiency_percent", "element", "endtemp_degree", "from_bus",
     "g_us_per_km", "gf_pu", "gt_pu", "hv_bus", "i0_percent", "id_characteristic",
@@ -121,18 +124,19 @@ const NUMBERS: &[&str] = &[
     "max_q_mvar", "max_q_to_mvar", "min_e_mwh", "min_p_mw", "min_q_from_mvar", "min_q_mvar",
     "min_q_to_mvar", "mv_bus", "p_a_mw", "p_b_mw", "p_c_mw", "p_mw", "parallel", "pfe_kw",
     "pg_percent", "pn_mech_mw", "power_station_trafo", "power_station_unit", "ps_mw", "pz_mw",
-    "q_a_mvar", "q_b_mvar", "q_c_mvar", "q_mvar", "qs_mvar", "qz_mvar", "r0_ohm_per_km",
-    "r_ohm", "r_ohm_per_km", "rdss_ohm", "reactive_capability_curve", "rft0_pu", "rft_pu",
-    "rtf0_pu", "rtf_pu", "rx", "rx_max", "rx_min", "s_sc_max_mva", "s_sc_min_mva", "scaling",
-    "shift_degree", "shift_lv_degree", "shift_mv_degree", "slack", "sn_hv_mva", "sn_lv_mva",
-    "sn_mv_mva", "sn_mva", "soc_percent", "step", "step_dependency_table", "tap2_neutral",
-    "tap2_pos", "tap_at_star_point", "tap_dependency_table", "tap_dependent_impedance",
-    "tap_max", "tap_min", "tap_neutral", "tap_phase_shifter", "tap_pos", "tap_step_degree",
-    "tap_step_percent", "to_bus", "va_degree", "vk_hv_percent", "vk_lv_percent",
-    "vk_mv_percent", "vk_percent", "vkr_hv_percent", "vkr_lv_percent", "vkr_mv_percent",
-    "vkr_percent", "vm_from_pu", "vm_pu", "vm_to_pu", "vn_hv_kv", "vn_kv", "vn_lv_kv",
-    "vn_mv_kv", "voltage_ratio", "x0_ohm_per_km", "x_ohm", "x_ohm_per_km", "xdss_pu", "xft0_pu",
-    "xft_pu", "xtf0_pu", "xtf_pu", "z_ohm",
+    "q_a_mvar", "q_b_mvar", "q_c_mvar", "q_mvar", "qs_mvar", "qz_mvar", "r0_ohm_per_km", "r0x0_max",
+    "r0x0_min", "r_ohm", "r_ohm_per_km", "rdss_ohm", "reactive_capability_curve", "rft0_pu",
+    "rft_pu", "rtf0_pu", "rtf_pu", "rx", "rx_max", "rx_min", "s_sc_max_mva", "s_sc_min_mva",
+    "scaling", "shift_degree", "shift_lv_degree", "shift_mv_degree", "slack", "sn_hv_mva",
+    "sn_lv_mva", "sn_mv_mva", "sn_mva", "soc_percent", "step", "step_dependency_table",
+    "tap2_neutral", "tap2_pos", "tap_at_star_point", "tap_dependency_table",
+    "tap_dependent_impedance", "tap_max", "tap_min", "tap_neutral", "tap_phase_shifter", "tap_pos",
+    "tap_step_degree", "tap_step_percent", "to_bus", "va_degree", "vk0_hv_percent",
+    "vk0_lv_percent", "vk0_mv_percent", "vk0_percent", "vk_hv_percent", "vk_lv_percent",
+    "vk_mv_percent", "vk_percent", "vkr0_percent", "vkr_hv_percent", "vkr_lv_percent",
+    "vkr_mv_percent", "vkr_percent", "vm_from_pu", "vm_pu", "vm_to_pu", "vn_hv_kv", "vn_kv",
+    "vn_lv_kv", "vn_mv_kv", "voltage_ratio", "x0_ohm_per_km", "x0x_max", "x0x_min", "x_ohm",
+    "x_ohm_per_km", "xdss_pu", "xft0_pu", "xft_pu", "xtf0_pu", "xtf_pu", "z_ohm",
 ];
 
 #[rustfmt::skip]
@@ -258,13 +262,13 @@ pub struct Controller {
 /// The tables of a pandapower network.
 ///
 /// ```
-/// use gridflow::Grid;
+/// use gridflow::{Grid, Limits};
 /// use gridflow::pandapower::{Network, Options, Table};
 ///
 /// let bus = Table::new(vec![0.0, 1.0]).numbers("vn_kv", vec![0.4, 0.4]);
 /// let ext_grid = Table::new(vec![0.0]).numbers("bus", vec![0.0]);
 /// let net = Network::new(50.0).table("bus", bus).table("ext_grid", ext_grid);
-/// let grid = Grid::new(net.to_model(&Options::default())?)?;
+/// let grid = Grid::from_import(net.to_model(&Options::default())?, &Limits::default())?;
 /// # Ok::<(), gridflow::Error>(())
 /// ```
 #[derive(Clone, Debug, PartialEq)]
@@ -304,11 +308,12 @@ impl Network {
         read::network(text, limits)
     }
 
-    /// Convert the network.
+    /// Convert the network, with the values filled in where the network leaves them open
+    /// (see [`crate::Assumption`]).
     ///
     /// # Errors
     /// [`Error::Import`] with every element and value gridflow cannot represent.
-    pub fn to_model(&self, options: &Options) -> Result<Model, Error> {
+    pub fn to_model(&self, options: &Options) -> Result<Imported, Error> {
         convert::convert(self, *options)
     }
 }

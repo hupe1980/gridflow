@@ -2,6 +2,7 @@
 
 use super::WindingSide;
 use super::convert::{Converter, Numbers, Rows, Texts, id, shunt};
+use crate::math;
 use crate::model::{Line, Node, SequenceParameters, Side, Tap, Transformer, Winding};
 use crate::units::{Meters, Ohms, VoltAmperes, Volts, Watts};
 use num_complex::Complex64;
@@ -32,6 +33,9 @@ struct Arm {
     /// The table of its transformer's id.
     key: &'static str,
 }
+
+/// The zero-sequence short-circuit voltages of a three-winding transformer's sides.
+const ZERO_3W: [&str; 3] = ["vk0_hv_percent", "vk0_mv_percent", "vk0_lv_percent"];
 
 const ARMS: [Arm; 3] = [
     Arm {
@@ -153,7 +157,7 @@ impl ActingTap {
     fn ratio(&self) -> Complex64 {
         let step = self.percent / 100.0 * f64::from(self.pos - self.nom);
         let angle = self.degree.to_radians();
-        Complex64::new(1.0 + step * angle.cos(), step * angle.sin())
+        Complex64::new(1.0 + step * math::cos(angle), step * math::sin(angle))
     }
 
     /// Give the transformer the tap at its side `side`, of rated voltage `kv`.
@@ -344,9 +348,9 @@ impl<'a> Converter<'a> {
             // One step from the rated voltage to the row's.
             let (ratio, angle) = row?;
             let angle = angle.to_radians();
-            let added = Complex64::new(ratio * angle.cos() - 1.0, ratio * angle.sin());
-            let degree = added.im.atan2(added.re).to_degrees();
-            return Some(ActingTap { pos: 1, max: 1, percent: added.norm() * 100.0, degree, ..none });
+            let added = Complex64::new(ratio * math::cos(angle) - 1.0, ratio * math::sin(angle));
+            let degree = math::atan2(added.im, added.re).to_degrees();
+            return Some(ActingTap { pos: 1, max: 1, percent: math::abs(added) * 100.0, degree, ..none });
         }
         let kind = taps.kind.at(k);
         if taps.typed && kind.is_none() {
@@ -366,7 +370,7 @@ impl<'a> Converter<'a> {
                 );
                 return None;
             }
-            let ideal = if degree == 0.0 { (2.0 * half.asin()).to_degrees() } else { off * degree };
+            let ideal = if degree == 0.0 { (2.0 * math::asin(half)).to_degrees() } else { off * degree };
             return Some(ActingTap { ideal, ..none });
         }
         if let Some(kind) = kind.filter(|k| !matches!(*k, "Ratio" | "Symmetrical" | "Tabular")) {
@@ -429,6 +433,23 @@ impl<'a> Converter<'a> {
         number.map(|n| 30.0 * n as f64)
     }
 
+    /// A transformer's zero-sequence data, `(column, value, positive-sequence value)`: the model
+    /// takes the positive-sequence short-circuit voltage for both, so a blank or other value is
+    /// an assumption, by the first column that is.
+    fn zero_sequence_voltage(
+        &mut self,
+        (table, i): (&'static str, i64),
+        columns: &[(&'static str, f64, f64)],
+    ) {
+        let Some(&(column, value, positive)) = columns.iter().find(|(_, v, p)| v != p) else { return };
+        let part = if column.starts_with("vkr") { "real part" } else { "short-circuit voltage" };
+        let message = format!(
+            "{table} {i}: zero-sequence {part} {}; taken as the positive sequence's, {positive} %",
+            super::convert::stated(value)
+        );
+        self.assume((table, i), column, "zero_sequence", positive.to_string(), message);
+    }
+
     /// The windings, the clock number and the remaining phase shift of a two-winding
     /// transformer.
     fn windings(&mut self, i: i64, name: Option<&str>, shift: f64) -> Option<Windings> {
@@ -436,6 +457,12 @@ impl<'a> Converter<'a> {
             let shift = self.given_shift("trafo", i, "shift_degree", shift, None)?;
             let (number, rest) = split(shift, None);
             let hv = if number % 2 == 1 { Winding::D } else { Winding::Yn };
+            let group = format!("{}yn{number}", if hv == Winding::D { "D" } else { "YN" });
+            let message = format!(
+                "trafo {i}: no vector group; taken as {group} for a shift of {shift} degrees, as in \
+                 distribution grids (D on the high-voltage side for an odd clock number)"
+            );
+            self.assume(("trafo", i), "vector_group", "vector_group", group, message);
             return Some((hv, Winding::Yn, number as i8, rest));
         };
         let refuse = |c: &mut Self, field, message: String, fix| {
@@ -491,7 +518,17 @@ impl<'a> Converter<'a> {
         ];
         let (hv, sides) = parsed.unwrap_or_else(|| {
             let kind = |shift| if split(shift, None).0 % 2 == 1 { Winding::D } else { Winding::Yn };
-            (Winding::Yn, shifts.map(|s| (kind(s), None)))
+            let sides = shifts.map(|s| (kind(s), None));
+            let side = |(w, s): (Winding, f64)| {
+                format!("{}{}", if w == Winding::D { "d" } else { "yn" }, split(s, None).0)
+            };
+            let group = format!("YN0{}{}", side((sides[0].0, shifts[0])), side((sides[1].0, shifts[1])));
+            let message = format!(
+                "trafo3w {i}: no vector group; taken as {group} from the shifts of {} and {} degrees",
+                shifts[0], shifts[1]
+            );
+            self.assume(("trafo3w", i), "vector_group", "vector_group", group, message);
+            (Winding::Yn, sides)
         });
         let name = name.unwrap_or_default();
         let turn = i64::from(hv == Winding::D);
@@ -530,6 +567,7 @@ impl<'a> Converter<'a> {
         let (iron, i0) = (rows.numbers("pfe_kw", 0.0), rows.numbers("i0_percent", 0.0));
         let (shift, groups) = (rows.numbers("shift_degree", 0.0), rows.texts("vector_group"));
         let (parallel, derating) = (rows.numbers("parallel", 1.0), rows.numbers("df", 1.0));
+        let zero = [rows.numbers("vk0_percent", f64::NAN), rows.numbers("vkr0_percent", f64::NAN)];
         let station = rows.flags("power_station_unit", false);
         let service = rows.flags("in_service", true);
         let taps = Taps::new("trafo", rows, self.rows("trafo_characteristic_table"));
@@ -542,6 +580,11 @@ impl<'a> Converter<'a> {
                 }
                 let [hv, lv, sn, vn_hv, vn_lv, vk_rated, vkr_rated] = values.map(|(_, v)| v);
                 let windings = c.windings(i, groups.at(k), shift.at(k));
+                let [vk0, vkr0] = zero.each_ref().map(|z| z.at(k));
+                c.zero_sequence_voltage(
+                    ("trafo", i),
+                    &[("vk0_percent", vk0, vk_rated), ("vkr0_percent", vkr0, vkr_rated)],
+                );
                 let row = c.tap_row(&taps, (k, i), ["vk_percent", "vkr_percent"]);
                 let tap = if c.fault.is_some() {
                     None
@@ -626,6 +669,7 @@ impl<'a> Converter<'a> {
         let (groups, sided) = (rows.texts("vector_group"), rows.texts("loss_side"));
         let at_star = rows.flags("tap_at_star_point", false);
         let service = rows.flags("in_service", true);
+        let zero = ZERO_3W.map(|n| rows.numbers(n, f64::NAN));
         let taps = Taps::new("trafo3w", rows, self.rows("trafo_characteristic_table"));
         for (k, i) in self.indices(rows) {
             let on = service.on(k);
@@ -635,6 +679,13 @@ impl<'a> Converter<'a> {
                     return None;
                 }
                 let windings = c.windings_3w(i, groups.at(k), shifts.map(|s| s.at(k)));
+                let given: Vec<_> = ZERO_3W
+                    .iter()
+                    .zip(&zero)
+                    .zip(&values)
+                    .map(|((n, z), arm)| (*n, z.at(k), arm[3].1))
+                    .collect();
+                c.zero_sequence_voltage(("trafo3w", i), &given);
                 let names = ARMS.map(|a| [a.vk, a.vkr]);
                 let [[a, b], [d, e], [f, g]] = names;
                 let row = c.tap_row(&taps, (k, i), [a, b, d, e, f, g]);
@@ -679,8 +730,8 @@ impl<'a> Converter<'a> {
                 if let Some(tap) = tap.as_mut().filter(|t| at_star.on(k) && t.percent != 0.0) {
                     // The same ratio and angle by the turns on the star node's side.
                     let ratio = tap.ratio();
-                    v_star = vn_hv / ratio.norm();
-                    (tap.percent, tap.ideal) = (0.0, ratio.arg().to_degrees());
+                    v_star = vn_hv / math::abs(ratio);
+                    (tap.percent, tap.ideal) = (0.0, math::arg(ratio).to_degrees());
                 }
                 let here = arm.side == losses;
                 let p0 = if here { iron.or(k, 0.0) * 1e3 } else { 0.0 };
@@ -705,7 +756,7 @@ impl<'a> Converter<'a> {
                 let mut t = blank(id(arm.key, i), from, to, windings);
                 let (u1, u2) = if hv { (vn_hv, v_star) } else { (v_star, vn) };
                 (t.u1, t.u2, t.sn) = (Volts(u1 * 1e3), Volts(u2 * 1e3), VoltAmperes(rating * 1e6));
-                (t.uk, t.pk) = (resistance.hypot(reactance), Watts(resistance * rating * 1e6));
+                (t.uk, t.pk) = (math::hypot(resistance, reactance), Watts(resistance * rating * 1e6));
                 (t.p0, t.i0) = (Watts(p0), no_load);
                 (t.from_status, t.to_status) = if hv { (end, on) } else { (on, end) };
                 if let Some(tap) = tap {

@@ -20,6 +20,7 @@
 //! The reported capacity is the feasible end of the bracket.
 
 use crate::error::{Error, Problem};
+use crate::math;
 use crate::model::{ElementKind, Id, Load, LoadModel, Model, PowerSpec, Terminal};
 use crate::results::NodeTable;
 use crate::solve::Options;
@@ -224,7 +225,7 @@ impl Limits<'_> {
     /// Phase voltage per unit of row `row`: to the neutral where the node has one.
     fn voltage(&self, voltage: &[Complex64], row: usize, neutral: Option<usize>) -> f64 {
         let v = voltage[row] - neutral.map_or(Complex64::new(0.0, 0.0), |n| voltage[n]);
-        v.norm() / self.row_base[row]
+        math::abs(v) / self.row_base[row]
     }
 
     /// The binding constraint of one state: node voltages (V, in the rows of the nodes table)
@@ -448,7 +449,8 @@ pub(crate) fn hosting_capacity(grid: &Grid, options: &HostingOptions) -> Result<
         .filter(|(_, node)| energized.get(node).copied().unwrap_or(false))
         .map(|(k, &node)| {
             let u_n = model.nodes.iter().find(|n| n.id == node).map_or(400.0, |n| n.u_rated.0);
-            let first = 1e4 * (u_n / 400.0).powi(2) * if options.phase.is_some() { 1.0 / 3.0 } else { 1.0 };
+            let first =
+                1e4 * math::powi(u_n / 400.0, 2) * if options.phase.is_some() { 1.0 / 3.0 } else { 1.0 };
             (node, first_id + k as Id, first)
         })
         .collect();
@@ -722,6 +724,7 @@ pub(crate) fn site_problems(model: &Model, nodes: Option<&[Id]>, phase: Option<T
 #[cfg(test)]
 mod tests {
     use super::{Binding, Limit, MAX_ROUNDS, Margins, Search};
+    use crate::math;
     use crate::{Batch, Grid, Options, Profile};
 
     /// The search closes at the tolerance around the root within the round limit, also on
@@ -734,8 +737,8 @@ mod tests {
             ("linear", |p, r| [0.05 * (1.0 - p / r), f64::INFINITY, f64::INFINITY, f64::INFINITY]),
             ("cliff", |p, r| [if p <= r { 0.05 } else { -1.0 }, f64::INFINITY, f64::INFINITY, f64::INFINITY]),
             ("kink", |p, r| [0.05 * (1.0 - p / (3.0 * r)), f64::INFINITY, f64::INFINITY, 1.0 - p / r]),
-            ("flat_elsewhere", |p, r| [f64::INFINITY, 0.02, f64::INFINITY, 1.0 - (p / r).powi(2)]),
-            ("quadratic", |p, r| [1.0 - (p / r).powi(2), f64::INFINITY, f64::INFINITY, f64::INFINITY]),
+            ("flat_elsewhere", |p, r| [f64::INFINITY, 0.02, f64::INFINITY, 1.0 - math::powi(p / r, 2)]),
+            ("quadratic", |p, r| [1.0 - math::powi(p / r, 2), f64::INFINITY, f64::INFINITY, f64::INFINITY]),
         ];
         for (name, m) in shapes {
             for (root, cap, tol) in

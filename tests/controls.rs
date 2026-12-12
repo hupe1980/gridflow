@@ -1,5 +1,8 @@
 //! Grid-code control of generators: fixed cos φ, cos φ(P), Q(U), P(U).
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::model::{Control, Excitation, Model};

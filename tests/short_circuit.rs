@@ -1,6 +1,9 @@
 //! Short-circuit currents against the formulas of IEC 60909-0 and hand calculations of the
 //! fault loop.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 use gridflow::model::{Connection, Load, Model};
 use gridflow::units::{Vars, VoltAmperes, Volts, Watts};
 use gridflow::{

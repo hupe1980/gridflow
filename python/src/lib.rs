@@ -608,7 +608,7 @@ mod _native {
             let options = pandapower::Options { enforce_q_lims, ..Default::default() };
             simbench_network(py, &tables)?
                 .to_model(&options)
-                .and_then(RsGrid::new)
+                .and_then(|imported| RsGrid::from_import(imported, &Limits::default()))
                 .map(Grid)
                 .map_err(|e| to_py(py, &e))
         }
@@ -649,7 +649,22 @@ mod _native {
             };
             let options = pandapower::Options { enforce_q_lims, tap_control, purpose };
             let net = network(f_hz, tables, controllers);
-            net.to_model(&options).and_then(RsGrid::new).map(Grid).map_err(|e| to_py(py, &e))
+            net.to_model(&options)
+                .and_then(|imported| RsGrid::from_import(imported, &Limits::default()))
+                .map(Grid)
+                .map_err(|e| to_py(py, &e))
+        }
+
+        /// What the import filled in: table, index, field, rule, value, message.
+        #[allow(clippy::type_complexity)]
+        fn assumptions(
+            &self,
+        ) -> Vec<(&'static str, Option<i64>, Option<&'static str>, &'static str, String, String)> {
+            self.0
+                .assumptions()
+                .iter()
+                .map(|a| (a.table, a.index, a.field, a.rule, a.value.clone(), a.message.clone()))
+                .collect()
         }
 
         fn to_json(&self) -> String {

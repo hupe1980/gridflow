@@ -65,9 +65,8 @@ builds on this. State estimation keeps the grid's topology and refuses branch pr
 - `taps(k)`: the tap position of every regulator in scenario `k`.
 
 A scenario that failed is NaN throughout. Results are bitwise identical for any
-`Options::threads` with one build on one system. Between systems (Linux, macOS, Windows,
-WebAssembly) the last digits may differ, far below the tolerance, because sines and cosines come
-from the system: compare results with a tolerance, not bit for bit.
+`Options::threads` and on every platform, WebAssembly included ([reproducible
+results](@/docs/methods.md#reproducible-results)).
 
 ## Python
 

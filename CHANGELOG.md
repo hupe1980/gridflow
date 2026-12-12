@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0 (2026-12-12)
+
+The same bits on every platform, and imports that say what they assumed.
+
+- Results are bitwise identical on Linux, macOS, Windows (x86-64 and ARM) and WebAssembly: sines,
+  cosines, exponentials and powers come from one portable implementation (the `libm` crate) instead of
+  the system's. A test pins the bits natively and in WebAssembly; clippy refuses the system functions.
+- `Grid::assumptions` (Python `Grid.assumptions`): what a pandapower or SimBench import filled in where
+  the file leaves a value open, by table, row, field (`None` where the file has no column), rule and
+  value: a transformer's vector group, an external grid's short-circuit power, zero-sequence data that
+  is blank or that the model cannot hold, a blank SimBench `tappos`. The command line prints them to
+  stderr, one line per kind; `--quiet` leaves them out.
+- `Grid::from_import` and `Grid::from_simbench_csv_with`.
+- pandapower `x0x_max` and `r0x0_max` (`_min` for minimum currents) set an external grid's
+  zero-sequence impedance; without them it is the positive sequence's, as before.
+- Changed: `pandapower::Network::to_model` and `simbench::Network::to_model` return `Imported` (model
+  and assumptions); `Grid::from_import` builds the grid from it.
+- Fixed: SimBench messages named the element twice (`Storage "Bat": storage 0: …`).
+
 ## 0.11.0 (2026-12-11)
 
 pandapower and SimBench files in Rust, line parameters per scenario, and large switched grids up to

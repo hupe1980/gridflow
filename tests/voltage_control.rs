@@ -1,6 +1,9 @@
 //! Generators that hold a voltage: set points, reactive limits, sharing, and every study on
 //! grids that have them.
 
+// Checks against tolerances: the platform's functions are fine here.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use gridflow::model::{Control, Model, PowerSpec};
