@@ -1,7 +1,7 @@
 {
   "nodes": 1000,
   "scenarios": 8760,
-  "gridflow": "0.11.0",
+  "gridflow": "0.13.0",
   "power_grid_model": "1.13.253",
   "machine": {
     "system": "Darwin",
@@ -12,59 +12,59 @@
   },
   "seconds": {
     "single": {
-      "gridflow": 0.0004708955530077219,
-      "pgm_newton": 0.0005898539675399661,
-      "pgm_iterative_current": 0.000541583402082324
+      "gridflow": 0.00047516648191958666,
+      "pgm_newton": 0.0005934169748798013,
+      "pgm_iterative_current": 0.0005458125378936529
     },
     "batch_1_thread": {
-      "gridflow": 0.6406662499066442,
-      "pgm_newton": 2.9809887919109315,
-      "pgm_iterative_current": 2.3852242089342326
+      "gridflow": 0.5666481670923531,
+      "pgm_newton": 2.96639620908536,
+      "pgm_iterative_current": 2.3564618749078363
     },
     "batch_all_threads": {
-      "gridflow": 0.11092883301898837,
-      "pgm_newton": 0.3012139170896262,
-      "pgm_iterative_current": 0.2526713749393821
+      "gridflow": 0.10543291689828038,
+      "pgm_newton": 0.3152636250015348,
+      "pgm_iterative_current": 0.2651188331656158
     },
     "batch_q_u": {
-      "gridflow": 0.1872091661207378
+      "gridflow": 0.16934270807541907
     },
     "batch_taps": {
-      "gridflow": 0.21187412505969405,
-      "pgm_newton": 0.577698125038296,
-      "pgm_iterative_current": 0.5302087089512497
+      "gridflow": 0.2073092081118375,
+      "pgm_newton": 0.610651875147596,
+      "pgm_iterative_current": 0.5595805000048131
     },
     "estimate": {
-      "gridflow": 0.0012626665411517024,
-      "pgm_newton": 0.0011840414954349399,
-      "pgm_iterative_linear": 0.0009641249198466539
+      "gridflow": 0.0012376870727166533,
+      "pgm_newton": 0.0014136249665170908,
+      "pgm_iterative_linear": 0.0009212079457938671
     },
     "estimate_batch": {
-      "gridflow": 0.4902035831473768,
-      "pgm_newton": 0.8170605411287397,
-      "pgm_iterative_linear": 0.5318113749381155
+      "gridflow": 0.5166882080957294,
+      "pgm_newton": 0.9155171250458807,
+      "pgm_iterative_linear": 0.5886864999774843
     },
     "short_circuit": {
-      "gridflow": 0.005911957938224077,
-      "pgm": 0.01564549980685115
+      "gridflow": 0.005870457971468568,
+      "pgm": 0.01801858306862414
     },
     "short_circuit_converters": {
-      "gridflow_1_thread": 0.16198220802471042,
-      "gridflow": 0.020034000044688582
+      "gridflow_1_thread": 0.1592520831618458,
+      "gridflow": 0.0206451250705868
     },
     "hosting_capacity": {
-      "gridflow": 0.09456891682930291
+      "gridflow": 0.09078583400696516
     },
     "contingencies": {
-      "gridflow": 0.05086533399298787,
-      "pgm_newton": 0.05859029199928045,
-      "pgm_iterative_current": 0.05991820804774761
+      "gridflow": 0.05577691597864032,
+      "pgm_newton": 0.06484758295118809,
+      "pgm_iterative_current": 0.06301624979823828
     },
     "envelopes": {
-      "gridflow": 3.173622665926814
+      "gridflow": 3.0021136249415576
     },
     "sensitivities": {
-      "gridflow": 0.013350417139008641
+      "gridflow": 0.012323125032708049
     }
   },
   "pandapower": {
@@ -74,17 +74,17 @@
     "pandapower": "3.5.6",
     "seconds": {
       "runpp": {
-        "gridflow": 0.002503728959709406,
-        "pandapower": 0.008692708564922214
+        "gridflow": 0.0025069169932976365,
+        "pandapower": 0.008887604461051524
       },
       "calc_sc": {
-        "gridflow": 0.004366083419881761,
-        "pandapower": 0.0249588955193758
+        "gridflow": 0.004388124914839864,
+        "pandapower": 0.025911603937856853
       },
       "year": {
-        "gridflow_1_thread": 0.13670224999077618,
-        "gridflow": 0.01835529087111354,
-        "pandapower": 76.31298050004989
+        "gridflow_1_thread": 0.12156033306382596,
+        "gridflow": 0.017650665948167443,
+        "pandapower": 78.28201145795174
       }
     }
   },
@@ -95,17 +95,17 @@
     "pandapower_steps": 876,
     "seconds": {
       "runpp": {
-        "gridflow": 0.003550667082890868,
-        "pandapower": 0.009772083489224315
+        "gridflow": 0.0035919160582125187,
+        "pandapower": 0.01028122950810939
       },
       "runpp_limits": {
-        "gridflow": 0.004394166520796716,
-        "pandapower": 0.011560208513401449
+        "gridflow": 0.004520250018686056,
+        "pandapower": 0.012032332946546376
       },
       "year": {
-        "gridflow_1_thread": 4.113867333158851,
-        "gridflow": 0.4302229171153158,
-        "pandapower": 104.50598333962262
+        "gridflow_1_thread": 4.161268707830459,
+        "gridflow": 0.4594524169806391,
+        "pandapower": 108.81197666982189
       }
     }
   },
@@ -117,9 +117,9 @@
     "steps": 35136,
     "week": 672,
     "seconds": {
-      "gridflow_1_thread": 1.7934026669245213,
-      "gridflow": 0.6382268751040101,
-      "pandapower": 186.1357551415983
+      "gridflow_1_thread": 1.7932114999275655,
+      "gridflow": 0.6702395409811288,
+      "pandapower": 192.68256053521432
     }
   }
 }
