@@ -10,6 +10,21 @@ use num_complex::Complex64;
 use std::collections::BTreeMap;
 
 /// Node voltages: one row per node terminal (asymmetric) or per node (symmetric, phase a).
+///
+/// Every voltage is against earth. The row of a node's neutral is therefore how far the
+/// neutral has risen; [`NodeTable::u_neutral_pu`] gives the phases against the neutral.
+///
+/// ```
+/// use gridflow::{FourWire, Grid, Options, Terminal, model::Impedance};
+///
+/// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?
+///     .four_wire(&FourWire::new(Some(Impedance::ohm(10.0))))?;
+/// let solution = grid.solve(&Options::default())?;
+/// let nodes = solution.nodes();
+/// let rise = (0..nodes.len()).filter(|&r| nodes.terminal[r] == Terminal::N).map(|r| nodes.u()[r]).fold(0.0, f64::max);
+/// println!("the neutral rises to {rise:.2} V");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeTable {
     /// Node id.
@@ -319,7 +334,7 @@ impl Solution {
 ///
 /// The keys hold one entry per row of [`NodeTable`], in its order. `voltage` is
 /// scenario-major: entry `k * rows + r` belongs to scenario `k` and row `r`. A scenario that
-/// failed is NaN throughout.
+/// failed is NaN throughout. As in [`NodeTable`], a neutral's row is its voltage to earth.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BatchNodes {
     /// Node id, one per row.

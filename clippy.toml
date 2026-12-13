@@ -2,7 +2,7 @@ allow-indexing-slicing-in-tests = true
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
-doc-valid-idents = ["SimBench", ".."]
+doc-valid-idents = ["SimBench", "OpenDSS", ".."]
 
 # Elementary functions come from src/math.rs: the platform's differ in the last bit.
 disallowed-methods = [

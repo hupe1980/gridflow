@@ -672,6 +672,27 @@ mod _native {
             self.0.to_json()
         }
 
+        /// The grid with its low-voltage part four-wire: earthing impedances as (R, X) in ohms.
+        fn four_wire(
+            &self,
+            py: Python<'_>,
+            customer: Option<(f64, f64)>,
+            substation: (f64, f64),
+            earth_resistivity_ohm_m: f64,
+            neutral_ratio: Vec<(i64, f64)>,
+        ) -> PyResult<Grid> {
+            let z = |(r, x): (f64, f64)| {
+                gridflow::model::Impedance::new(gridflow::units::Ohms(r), gridflow::units::Ohms(x))
+            };
+            let options = gridflow::FourWire {
+                customer: customer.map(z),
+                substation: z(substation),
+                earth_resistivity_ohm_m,
+                neutral_ratio: neutral_ratio.into_iter().collect(),
+            };
+            self.0.four_wire(&options).map(Grid).map_err(|e| to_py(py, &e))
+        }
+
         fn element_count(&self) -> usize {
             self.0.model().element_count()
         }

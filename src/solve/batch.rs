@@ -162,7 +162,8 @@ impl BranchProfile {
 
 /// The parameters of a line over the scenarios of a [`Batch`]: one value per scenario for each
 /// field given. A field left `None` keeps the grid's value in every scenario; a NaN keeps it
-/// in that scenario. For a line given by sequence parameters.
+/// in that scenario. For a line given by sequence parameters; on one with a [`Neutral`](crate::model::Neutral)
+/// the positive-sequence values re-derive its conductors, and zero-sequence values are refused.
 ///
 /// ```
 /// use gridflow::{Batch, LineProfile};
@@ -1246,6 +1247,17 @@ fn resolved_lines(model: &Model, batch: &Batch, problems: &mut Vec<Problem>) -> 
                 "matrix_line",
                 format!("line {id} is given by matrices"),
                 "give parameters of lines with sequence parameters",
+            );
+            continue;
+        }
+        if line.sequence.as_ref().is_some_and(|s| s.neutral.is_some())
+            && (profile.r0_ohm.is_some() || profile.x0_ohm.is_some() || profile.c0_f.is_some())
+        {
+            problem(
+                "r0_ohm",
+                "neutral_line",
+                format!("line {id} has a neutral, which takes the place of the zero sequence"),
+                "give r1, x1, c1 and the rating of a line with a neutral",
             );
             continue;
         }

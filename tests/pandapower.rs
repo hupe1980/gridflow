@@ -318,6 +318,9 @@ fn what_a_network_leaves_open_is_listed() {
         ]
     );
     assert_eq!(grid.model().sources[0].z01_ratio, 1.5);
+    // A four-wire build keeps them, its own after.
+    let four = grid.four_wire(&gridflow::FourWire::new(None)).unwrap();
+    assert_eq!(four.assumptions()[..grid.assumptions().len()], *grid.assumptions());
 
     // Everything given: nothing assumed, the zero sequence of the source read.
     let given = frame(

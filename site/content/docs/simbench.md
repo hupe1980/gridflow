@@ -87,12 +87,31 @@ where SimBench has one:
 
 ```text
 $ gridflow solve 1-LV-rural1--0-sw
-gridflow: the import assumed:
+gridflow: assumed:
   - Transformer "LV1.101 Trafo 1": no vector group; taken as Dyn5 … [vector_group]
   - Transformer "LV1.101 Trafo 1": zero-sequence short-circuit voltage is blank; … [zero_sequence]
   - ExternalNet "MV1.101 Grid": short-circuit power is blank; taken as 10 GVA with R/X 0.1 [short_circuit_power]
   - ExternalNet "MV1.101 Grid": X0/X1 is blank; taken as 1, Z0 = Z1 [zero_sequence]
 ```
+
+## Four-wire
+
+SimBench's lines carry no zero-sequence data and its nodes are three-wire, so an unbalanced
+solve of the grid as read has no return path to work with and the neutral's rise stays hidden.
+`four_wire` builds the low-voltage part with a neutral in every NAYY 4×… cable (four equal
+cores), the transformer's star point on it and the earthing you state at the customers
+([grid model](@/docs/model.md#four-wire-low-voltage-grids)):
+
+```python
+grid = gridflow.load("1-LV-rural2--0-sw").four_wire(10.0)   # 10 Ω at each customer
+nodes = grid.solve().nodes
+nodes["u"][nodes["terminal"] == "n"].max()                   # how far the neutral rises, V
+```
+
+With a 3.7 kW wallbox on one phase at every customer of `1-LV-rural2--0-sw`, the lowest voltage
+is 0.973 pu balanced and 0.930, 0.928 and 0.925 pu phase to neutral four-wire with 0, 10 and
+100 Ω at the customers; the neutral rises by up to 4.7 V at 10 Ω (`uv run --project oracle
+python oracle/four_wire.py --simbench` prints every SimBench low-voltage grid).
 
 ## What is refused
 

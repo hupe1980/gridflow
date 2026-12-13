@@ -273,6 +273,7 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<(Model, Vec<VoltageRe
                         x0: row.opt_f64("x0")?.map(Ohms),
                         c0: Farads(row.opt_f64("c0")?.unwrap_or(0.0)),
                         tan0: row.opt_f64("tan0")?.unwrap_or(0.0),
+                        neutral: None,
                     };
                     let mut line = Line::with_sequence(
                         row.int("id")?,

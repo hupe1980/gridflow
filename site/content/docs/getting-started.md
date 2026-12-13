@@ -125,7 +125,8 @@ The [command line](@/docs/cli.md) guide lists every command and option.
 
 `u_pu` is the voltage magnitude over the node's phase-to-earth base `U_n/√3`. `u_neutral_pu` is the
 phase-to-neutral voltage over the same base, as EN 50160 judges four-wire grids; it equals `u_pu` at
-a node without a neutral and is NaN on the neutral's own row. Loading is
+a node without a neutral and is NaN on the neutral's own row, whose `u` and `u_pu` are how far the
+neutral has risen against earth (`nodes["u"][nodes["terminal"] == "n"].max()`). Loading is
 the largest conductor current over `i_rated_a` for lines, and for transformers the largest
 phase current over the rated current `sn_va/(√3·u_v)` of its side. A solution also reports the method that converged, its
 iterations and the largest voltage change of each iteration.

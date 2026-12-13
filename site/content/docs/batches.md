@@ -85,6 +85,8 @@ result = grid.solve_batch({"loads": {"id": [40], "p_w": p, "q_var": p * 0.2}})
 
 result.ok                    # array([ True,  True,  True])
 result.nodes["u_pu"]         # shape (3, 3): scenarios × node rows; also u_neutral_pu, voltage
+n = result.nodes["terminal"] == "n"
+(result.nodes["u_pu"][:, n] * result.nodes["base"][n]).max(axis=1)   # neutral rise per scenario, V
 result.branches["loading"]   # shape (3, 2): scenarios × branches, NaN where a scenario failed
 result.appliances["p"]       # shape (3, 2): scenarios × appliances; also q, curtailed, limited
 result.losses                # shape (3,): watts per scenario
@@ -138,6 +140,9 @@ let result = grid.solve_batch(Batch::new(2).line(line), &Options::default())?;
 Every scenario equals a grid built with its values. Scenarios with the same values share one
 network, and ratings alone need no new network. Line profiles combine with loads and switching, and
 apply in envelopes; state estimation and simulations refuse them, and so do lines given as matrices.
+On a line with a [neutral](@/docs/model.md#four-wire-low-voltage-grids) the positive sequence
+re-derives its four cores, so cable variants work four-wire too; zero-sequence values are refused
+there.
 
 Another transformer is a matter of switching: put one per type between the same nodes and close one of
 them per scenario.

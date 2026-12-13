@@ -55,8 +55,10 @@ fn invalid(id: i64, field: &'static str, rule: &'static str, message: &str, fix:
 
 /// The stamp of a line; `None` when both ends are open or not energized.
 pub(crate) fn line(pins: &Pins<'_>, l: &Line, frequency: f64) -> Result<Option<SiStamp>, Error> {
+    const FOUR: [Terminal; 4] = [Terminal::A, Terminal::B, Terminal::C, Terminal::N];
     let omega = 2.0 * PI * frequency;
     let conductors: &[Terminal] = match (&l.sequence, &l.matrix) {
+        (Some(s), _) if s.neutral.is_some() => &FOUR,
         (Some(_), _) => &Terminal::PHASES,
         (None, Some(m)) => &m.conductors,
         (None, None) => return Ok(None),
@@ -77,18 +79,40 @@ pub(crate) fn line(pins: &Pins<'_>, l: &Line, frequency: f64) -> Result<Option<S
             }
             return Ok(stamp(pins, l, &[Terminal::A], y, earth, Ties::All));
         }
-        let (Some(r0), Some(x0)) = (s.r0, s.x0) else {
-            return Err(invalid(
-                l.id,
-                "sequence.r0_ohm",
-                "missing_zero_sequence",
-                "an asymmetric calculation needs the zero-sequence impedance",
-                "give r0_ohm and x0_ohm, or solve symmetric",
-            ));
-        };
-        let z0 = C::new(r0.0, x0.0);
-        let y0 = omega * s.c0.0 * (s.tan0 + J);
-        (from_sequence(3, z1, z0), from_sequence(3, y1, y0))
+        if let Some(neutral) = s.neutral {
+            let length = l.length.map_or(f64::NAN, |m| m.0);
+            let Some(z) = crate::carson::four_core(
+                s.r1.0 / length,
+                s.x1.0 / length,
+                neutral.ratio,
+                neutral.earth_resistivity_ohm_m,
+                frequency,
+            ) else {
+                return Err(invalid(
+                    l.id,
+                    "sequence.neutral",
+                    "out_of_range",
+                    "the conductor matrix of the line with its neutral is not finite",
+                    "give a positive length_m and r1_ohm and a finite x1_ohm",
+                ));
+            };
+            let z = Dense::from_fn(4, 4, |i, j| z.get(i * 4 + j).copied().unwrap_or_default() * length);
+            let ysh = Dense::from_fn(4, 4, |i, j| if i == j && i < 3 { y1 } else { C::new(0.0, 0.0) });
+            (z, ysh)
+        } else {
+            let (Some(r0), Some(x0)) = (s.r0, s.x0) else {
+                return Err(invalid(
+                    l.id,
+                    "sequence.r0_ohm",
+                    "missing_zero_sequence",
+                    "an asymmetric calculation needs the zero-sequence impedance",
+                    "give r0_ohm and x0_ohm, or solve symmetric",
+                ));
+            };
+            let z0 = C::new(r0.0, x0.0);
+            let y0 = omega * s.c0.0 * (s.tan0 + J);
+            (from_sequence(3, z1, z0), from_sequence(3, y1, y0))
+        }
     } else if let Some(m) = &l.matrix {
         let n = m.conductors.len();
         let get = |mat: &Vec<Vec<f64>>, i: usize, j: usize| {

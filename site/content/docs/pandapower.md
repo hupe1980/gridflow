@@ -315,6 +315,9 @@ for a in grid.assumptions:
     print(a["table"], a["index"], a["rule"], a["message"])
 ```
 
+A low-voltage network becomes four-wire (a neutral in every cable, earthed at the transformer and the
+customers) with `grid.four_wire(customer_earthing_ohm)`; see [grid model](@/docs/model.md#four-wire-low-voltage-grids).
+
 ## What is refused, by name
 
 Every in-service element or value that gridflow would compute differently is refused, all at

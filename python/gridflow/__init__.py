@@ -70,11 +70,12 @@ Cooling = Literal["distribution", "onan", "onaf", "of", "od"]
 
 
 class Assumption(TypedDict):
-    """A value an import filled in where the file left it open: ``table`` and ``index`` (the
-    pandapower index, or the SimBench row from 0) as in the file, the ``field`` left open (None
-    when the file has no column for it), a
+    """A value an import or :meth:`Grid.four_wire` filled in where nothing stated it: ``table``
+    and ``index`` (the pandapower index, the SimBench row from 0, or ``lines`` and the line id of
+    the four-wire build), the ``field`` left open (None when the file has no column for it), a
     stable ``rule`` (``vector_group``, ``short_circuit_power``, ``zero_sequence``,
-    ``tap_position``), the ``value`` taken as text and a ``message`` that says why."""
+    ``tap_position``, ``neutral_conductor``), the ``value`` taken as text and a ``message`` that
+    says why."""
 
     table: str
     index: int | None
@@ -742,8 +743,8 @@ class Grid:
     @property
     def assumptions(self) -> list[Assumption]:
         """The values a pandapower or SimBench import filled in where the file left them open,
-        such as a transformer's vector group, in the order of the file's tables and rows; empty
-        for other grids.
+        such as a transformer's vector group, in the order of the file's tables and rows, then
+        those of :meth:`four_wire`; empty for other grids.
 
             >>> for a in gridflow.load("1-LV-rural1--0-sw").assumptions:  # doctest: +SKIP
             ...     print(a["message"])
@@ -757,6 +758,39 @@ class Grid:
     def to_json(self) -> str:
         """The grid as gridflow JSON: the values, without the assumptions."""
         return self._native.to_json()
+
+    def four_wire(
+        self,
+        customer_earthing_ohm: float | complex | None,
+        *,
+        substation_earthing_ohm: float | complex = 0.0,
+        earth_resistivity_ohm_m: float = 100.0,
+        neutral_ratio: Mapping[int, float] | None = None,
+    ) -> Grid:
+        """The grid with its low-voltage part (nodes at or below 1 kV) four-wire, TN-C-S: a
+        neutral in every node and line, the transformer's star point on it, earthed at the
+        substation and through ``customer_earthing_ohm`` at every node with a load or generator
+        (``None``: at the substation only). A complex value is R + jX. Lines get a neutral as
+        large as a phase unless ``neutral_ratio`` gives its cross-section over a phase's by line
+        id; each one taken is listed in :attr:`assumptions`.
+
+            >>> grid = gridflow.load("1-LV-rural1--0-sw").four_wire(10.0)  # doctest: +SKIP
+            >>> nodes = grid.solve().nodes
+            >>> nodes["u"][nodes["terminal"] == "n"].max()  # how far the neutral rises, in volts
+        """
+
+        def z(value: float | complex) -> tuple[float, float]:
+            value = complex(value)
+            return (value.real, value.imag)
+
+        return Grid(
+            self._native.four_wire(
+                None if customer_earthing_ohm is None else z(customer_earthing_ohm),
+                z(substation_earthing_ohm),
+                float(earth_resistivity_ohm_m),
+                [(int(k), float(v)) for k, v in (neutral_ratio or {}).items()],
+            )
+        )
 
     def solve(
         self,

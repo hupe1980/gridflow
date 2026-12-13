@@ -40,6 +40,7 @@ with unequal per-phase values or on fewer than three phases.
 |---|---|---|
 | Line, sequence values | pi model; phase matrix self `(2·z₁ + z₀)/3`, mutual `(z₀ − z₁)/3` | Fortescue 1918; Kersting 2017, *Distribution System Modeling and Analysis*, 4th ed., §6.3–6.4 |
 | Line, matrices | pi model over the given conductors, neutral kept | Kersting 2017, §6.4 |
+| Line with a neutral | pi model over a, b, c, n of the [four-core cable](#four-core-cables) of the given positive sequence | Carson 1926; Kersting 2017, §4.1.4 |
 | Transformer | per-phase units from `uk`, `pk`, `i0`, `p0`; magnetising branch split over both sides; windings paired by the clock number; off-nominal tap as a ratio; [phase shift](#phase-shift) | Chen, Chen & Lu 1991, IEEE TPWRD 6(1); Kersting 2017, ch. 8; Grainger & Stevenson 1994, §2.6, §2.9 |
 | Source | ideal three-phase voltage behind `z = U_n²/S_k` (R/X and Z₀/Z₁ as given), star point earthed | IEC 60909-0:2016, §6.2 |
 | Load, generator | ZIP: `I = conj(S_n)·(|u|/u_n)^k / ū`, k = 0, 1, 2; wye per phase, delta per phase pair | IEEE Task Force on Load Representation 1993, IEEE TPWRS 8(2) |
@@ -50,6 +51,34 @@ Fixed cos φ and cos φ(P) depend on the active power only and set the reactive 
 per scenario. Q(U) and P(U) are part of the equations both solvers solve: each iteration
 evaluates the characteristic at the current voltage, so a converged result lies on it.
 There is no outer control loop and no damping factor to tune.
+
+### Four-core cables
+
+A line given by sequence values with a `neutral` becomes the four-core cable whose phases have
+exactly the given `z₁ = r₁ + j·x₁` per metre, by Carson's equations with earth return truncated
+to their first terms (Carson 1926, *Wave propagation in overhead wires with ground return*, Bell
+System Technical Journal 5(4); Kersting 2017, §4.1.4):
+
+```text
+z_ii = r_i + ωμ₀/8 + j·(ωμ₀/2π)·ln(D_e/GMR_i)
+z_ij =       ωμ₀/8 + j·(ωμ₀/2π)·ln(D_e/D_ij)        D_e = 2·e^(1/2 − γ)·√(ρ/(ωμ₀)) ≈ 658.9·√(ρ/f) m
+```
+
+The phase conductor is a round aluminium conductor of the cross-section `r₁` implies
+(0.028264 Ω·mm²/m, IEC 60889), `GMR = e^(−1/4)·radius`; the four cores sit at the corners of a
+square in the order a, b, c, n, whose side makes the phases' geometric mean distance give
+`x₁` exactly; the neutral has `ratio` times a phase's cross-section. For NAYY 4×150 SE
+(0.2067 + j0.0804 Ω/km) this gives 137 mm² and a core spacing of 16.5 mm, the cable's own
+dimensions. The arrangement is untransposed, as a real four-core cable is: a phase beside the
+neutral couples more than the one across. Only the absolute size is assumed, and it enters
+every element alike as the impedance of the earth return: a copper conductor taken as aluminium
+changes that term by about 2 %. Sector-shaped cores and eddy currents change a cable's matrix by
+a few percent (Urquhart & Thomson 2015, IET Generation, Transmission & Distribution 9(16));
+`MatrixParameters::from_geometry` takes measured positions and radii instead.
+
+At 50 Hz and 100 Ω·m the truncated series differs from the full one by 0.03 % for conductors
+0.7 m from the earth's surface and 0.3 % at 8 m (OpenDSS `FullCarson`); it agrees with OpenDSS's
+`Carson` matrices within 1e-4 ([verification](@/docs/verification.md)).
 
 ### Zigzag windings
 

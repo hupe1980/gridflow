@@ -6,14 +6,15 @@
     gridflow hosting-capacity grid.json --max-change 0.03
     gridflow contingencies grid.json --violated    # N-1: outages that break a limit
     gridflow envelopes grid.json --batch day.json  # import and export envelopes per step
+    gridflow solve simbench-folder --four-wire 10  # four-wire, 10 ohm earthing per customer
 
 A grid is a file of gridflow, Power Grid Model or pandapower JSON, or a folder of SimBench CSV
 tables.
 
 Output is an aligned table on a terminal and CSV otherwise (``--format`` chooses); complex
 columns become ``_re`` and ``_im`` columns. A grid that cannot be loaded or solved prints
-every problem to stderr and exits with status 1. What a pandapower or SimBench import filled in
-where the file left a value open is noted on stderr (``--quiet`` leaves it out).
+every problem to stderr and exits with status 1. What a pandapower or SimBench import or the
+four-wire build filled in is noted on stderr (``--quiet`` leaves it out).
 """
 
 from __future__ import annotations
@@ -122,6 +123,16 @@ def _numeric(text: str) -> bool:
     return True
 
 
+def _earthing(text: str) -> complex | None:
+    """An earthing impedance in ohms (``10``, ``10+2j``), or ``none``."""
+    if text.strip().lower() == "none":
+        return None
+    try:
+        return complex(text.replace(" ", ""))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not an impedance in ohms or none: {text!r}") from None
+
+
 def _ids(text: str) -> list[int]:
     try:
         return [int(x) for x in text.split(",") if x.strip()]
@@ -152,9 +163,21 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"gridflow {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    def command(name: str, help: str) -> argparse.ArgumentParser:
-        c = sub.add_parser(name, help=help, description=help)
+    def grid(c: argparse.ArgumentParser) -> argparse.ArgumentParser:
         c.add_argument("grid", metavar="GRID", help="grid file or SimBench folder")
+        c.add_argument("-q", "--quiet", action="store_true", help="no notes on what was assumed")
+        c.add_argument(
+            "--four-wire",
+            metavar="OHMS",
+            type=_earthing,
+            default=False,
+            help="build the low-voltage part four-wire, the neutral earthed through OHMS at each "
+            "customer (none: at the substation only)",
+        )
+        return c
+
+    def command(name: str, help: str) -> argparse.ArgumentParser:
+        c = grid(sub.add_parser(name, help=help, description=help))
         c.add_argument(
             "-f",
             "--format",
@@ -162,9 +185,6 @@ def _parser() -> argparse.ArgumentParser:
             help="output format (default: table on a terminal, csv otherwise)",
         )
         c.add_argument("-o", "--output", metavar="FILE", help="write to FILE instead of stdout")
-        c.add_argument(
-            "-q", "--quiet", action="store_true", help="no notes on what the import assumed"
-        )
         return c
 
     def solver(c: argparse.ArgumentParser, method: bool = True, taps: bool = True) -> None:
@@ -175,8 +195,7 @@ def _parser() -> argparse.ArgumentParser:
             c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
         c.add_argument("--tolerance", type=float, default=1e-8, help="per unit (default 1e-8)")
 
-    c = sub.add_parser("check", help="validate a grid and report every problem")
-    c.add_argument("grid", metavar="GRID")
+    grid(sub.add_parser("check", help="validate a grid and report every problem"))
 
     c = command("solve", "solve the power flow and print a result table")
     c.add_argument("--table", choices=_SOLUTION_TABLES, default="nodes")
@@ -264,8 +283,10 @@ def _parser() -> argparse.ArgumentParser:
 
 def _run(args: argparse.Namespace) -> Table | None:
     grid: Grid = load(args.grid)
+    if args.four_wire is not False:
+        grid = grid.four_wire(args.four_wire)
     if grid.assumptions and not args.quiet:
-        print("gridflow: the import assumed:", *notes(grid.assumptions), sep="\n", file=sys.stderr)
+        print("gridflow: assumed:", *notes(grid.assumptions), sep="\n", file=sys.stderr)
     if args.command == "check":
         model = json.loads(grid.to_json())
         counts = ", ".join(f"{len(v)} {k}" for k, v in model.items() if isinstance(v, list) and v)

@@ -55,12 +55,17 @@ standing in for its cables' capacitance: line-to-line values are exact and the p
 ## Lines and cables
 
 A line is a pi model, given either by **sequence** values (a balanced, transposed line over
-phases a, b, c) or by full **matrices** over any conductors, neutral included. Values are
-totals for the line's length.
+phases a, b, c, optionally with a neutral) or by full **matrices** over any conductors, neutral
+included. Values are totals for the line's length.
 
 ```json
 {"id": 30, "from": 2, "to": 3, "i_rated_a": 270,
  "sequence": {"r1_ohm": 0.0627, "x1_ohm": 0.0242, "c1_f": 0, "r0_ohm": 0.25, "x0_ohm": 0.097}}
+```
+
+```json
+{"id": 32, "from": 3, "to": 5, "length_m": 120,
+ "sequence": {"r1_ohm": 0.0248, "x1_ohm": 0.00965, "neutral": {}}}
 ```
 
 ```json
@@ -78,16 +83,47 @@ totals for the line's length.
 | `sequence.c1_f`, `tan1` | F, – | 0 | positive-sequence shunt capacitance, loss factor |
 | `sequence.r0_ohm`, `x0_ohm` | Ω | none | zero sequence; required for an asymmetric solve |
 | `sequence.c0_f`, `tan0` | F, – | 0 | zero-sequence shunt |
+| `sequence.neutral.ratio` | – | 1 | a neutral of this cross-section over a phase's (95/150 for 3×150/95) |
+| `sequence.neutral.earth_resistivity_ohm_m` | Ω·m | 100 | earth return |
 | `matrix.conductors` | | required | matrix order; present at both nodes |
 | `matrix.r_ohm`, `x_ohm` | Ω | required | series matrices |
 | `matrix.c_f` | F | none | nodal shunt capacitance matrix |
 | `i_rated_a` | A | none | for `loading` |
-| `length_m` | m | none | for [distances](#voltage-over-distance); changes no calculation |
+| `length_m` | m | none | for [distances](#voltage-over-distance); required with a neutral |
 
-A matrix line whose neutral is not Kron-reduced keeps the neutral as a conductor, so a
-four-wire feeder computes neutral voltage rise, neutral current and the phase-to-neutral voltages
-that EN 50160 judges (`u_neutral_pu` in the [results](@/docs/getting-started.md#results)). A symmetric solve uses
-the positive sequence of a matrix line and needs all three phases.
+A line with a `neutral` is a four-core cable whose phases keep the given `r1_ohm + j·x1_ohm`
+exactly: its 4×4 matrix comes from Carson's equations (see [methods](@/docs/methods.md#four-core-cables)),
+so it needs a `length_m` and takes no zero-sequence values; the neutral and the earth are the
+return. Matrix lines and lines with a neutral keep the neutral as a conductor, so a four-wire
+feeder computes neutral voltage rise, neutral current and the phase-to-neutral voltages that
+EN 50160 judges (`u_neutral_pu` in the [results](@/docs/getting-started.md#results)). A
+symmetric solve uses the positive sequence and needs all three phases.
+
+### Four-wire low-voltage grids
+
+Exports (SimBench, pandapower) give three-wire grids: the neutral hides in the zero sequence, so
+the phase-to-neutral voltage equals the phase-to-earth one and a rising neutral is never seen.
+`grid.four_wire(...)` builds the low-voltage part (nodes at or below 1 kV) as TN-C-S:
+
+- every node gets a neutral, every line between two of them a `neutral` (its zero sequence is
+  dropped);
+- each transformer's low-voltage star point sits on the neutral (the winding must be `yn` or
+  `zn`);
+- the neutral is earthed solidly at the substation (a transformer or source node) and through
+  the customer earthing at every other node with a load or generator; a node's own earthing
+  is kept.
+
+```python
+three = gridflow.load("1-LV-rural2--0-sw")
+grid = three.four_wire(10.0)    # 10 Ω at each customer
+tnc = three.four_wire(None)     # earthed at the substation only
+```
+
+In Rust: `grid.four_wire(&FourWire::new(Some(Impedance::ohm(10.0))))`; on the command line:
+`--four-wire 10`. The customer earthing is the operator's value and has no default: from 0 Ω
+(every customer solidly earthed, close to the three-wire answer) to `None` (TN-C). Each line
+whose neutral ratio you did not give (`neutral_ratio={line: 95/150}`) is listed in
+`grid.assumptions` with rule `neutral_conductor`.
 
 ### Voltage over distance
 

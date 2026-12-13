@@ -3,8 +3,8 @@
 
 use crate::error::Problem;
 use crate::model::{
-    Connection, Control, ElementKind as K, Id, Impedance, Line, Load, Measurement, Model, Node, PowerSpec,
-    ShortCircuitModel, Side, Terminal,
+    Connection, Control, ElementKind as K, Id, Impedance, Line, Load, Measurement, Model, Neutral, Node,
+    PowerSpec, SequenceParameters, ShortCircuitModel, Side, Terminal,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -798,6 +798,9 @@ pub(crate) fn line_parameters(l: &Line) -> Vec<Problem> {
                 "give the line impedance, or use a link for a zero-impedance connection",
             );
         }
+        if let Some(neutral) = s.neutral {
+            line_neutral(&mut c, l, s, neutral);
+        }
         match (s.r0, s.x0) {
             (Some(r0), Some(x0)) => {
                 c.non_negative(k, l.id, "sequence.r0_ohm", r0.0);
@@ -825,6 +828,44 @@ pub(crate) fn line_parameters(l: &Line) -> Vec<Problem> {
         }
     }
     c.problems
+}
+
+/// The problems of a line with a neutral: what its derivation needs, and no zero sequence.
+fn line_neutral(c: &mut Check, l: &Line, s: &SequenceParameters, neutral: Neutral) {
+    let k = K::Line;
+    c.positive(k, l.id, "sequence.neutral.ratio", neutral.ratio);
+    c.positive(k, l.id, "sequence.neutral.earth_resistivity_ohm_m", neutral.earth_resistivity_ohm_m);
+    if s.r1.0.is_nan() || s.r1.0 <= 0.0 {
+        c.push(
+            k,
+            Some(l.id),
+            Some("sequence.r1_ohm"),
+            "out_of_range",
+            "a line with a neutral needs a positive r1_ohm (its conductor size follows from it)",
+            "give the positive-sequence resistance",
+        );
+    }
+    match l.length {
+        Some(m) if m.0 > 0.0 && m.0.is_finite() => {}
+        _ => c.push(
+            k,
+            Some(l.id),
+            Some("length_m"),
+            "missing_length",
+            "a line with a neutral needs its length (its matrix is derived per metre)",
+            "give length_m",
+        ),
+    }
+    if s.r0.is_some() || s.x0.is_some() || s.c0.0 != 0.0 || s.tan0 != 0.0 {
+        c.push(
+            k,
+            Some(l.id),
+            Some("sequence.r0_ohm"),
+            "zero_sequence_with_neutral",
+            "a line with a neutral has no zero-sequence values: the neutral and the earth are the return",
+            "remove r0_ohm, x0_ohm, c0_f and tan0, or the neutral",
+        );
+    }
 }
 
 fn line(c: &mut Check, nodes: &HashMap<Id, &Node>, l: &Line) {
@@ -858,8 +899,18 @@ fn line(c: &mut Check, nodes: &HashMap<Id, &Node>, l: &Line) {
     }
     c.problems.extend(line_parameters(l));
     match (&l.sequence, &l.matrix) {
-        (Some(_), None) => {
+        (Some(seq), None) => {
             for node in [a, b].into_iter().flatten() {
+                if seq.neutral.is_some() && !node.has_neutral() {
+                    c.push(
+                        k,
+                        Some(l.id),
+                        Some("sequence.neutral"),
+                        "neutral_terminal",
+                        format!("node {} has no neutral terminal for the line's neutral", node.id),
+                        "give the node terminal n, or remove the line's neutral",
+                    );
+                }
                 if !has_phases(node) {
                     c.push(
                         k,

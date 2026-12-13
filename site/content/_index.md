@@ -36,7 +36,7 @@ let u = result.nodes().u_pu();       // every node, every scenario
 
 [[extra.features]]
 title = "Three-phase unbalanced, four-wire"
-text = "Every conductor is modelled: phases, neutral and earthing, so neutral-point shift and single-phase loads come out right in low-voltage grids."
+text = "Every conductor is modelled: phases, neutral and earthing, so neutral-point shift and single-phase loads come out right in low-voltage grids. Any three-wire low-voltage grid, from SimBench or pandapower too, becomes four-wire TN-C-S in one call."
 link = "@/docs/model.md"
 
 [[extra.features]]

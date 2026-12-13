@@ -33,12 +33,14 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod batch;
+mod carson;
 mod contingency;
 mod dense;
 mod distance;
 mod envelope;
 mod error;
 mod estimate;
+mod four_wire;
 mod hosting;
 mod import;
 mod ldlt;
@@ -68,6 +70,7 @@ pub use contingency::{ContingencyOptions, ContingencyTable};
 pub use envelope::{EnvelopeOptions, EnvelopeTable};
 pub use error::{Attempt, Error, ImportProblem, NotConverged, Problem, SolveMethod, StopReason};
 pub use estimate::{Estimate, MeasurementTable, Quantity};
+pub use four_wire::FourWire;
 pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
 pub use import::{Assumption, Imported};
 pub use limits::Limits;
@@ -168,10 +171,31 @@ impl Grid {
     }
 
     /// The values the import of this grid filled in where its file left them open, table by
-    /// table and row by row; none for a grid that was not imported from pandapower or SimBench.
+    /// table and row by row, then those of [`Grid::four_wire`]; none for a grid read from
+    /// gridflow's or Power Grid Model's format and not built four-wire.
     #[must_use]
     pub fn assumptions(&self) -> &[Assumption] {
         &self.inner.assumptions
+    }
+
+    /// The grid with its low-voltage part four-wire (TN-C-S), as [`FourWire`] describes: phase
+    /// and neutral conductors in every node and line at or below 1 kV, earthed at the
+    /// substation and the customers. Single-phase loads then raise the neutral, and phase-to-
+    /// neutral voltages ([`NodeTable::u_neutral_pu`]) differ from phase-to-earth ones. The grid
+    /// keeps its assumptions and adds one per line whose neutral ratio was taken by default.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] with every problem at once: invalid options, a transformer whose
+    /// low-voltage winding has no earthed star point, a ratio for a line that is not converted,
+    /// no node at or below 1 kV, and the errors of [`Grid::new`] for the built model (a line
+    /// without a length, for one).
+    pub fn four_wire(&self, options: &FourWire) -> Result<Grid, Error> {
+        let (model, added) = four_wire::build(&self.inner.model, options)?;
+        let mut assumptions = self.inner.assumptions.clone();
+        assumptions.extend(added);
+        // The element count is unchanged: the limits this grid passed still hold.
+        let limits = Limits { elements: usize::MAX, ..Limits::default() };
+        Grid::assemble(model, self.inner.voltage_regulators.clone(), assumptions, &limits)
     }
 
     fn assemble(

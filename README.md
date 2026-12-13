@@ -41,13 +41,15 @@ gridflow solve examples/feeder.json --table branches   # the command line, from 
 `gridflow.load` also opens Power Grid Model input, pandapower JSON files and folders of SimBench CSV
 tables, and `grid.assumptions` lists what an import filled in, such as a vector group SimBench leaves
 open. In Rust: `Grid::from_pgm_json`, `from_pandapower_json` and `from_simbench_csv`.
+`grid.four_wire(10.0)` turns such a three-wire grid's low-voltage part into four-wire TN-C-S, so
+single-phase loads raise the neutral as they do in the street.
 
 ## What it does
 
 | | |
 |---|---|
 | [Power flow](https://hupe1980.github.io/gridflow/docs/methods/) | fixed point with Anderson acceleration and Newton-Raphson, chosen automatically; symmetric or unbalanced |
-| [Grid model](https://hupe1980.github.io/gridflow/docs/model/) | explicit neutral and earthing, transformers of every vector group with taps and phase shifts, ZIP loads |
+| [Grid model](https://hupe1980.github.io/gridflow/docs/model/) | explicit neutral and earthing, four-wire build of any low-voltage grid, transformers of every vector group with taps and phase shifts, ZIP loads |
 | [Inverter and voltage control](https://hupe1980.github.io/gridflow/docs/model/#grid-code-control) | cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105; PV nodes with reactive limits |
 | [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/) | on-load tap changers with line-drop compensation and cascades |
 | [Batches](https://hupe1980.github.io/gridflow/docs/batches/) | a year of profiles, switching states or cable types on all cores |

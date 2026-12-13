@@ -430,7 +430,8 @@ def test_sensitivities_of_each_phase_and_tap() -> None:
 
 def test_distances_follow_the_lengths_of_lines() -> None:
     model = json.loads(FEEDER.read_text())
-    assert np.isnan(gridflow.load(FEEDER).distances()["distance_m"][-1])
+    del model["lines"][0]["length_m"]
+    assert np.isnan(gridflow.Grid.from_json(json.dumps(model)).distances()["distance_m"][-1])
     model["lines"][0]["length_m"] = 300.0
     grid = gridflow.Grid.from_json(json.dumps(model))
     d = grid.distances()
@@ -778,3 +779,31 @@ def test_voltages_against_the_neutral() -> None:
     assert batch["u_neutral_pu"].shape == (2, len(nodes["node"]))
     np.testing.assert_array_equal(batch["u_neutral_pu"][1], nodes["u_neutral_pu"])
     np.testing.assert_array_equal(batch["u_pu"][1], nodes["u_pu"])
+
+
+def test_four_wire_builds_tn_c_s() -> None:
+    grid = gridflow.load(FEEDER)
+    four = grid.four_wire(10.0, neutral_ratio={30: 1.0})
+    model = json.loads(four.to_json())
+    node = next(n for n in model["nodes"] if n["id"] == 3)
+    assert node["terminals"] == ["a", "b", "c", "n"]
+    assert node["earthing"] == {"n": {"r_ohm": 10.0, "x_ohm": 0.0}}
+    assert model["lines"][0]["sequence"]["neutral"] == {
+        "ratio": 1.0,
+        "earth_resistivity_ohm_m": 100.0,
+    }
+    assert four.assumptions == []
+    taken = grid.four_wire(complex(10, 2)).assumptions
+    assert [a["rule"] for a in taken] == ["neutral_conductor"]
+    nodes = four.solve().nodes
+    assert nodes["u"][nodes["terminal"] == "n"].max() >= 0.0
+    # The same grid as Rust builds it from the same document.
+    assert gridflow.Grid.from_json(four.to_json()).to_json() == four.to_json()
+
+
+def test_four_wire_refuses_invalid_options() -> None:
+    grid = gridflow.load(FEEDER)
+    with pytest.raises(gridflow.Error) as e:
+        grid.four_wire(float("nan"), earth_resistivity_ohm_m=-1.0)
+    text = str(e.value)
+    assert "customer" in text and "earth_resistivity_ohm_m" in text

@@ -11,6 +11,7 @@ Key facts:
 - Solvers: fixed point with Anderson acceleration and current-injection Newton, chosen automatically. A result is converged within the tolerance or an error that says why.
 - Transformers: every vector group, zigzag included; ratio taps, phase shifts of any angle, taps that add voltage at an angle.
 - Control inside the power flow: fixed cos φ, cos φ(P), Q(U), P(U) after EN 50549-1 and VDE-AR-N 4105; generators holding a voltage within reactive limits (PV nodes); on-load tap changers with line-drop compensation and cascades.
+- Four-wire build (`Grid.four_wire(customer_earthing_ohm)`, Rust `Grid::four_wire`, shell `--four-wire OHMS`): turns any three-wire low-voltage grid (SimBench, pandapower, own JSON) into TN-C-S: a neutral in every node and cable (4×4 matrix by Carson's equations, the given positive sequence kept exactly), the transformer star point on it, earthed at the substation and at each customer, so single-phase loads raise the neutral.
 - Results: node voltages against earth (`u_pu`) and phase to neutral as EN 50160 judges four-wire grids (`u_neutral_pu`); branch currents, loading, losses.
 - Batches (`Grid.solve_batch`): load, generation, source-voltage, switching and line-parameter profiles on all cores; bitwise identical for any thread count and on every platform, WebAssembly included.
 - State estimation (`Grid.estimate`): weighted least squares with pseudo-measurements and normalized residuals; symmetric or per phase.
@@ -29,7 +30,7 @@ Key facts:
 
 - [Getting started](https://hupe1980.github.io/gridflow/docs/getting-started/): load a grid, solve it, read results in Rust and Python
 - [Command line](https://hupe1980.github.io/gridflow/docs/cli/): the gridflow command, its subcommands, options and output formats
-- [Grid model](https://hupe1980.github.io/gridflow/docs/model/): every element and field of the JSON format
+- [Grid model](https://hupe1980.github.io/gridflow/docs/model/): every element and field of the JSON format, four-wire low-voltage grids
 - [Methods](https://hupe1980.github.io/gridflow/docs/methods/): element models, solvers, convergence, with sources
 - [Batches](https://hupe1980.github.io/gridflow/docs/batches/): profiles, time series, switching states, comparing cable types, per-scenario results
 - [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/): regulators, line-drop compensation, strategies, batches
@@ -42,7 +43,7 @@ Key facts:
 - [Sensitivities](https://hupe1980.github.io/gridflow/docs/sensitivities/): voltage and loading derivatives per node and tap, how they are computed
 - [Power Grid Model input](https://hupe1980.github.io/gridflow/docs/power-grid-model/): which components and fields are read
 - [pandapower networks](https://hupe1980.github.io/gridflow/docs/pandapower/): loading a network, the drop-in runpp, run_timeseries and calc_sc, JSON files without pandapower, simulation with its batteries and tap controllers, ids, what is assumed, what is refused
-- [SimBench grids](https://hupe1980.github.io/gridflow/docs/simbench/): CSV folders in Rust, Python and on the command line, ids by name, what is assumed
+- [SimBench grids](https://hupe1980.github.io/gridflow/docs/simbench/): CSV folders in Rust, Python and on the command line, ids by name, what is assumed, four-wire
 - [Verification and performance](https://hupe1980.github.io/gridflow/docs/verification/): test grids, tolerances, benchmark
 - [Scope](https://hupe1980.github.io/gridflow/docs/scope/): what is covered and what is not
 

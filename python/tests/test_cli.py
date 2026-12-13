@@ -175,9 +175,21 @@ def test_assumptions_are_noted_once_per_kind(
         (tmp_path / f"{name}.csv").write_text(text, encoding="utf-8")
     assert main(["solve", str(tmp_path)]) == 0
     err = capsys.readouterr().err.splitlines()
-    assert err[0] == "gridflow: the import assumed:"
+    assert err[0] == "gridflow: assumed:"
     assert err[1].endswith("[short_circuit_power] (and 1 more ExternalNet rows)")
     assert err[2].endswith("[zero_sequence] (and 1 more ExternalNet rows)")
     assert "\x1b" not in err[1] and len(err) == 3
     assert main(["solve", "-q", str(tmp_path)]) == 0
     assert capsys.readouterr().err == ""
+    assert main(["check", str(tmp_path)]) == 0
+    assert capsys.readouterr().err.startswith("gridflow: assumed:")
+
+
+def test_four_wire(capsys: pytest.CaptureFixture[str]) -> None:
+    out = rows(run(capsys, "solve", FEEDER, "--four-wire", "10", "-f", "csv"))
+    assert {r["terminal"] for r in out if r["node"] == "3"} == {"a", "b", "c", "n"}
+    assert main(["solve", FEEDER, "--four-wire", "none", "-f", "csv"]) == 0
+    err = capsys.readouterr().err
+    assert err.startswith("gridflow: assumed:") and "[neutral_conductor]" in err
+    with pytest.raises(SystemExit):
+        main(["solve", FEEDER, "--four-wire", "ten"])

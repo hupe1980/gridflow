@@ -76,6 +76,18 @@ impl Impedance {
     /// A solid (zero-impedance) connection.
     pub const SOLID: Impedance = Impedance { r: Ohms(0.0), x: Ohms(0.0) };
 
+    /// An impedance of resistance `r` and reactance `x`.
+    #[must_use]
+    pub const fn new(r: Ohms, x: Ohms) -> Impedance {
+        Impedance { r, x }
+    }
+
+    /// A resistance of `r` ohms.
+    #[must_use]
+    pub const fn ohm(r: f64) -> Impedance {
+        Impedance { r: Ohms(r), x: Ohms(0.0) }
+    }
+
     /// Whether both parts are zero.
     #[must_use]
     pub fn is_solid(self) -> bool {
@@ -405,6 +417,47 @@ pub struct SequenceParameters {
     /// Zero-sequence loss factor tan δ (default 0).
     #[serde(default)]
     pub tan0: f64,
+    /// A neutral conductor alongside the phases (default none: the zero sequence describes the
+    /// return). With one the line has conductors a, b, c and n, derived from `r1_ohm`, `x1_ohm`
+    /// and the line's length (see [`Neutral`]), and no zero-sequence values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neutral: Option<Neutral>,
+}
+
+/// The neutral of a line given by sequence parameters: a four-core cable whose phases have the
+/// line's positive-sequence impedance, by Carson's equations with earth return (Carson 1926;
+/// Kersting 2017, *Distribution System Modeling and Analysis*, 4th ed., §4.1.4). The cores sit
+/// at the corners of a square sized so that the phases' positive-sequence impedance is exactly
+/// `r1_ohm + j·x1_ohm`; the conductor size follows from `r1_ohm` for aluminium.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Neutral {
+    /// Cross-section of the neutral over a phase conductor's (default 1, a four-core cable of
+    /// equal cores such as NAYY 4×150 SE; 95/150 for a 3×150/95 cable).
+    pub ratio: f64,
+    /// Resistivity of the earth in Ω·m (default 100).
+    pub earth_resistivity_ohm_m: f64,
+}
+
+impl Default for Neutral {
+    fn default() -> Self {
+        Neutral { ratio: 1.0, earth_resistivity_ohm_m: 100.0 }
+    }
+}
+
+/// A conductor of a line's cross-section, for [`MatrixParameters::from_geometry`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Conductor {
+    /// The terminal it connects at both ends.
+    pub terminal: Terminal,
+    /// Horizontal position.
+    pub x: Meters,
+    /// Vertical position.
+    pub y: Meters,
+    /// Geometric mean radius (`0.7788·radius` for a solid round conductor).
+    pub gmr: Meters,
+    /// Resistance per metre in ohms.
+    pub r_ohm_per_m: f64,
 }
 
 /// Full conductor matrices of a line, totals for its length.
@@ -420,6 +473,124 @@ pub struct MatrixParameters {
     /// Nodal shunt capacitance matrix in farads (default none).
     #[serde(default)]
     pub c_f: Option<Vec<Vec<f64>>>,
+}
+
+impl MatrixParameters {
+    /// The series impedance of conductors of the given geometry over `length`, with earth of
+    /// `earth_resistivity_ohm_m` as the return, at `frequency_hz`: Carson's equations truncated to
+    /// their first terms (Carson 1926, *Wave propagation in overhead wires with ground return*,
+    /// Bell System Technical Journal 5(4); Kersting 2017, *Distribution System Modeling and
+    /// Analysis*, 4th ed., §4.1.4), within 0.03 % of the full series for cables and 0.3 % for
+    /// overhead lines at 8 m. Conductors in the given order; no shunt capacitance.
+    ///
+    /// ```
+    /// use gridflow::model::{Conductor, MatrixParameters, Terminal};
+    /// use gridflow::units::Meters;
+    ///
+    /// // Four 150 mm² cores at the corners of a 17 mm square.
+    /// let core = |terminal, x, y| Conductor { terminal, x: Meters(x), y: Meters(y), gmr: Meters(0.0054), r_ohm_per_m: 0.206e-3 };
+    /// let cable = [core(Terminal::A, 0.0, 0.0), core(Terminal::B, 0.017, 0.0), core(Terminal::C, 0.017, 0.017), core(Terminal::N, 0.0, 0.017)];
+    /// let m = MatrixParameters::from_geometry(&cable, Meters(100.0), 100.0, 50.0)?;
+    /// println!("{:.4} + j{:.4} Ω", m.r_ohm[0][0], m.x_ohm[0][0]);
+    /// # Ok::<(), gridflow::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`crate::Error::Invalid`] for a repeated terminal, two conductors at one place, a
+    /// non-positive radius, length, resistivity or frequency, or a non-finite value.
+    pub fn from_geometry(
+        conductors: &[Conductor],
+        length: Meters,
+        earth_resistivity_ohm_m: f64,
+        frequency_hz: f64,
+    ) -> Result<MatrixParameters, crate::Error> {
+        use crate::error::Problem;
+        let mut problems = Vec::new();
+        let check =
+            |problems: &mut Vec<Problem>, ok: bool, field: &'static str, message: String, fix: &str| {
+                if !ok {
+                    problems.push(Problem::new(
+                        ElementKind::Line,
+                        None,
+                        Some(field),
+                        "out_of_range",
+                        message,
+                        fix,
+                    ));
+                }
+            };
+        check(
+            &mut problems,
+            length.0.is_finite() && length.0 > 0.0,
+            "length_m",
+            format!("length {} m", length.0),
+            "give a positive length",
+        );
+        check(
+            &mut problems,
+            earth_resistivity_ohm_m.is_finite() && earth_resistivity_ohm_m > 0.0,
+            "earth_resistivity_ohm_m",
+            format!("earth resistivity {earth_resistivity_ohm_m} Ω·m"),
+            "give a positive resistivity, 100 Ω·m where it is not known",
+        );
+        check(
+            &mut problems,
+            frequency_hz.is_finite() && frequency_hz > 0.0,
+            "frequency_hz",
+            format!("frequency {frequency_hz} Hz"),
+            "give 50 or 60",
+        );
+        for (k, c) in conductors.iter().enumerate() {
+            check(
+                &mut problems,
+                c.gmr.0.is_finite()
+                    && c.gmr.0 > 0.0
+                    && c.r_ohm_per_m.is_finite()
+                    && c.r_ohm_per_m >= 0.0
+                    && c.x.0.is_finite()
+                    && c.y.0.is_finite(),
+                "conductors",
+                format!(
+                    "conductor {} needs a positive radius, a non-negative resistance and a finite place",
+                    c.terminal
+                ),
+                "give positions and radii in metres, resistance in ohms per metre",
+            );
+            check(
+                &mut problems,
+                !conductors.iter().take(k).any(|o| o.terminal == c.terminal),
+                "conductors",
+                format!("terminal {} is given twice", c.terminal),
+                "give each terminal once",
+            );
+        }
+        if problems.is_empty() {
+            let wires: Vec<crate::carson::Wire> = conductors
+                .iter()
+                .map(|c| crate::carson::Wire { x: c.x.0, y: c.y.0, gmr: c.gmr.0, r: c.r_ohm_per_m })
+                .collect();
+            if let Some(z) = crate::carson::matrix(&wires, earth_resistivity_ohm_m, frequency_hz) {
+                let n = conductors.len();
+                let part = |f: fn(&crate::Complex64) -> f64| -> Vec<Vec<f64>> {
+                    z.chunks(n.max(1)).map(|row| row.iter().map(|v| f(v) * length.0).collect()).collect()
+                };
+                return Ok(MatrixParameters {
+                    conductors: conductors.iter().map(|c| c.terminal).collect(),
+                    r_ohm: part(|v| v.re),
+                    x_ohm: part(|v| v.im),
+                    c_f: None,
+                });
+            }
+            check(
+                &mut problems,
+                false,
+                "conductors",
+                "two conductors share a place or a value is not finite".into(),
+                "give distinct positions",
+            );
+        }
+        Err(crate::Error::Invalid(problems))
+    }
 }
 
 /// A line or cable (pi model).

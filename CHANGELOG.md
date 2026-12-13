@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.14.0 (2026-12-13)
+
+Four-wire low-voltage grids from what exports give.
+
+- `Grid::four_wire(&FourWire)` (Python `Grid.four_wire(customer_earthing_ohm)`, command line
+  `--four-wire OHMS`): builds a grid's low-voltage part four-wire, TN-C-S: a neutral in every node
+  and line, the transformer's star point on it, earthed at the substation (solid unless stated) and
+  through the given impedance at each customer. Refuses windings without an earthed star point.
+  `Grid::assumptions` names every neutral taken as large as a phase (rule `neutral_conductor`).
+- `SequenceParameters::neutral` (JSON `sequence.neutral`): a line with its neutral, a four-core
+  cable whose 4×4 matrix comes from the positive sequence by Carson's equations; the positive
+  sequence is kept exactly, batch line profiles reach it. Needs `length_m`, refuses zero-sequence data.
+- `MatrixParameters::from_geometry`: a line's matrix from its conductors' positions, radii and
+  resistances by Carson's equations, checked against OpenDSS.
+- Changed: the command line heads assumptions `gridflow: assumed:`; `gridflow check` takes `--quiet`
+  and `--four-wire`. `examples/feeder.json` gives line 30 a length.
+
 ## 0.13.1 (2026-12-12)
 
 - The README on crates.io and PyPI gives the benchmark of 0.13.0. No change to the code.

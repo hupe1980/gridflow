@@ -69,9 +69,13 @@ the first failed scenario and why.
 `-o FILE` writes to a file. Complex columns (voltages, conductor currents) become two
 columns, `_re` and `_im`.
 
+`--four-wire OHMS` first builds the grid's low-voltage part [four-wire](@/docs/model.md#four-wire-low-voltage-grids),
+the neutral earthed through `OHMS` at each customer (`10`, `10+2j`, or `none` for the substation only):
+`gridflow solve 1-LV-rural2--0-sw --four-wire 10`.
+
 A pandapower or SimBench grid notes on stderr what its import [assumed](@/docs/simbench.md#what-is-assumed)
-where the file is silent, one line per kind; `-q` (`--quiet`) leaves the notes out. The table on stdout
-is the same either way.
+where the file is silent, and the four-wire build each neutral it took as large as a phase, one line per
+kind; `-q` (`--quiet`) leaves the notes out. The table on stdout is the same either way.
 
 ## Errors
 

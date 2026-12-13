@@ -16,7 +16,7 @@ low-voltage grids, and simulates them over time.
 | Part | Scope |
 |---|---|
 | Power flow | fixed point with Anderson acceleration, Newton-Raphson (current injection), automatic fallback; symmetric and asymmetric, automatic choice |
-| Conductors | three- and four-wire nodes, explicit neutral, solid and impedance earthing per terminal, floating-conductor check |
+| Conductors | three- and four-wire nodes, explicit neutral, solid and impedance earthing per terminal, floating-conductor check; any three-wire low-voltage grid built four-wire (TN-C-S) with four-core cables from their positive sequence by Carson's equations |
 | Elements | sequence and matrix lines, links, two-winding transformers (every vector group, zigzag included, taps, phase shifts of any angle), sources, loads and generators (wye, delta, single-phase, ZIP), shunts |
 | Generator control | fixed cos φ, cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105; a held voltage within reactive limits (PV nodes), shared between generators at one node; in every solve and batch |
 | Tap regulation | on-load tap changers keeping a voltage in a band, line-drop compensation, cascaded regulators; any, lowest or highest position in the band; every solve and batch |

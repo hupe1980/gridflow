@@ -264,6 +264,13 @@ loads. Compared per conductor: phase and neutral voltages and line currents.
 | Phase and neutral voltages | 4e-8 pu |
 | Conductor currents | 6e-7 relative |
 
+A street of SimBench's cables (NAYY 4×240 SE and 4×150 SE, a 400 kVA transformer, single-phase
+wallboxes and three-phase loads), given three-wire and [built four-wire](@/docs/model.md#four-wire-low-voltage-grids)
+by gridflow (solid at the transformer, 10 Ω at each customer), against OpenDSS's four-core
+cables of the same positive sequence with its own Carson matrices: phase and neutral voltages
+within 6e-8 pu. The Carson matrix of an LV overhead geometry agrees with OpenDSS's
+(`EarthModel=Carson`) within 1e-4 per element.
+
 ### Phase shifters
 
 A meshed grid with unbalanced loads and, in one of two parallel paths, a phase shifter that adds
