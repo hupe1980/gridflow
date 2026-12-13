@@ -4,7 +4,7 @@
 use super::{Network, Options, Purpose, STRIDE, TABLES, Table};
 use crate::FaultCase;
 use crate::error::{Error, ImportProblem};
-use crate::import::{Assumption, Imported};
+use crate::import::{Assumption, Imported, Name, with_name};
 use crate::model::{
     Connection, Control, Id, Line, Link, Load, LoadModel, Model, Node, PowerSpec, Regulator,
     SequenceParameters, ShortCircuitModel, Shunt, Side, Source, Storage, Terminal,
@@ -68,7 +68,7 @@ impl<'a> Texts<'a> {
     /// The trimmed text; `None` for a blank one, for which pandapower also writes `nan`.
     pub(super) fn at(self, k: usize) -> Option<&'a str> {
         let text = self.0?.get(k)?.as_deref()?.trim();
-        (!matches!(text, "" | "nan" | "None")).then_some(text)
+        (!matches!(text, "" | "nan" | "NaN" | "None")).then_some(text)
     }
 }
 
@@ -227,14 +227,47 @@ pub(super) fn convert(net: &Network, options: Options) -> Result<Imported, Error
         c.appliances();
     }
     c.odd_texts();
-    if c.problems.is_empty() {
-        Ok(Imported { model: c.model, assumptions: c.assumptions })
+    let names = c.names();
+    // Built only for messages: most imports have none to name.
+    let named: HashMap<(&str, i64), &str> = if c.problems.is_empty() && c.assumptions.is_empty() {
+        HashMap::new()
     } else {
-        Err(Error::Import { format: super::FORMAT, problems: c.problems })
+        names.iter().map(|n| ((n.table, n.index), n.name.as_str())).collect()
+    };
+    let name = |table: &str, index: Option<i64>, message: &mut String| {
+        if let Some(name) = index.and_then(|i| named.get(&(table, i))) {
+            *message = with_name(message, table, index.unwrap_or_default(), name);
+        }
+    };
+    if !c.problems.is_empty() {
+        for p in &mut c.problems {
+            name(p.table, p.index, &mut p.message);
+        }
+        return Err(Error::Import { format: super::FORMAT, problems: c.problems });
     }
+    for a in &mut c.assumptions {
+        name(a.table, a.index, &mut a.message);
+    }
+    Ok(Imported { model: c.model, assumptions: c.assumptions, names }.keep_names())
 }
 
 impl<'a> Converter<'a> {
+    /// The named rows of the tables with ids, each by its table's own id, the name as written.
+    fn names(&self) -> Vec<Name> {
+        let mut names = Vec::new();
+        for &table in &TABLES {
+            let Some(rows) = self.rows(table) else { continue };
+            let texts = rows.table.texts.get("name").map_or(&[][..], Vec::as_slice);
+            for ((_, i), name) in rows.indices().zip(texts) {
+                let blank = |n: &str| matches!(n.trim(), "" | "nan" | "NaN" | "None");
+                if let (Some(i), Some(name)) = (i, name.as_deref().filter(|n| !blank(n))) {
+                    names.push(Name { table, index: i, name: name.to_owned(), id: id(table, i) });
+                }
+            }
+        }
+        names
+    }
+
     /// A stiff source holds its bus voltage, as pandapower's external grids do.
     fn ideal(&self) -> bool {
         matches!(self.options.purpose, Purpose::PowerFlow { .. })

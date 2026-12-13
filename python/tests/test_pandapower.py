@@ -1031,3 +1031,14 @@ def test_angles_cannot_be_left_out() -> None:
     for value in (False, "auto"):
         with pytest.raises(ValueError, match="phase shifts"):
             gpp.runpp(net, calculate_voltage_angles=value)
+
+
+def test_names_of_a_network_in_memory() -> None:
+    net, _ = fixture("industrial")
+    for name, df in net.items():
+        if hasattr(df, "columns"):
+            df["name"] = [f"{name} {i}" for i in df.index]
+    grid = gridflow.Grid.from_pandapower(net)
+    assert grid.names[gpp.element_id("trafo3w", 0)] == "trafo3w 0"
+    assert grid.id("bus", "bus 3") == 3
+    assert all(name == f"{t} {i}" for t, i, name, _ in grid._native.names())

@@ -72,7 +72,7 @@ pub use error::{Attempt, Error, ImportProblem, NotConverged, Problem, SolveMetho
 pub use estimate::{Estimate, MeasurementTable, Quantity};
 pub use four_wire::FourWire;
 pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
-pub use import::{Assumption, Imported};
+pub use import::{Assumption, Imported, Name};
 pub use limits::Limits;
 pub use model::{
     Cooling, ElementKind, Id, Model, Regulator, ShortCircuitModel, Side, Storage, Terminal, Thermal,
@@ -123,6 +123,8 @@ struct Inner {
     voltage_regulators: Vec<pgm::VoltageRegulator>,
     /// What an import filled in.
     assumptions: Vec<Assumption>,
+    /// The names of imported elements, sorted by id.
+    names: Vec<Name>,
 }
 
 impl core::fmt::Debug for Grid {
@@ -146,7 +148,7 @@ impl Grid {
     /// # Errors
     /// As [`Grid::new`].
     pub fn with_limits(model: Model, limits: &Limits) -> Result<Grid, Error> {
-        Grid::assemble(model, Vec::new(), Vec::new(), limits)
+        Grid::assemble(model, Vec::new(), Vec::new(), Vec::new(), limits)
     }
 
     /// Validate an imported model; the grid keeps the import's [`assumptions`](Grid::assumptions).
@@ -167,7 +169,8 @@ impl Grid {
     /// # Errors
     /// As [`Grid::new`].
     pub fn from_import(imported: Imported, limits: &Limits) -> Result<Grid, Error> {
-        Grid::assemble(imported.model, Vec::new(), imported.assumptions, limits)
+        let imported = imported.keep_names();
+        Grid::assemble(imported.model, Vec::new(), imported.assumptions, imported.names, limits)
     }
 
     /// The values the import of this grid filled in where its file left them open, table by
@@ -176,6 +179,51 @@ impl Grid {
     #[must_use]
     pub fn assumptions(&self) -> &[Assumption] {
         &self.inner.assumptions
+    }
+
+    /// The names a pandapower or SimBench file gives the grid's elements, sorted by id: by the
+    /// format's table and row, each on the element with that row's own id (a three-winding
+    /// transformer's on its high-voltage side, a ward's on its load, a DC line's on the
+    /// generator at its first bus). Rows without a name or without an element have none; a
+    /// grid from gridflow's or Power Grid Model's format has none.
+    ///
+    /// ```
+    /// use gridflow::{Grid, Limits, pandapower};
+    ///
+    /// let names = |n: &[&str]| n.iter().map(|n| Some(n.to_string())).collect();
+    /// let bus = pandapower::Table::new(vec![0.0, 1.0]).numbers("vn_kv", vec![0.4, 0.4]);
+    /// let load = pandapower::Table::new(vec![2.0])
+    ///     .numbers("bus", vec![1.0]).numbers("p_mw", vec![0.01]).texts("name", names(&["House 7"]));
+    /// let ext_grid = pandapower::Table::new(vec![0.0]).numbers("bus", vec![0.0]);
+    /// let net = pandapower::Network::new(50.0)
+    ///     .table("bus", bus.texts("name", names(&["Station", "Street"])))
+    ///     .table("load", load)
+    ///     .table("ext_grid", ext_grid);
+    /// let grid = Grid::from_import(net.to_model(&pandapower::Options::default())?, &Limits::default())?;
+    /// assert_eq!(grid.name(5_000_000_002), Some("House 7"));
+    /// assert_eq!(grid.id("bus", "Street"), Some(1));
+    /// # Ok::<(), gridflow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn names(&self) -> &[Name] {
+        &self.inner.names
+    }
+
+    /// The name of the element with this id, `None` for an element without one.
+    #[must_use]
+    pub fn name(&self, id: Id) -> Option<&str> {
+        let names = &self.inner.names;
+        names.binary_search_by_key(&id, |n| n.id).ok().and_then(|k| names.get(k)).map(|n| n.name.as_str())
+    }
+
+    /// The id of the element of `table` with this name; `None` when no element of the table
+    /// has it or several do (pandapower does not keep names unique; [`Grid::names`] lists
+    /// them all).
+    #[must_use]
+    pub fn id(&self, table: &str, name: &str) -> Option<Id> {
+        let mut found = self.inner.names.iter().filter(|n| n.table == table && n.name == name);
+        let first = found.next()?;
+        found.next().is_none().then_some(first.id)
     }
 
     /// The grid with its low-voltage part four-wire (TN-C-S), as [`FourWire`] describes: phase
@@ -190,18 +238,25 @@ impl Grid {
     /// no node at or below 1 kV, and the errors of [`Grid::new`] for the built model (a line
     /// without a length, for one).
     pub fn four_wire(&self, options: &FourWire) -> Result<Grid, Error> {
-        let (model, added) = four_wire::build(&self.inner.model, options)?;
+        let (model, mut added) = four_wire::build(&self.inner.model, options)?;
+        for a in &mut added {
+            if let Some((index, name)) = a.index.and_then(|i| Some((i, self.name(i)?))) {
+                a.message = import::with_name(&a.message, "line", index, name);
+            }
+        }
         let mut assumptions = self.inner.assumptions.clone();
         assumptions.extend(added);
         // The element count is unchanged: the limits this grid passed still hold.
         let limits = Limits { elements: usize::MAX, ..Limits::default() };
-        Grid::assemble(model, self.inner.voltage_regulators.clone(), assumptions, &limits)
+        let names = self.inner.names.clone();
+        Grid::assemble(model, self.inner.voltage_regulators.clone(), assumptions, names, &limits)
     }
 
     fn assemble(
         model: Model,
         voltage_regulators: Vec<pgm::VoltageRegulator>,
         assumptions: Vec<Assumption>,
+        names: Vec<Name>,
         limits: &Limits,
     ) -> Result<Grid, Error> {
         Limits::check("elements", limits.elements, model.element_count())?;
@@ -219,6 +274,7 @@ impl Grid {
                 estimators: [OnceLock::new(), OnceLock::new()],
                 voltage_regulators,
                 assumptions,
+                names,
             }),
         })
     }
@@ -263,12 +319,12 @@ impl Grid {
     /// As [`Grid::from_pgm_json`].
     pub fn from_pgm_json_with(text: &str, limits: &Limits) -> Result<Grid, Error> {
         let (model, voltage_regulators) = pgm::input(text, limits)?;
-        Grid::assemble(model, voltage_regulators, Vec::new(), limits)
+        Grid::assemble(model, voltage_regulators, Vec::new(), Vec::new(), limits)
     }
 
     /// Read a pandapower network from the JSON text `pandapower.to_json` writes (format
     /// versions 2 and 3). Node ids are bus indices, every other id is
-    /// [`pandapower::element_id`].
+    /// [`pandapower::element_id`]; [`Grid::names`] keeps the `name` of each row.
     ///
     /// # Errors
     /// [`Error::Limit`]; [`Error::Parse`] for text that is no pandapower network, an encrypted
@@ -293,7 +349,7 @@ impl Grid {
     }
 
     /// Read a SimBench grid from pairs of a table's name and the text of its CSV file, such as
-    /// `("Node", text)`. [`simbench::Network::id`] gives the ids of its elements by name;
+    /// `("Node", text)`. [`Grid::id`] gives the ids of its elements by name;
     /// [`Grid::assumptions`] what SimBench leaves open.
     ///
     /// # Errors

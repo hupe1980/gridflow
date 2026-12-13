@@ -57,10 +57,11 @@ step = sim.step(900, {"loads": {"id": [40], "p_w": [80e3]}})  # your control bet
 step.solution.nodes, step.movements, step.batteries, step.temperatures
 ```
 
-pandapower and SimBench files load with `gridflow.load`, without pandapower; `grid.assumptions` lists
-what the file left open and the import filled in. `grid.four_wire(10.0)` builds such a grid's
-low-voltage part four-wire (TN-C-S, 10 Ω at each customer), so single-phase loads raise the neutral. A pandapower network in
-memory loads in one call too, and gridflow stands in for
+pandapower and SimBench files load with `gridflow.load`, without pandapower; `grid.names` keeps the
+file's names (`grid.id("load", "House 7")`), and `grid.assumptions` lists what the file left open and
+the import filled in. `grid.four_wire(10.0)` builds such a grid's low-voltage part four-wire (TN-C-S,
+10 Ω at each customer), so single-phase loads raise the neutral. A pandapower network in memory loads
+in one call too, and gridflow stands in for
 `pandapower.runpp`, its time series and its `calc_sc`, writing the same result tables:
 
 ```py

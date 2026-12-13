@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.15.0 (2026-12-13)
+
+Imported elements keep their names.
+
+- `Grid::names`, `Grid::name(id)` and `Grid::id(table, name)` (Python `Grid.names`, a dict from id to
+  name, and `Grid.id`): the `name` of every pandapower row (files and networks in memory) and the `id`
+  of every SimBench row stay with the element made of it. `Grid::id` gives no id for a name several
+  rows share; Python raises `KeyError` saying how many. `Imported::names` and `Name` carry them.
+- Messages of the pandapower import and assumptions of the four-wire build name named elements:
+  `trafo 3 "T1": no vector group …`.
+- The command line writes a `name` column after `id` (or `node`) for a named grid, with control
+  characters escaped in the aligned table.
+- Removed: `simbench::Network::id` and `Network::ids`, Python `gridflow.simbench_ids`; use
+  `Grid::id` and `Grid.names`.
+
 ## 0.14.0 (2026-12-13)
 
 Four-wire low-voltage grids from what exports give.

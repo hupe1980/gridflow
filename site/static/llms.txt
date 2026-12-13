@@ -6,7 +6,7 @@ Key facts:
 
 - Install: `cargo add gridflow` (Rust), `pip install gridflow` (Python 3.11+; wheels for Linux, macOS, Windows; installs the `gridflow` command).
 - Start: Python `gridflow.load(path).solve()`, Rust `Grid::from_json(&text)?.solve(&Options::default())?`, shell `gridflow solve grid.json`.
-- Input: gridflow JSON (units in every field name), Power Grid Model input and batch updates, pandapower JSON, SimBench CSV folders. `gridflow.load` detects each. Rust: `Grid::from_pgm_json`, `Grid::from_pandapower_json`, `Grid::from_simbench_csv`. `Grid.assumptions` lists what an import filled in where the file is silent (a transformer's vector group, an external grid's short-circuit power).
+- Input: gridflow JSON (units in every field name), Power Grid Model input and batch updates, pandapower JSON, SimBench CSV folders. `gridflow.load` detects each. Rust: `Grid::from_pgm_json`, `Grid::from_pandapower_json`, `Grid::from_simbench_csv`. `Grid.assumptions` lists what an import filled in where the file is silent (a transformer's vector group, an external grid's short-circuit power). `Grid.names` (id → name in the file) and `Grid.id(table, name)` find imported elements by name; the command line writes a `name` column.
 - pandapower drop-ins (Python): `gridflow.pandapower.runpp`, `run_timeseries`, `calc_sc` write pandapower's result tables; `Grid.from_pandapower(net)` converts a network in memory.
 - Solvers: fixed point with Anderson acceleration and current-injection Newton, chosen automatically. A result is converged within the tolerance or an error that says why.
 - Transformers: every vector group, zigzag included; ratio taps, phase shifts of any angle, taps that add voltage at an angle.
@@ -43,7 +43,7 @@ Key facts:
 - [Sensitivities](https://hupe1980.github.io/gridflow/docs/sensitivities/): voltage and loading derivatives per node and tap, how they are computed
 - [Power Grid Model input](https://hupe1980.github.io/gridflow/docs/power-grid-model/): which components and fields are read
 - [pandapower networks](https://hupe1980.github.io/gridflow/docs/pandapower/): loading a network, the drop-in runpp, run_timeseries and calc_sc, JSON files without pandapower, simulation with its batteries and tap controllers, ids, what is assumed, what is refused
-- [SimBench grids](https://hupe1980.github.io/gridflow/docs/simbench/): CSV folders in Rust, Python and on the command line, ids by name, what is assumed, four-wire
+- [SimBench grids](https://hupe1980.github.io/gridflow/docs/simbench/): CSV folders in Rust, Python and on the command line, elements by name, what is assumed, four-wire
 - [Verification and performance](https://hupe1980.github.io/gridflow/docs/verification/): test grids, tolerances, benchmark
 - [Scope](https://hupe1980.github.io/gridflow/docs/scope/): what is covered and what is not
 

@@ -186,6 +186,20 @@ impl Model {
             + self.measurements.len()
             + self.regulators.len()
     }
+
+    /// The ids of every element but measurements.
+    pub(crate) fn element_ids(&self) -> impl Iterator<Item = Id> + '_ {
+        let nodes = self.nodes.iter().map(|e| e.id);
+        nodes
+            .chain(self.lines.iter().map(|e| e.id))
+            .chain(self.links.iter().map(|e| e.id))
+            .chain(self.transformers.iter().map(|e| e.id))
+            .chain(self.sources.iter().map(|e| e.id))
+            .chain(self.loads.iter().map(|e| e.id))
+            .chain(self.generators.iter().map(|e| e.id))
+            .chain(self.shunts.iter().map(|e| e.id))
+            .chain(self.regulators.iter().map(|e| e.id))
+    }
 }
 
 /// A measured quantity for state estimation, with the standard deviation of its error.

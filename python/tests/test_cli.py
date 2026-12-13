@@ -193,3 +193,21 @@ def test_four_wire(capsys: pytest.CaptureFixture[str]) -> None:
     assert err.startswith("gridflow: assumed:") and "[neutral_conductor]" in err
     with pytest.raises(SystemExit):
         main(["solve", FEEDER, "--four-wire", "ten"])
+
+
+def test_named_grids_get_a_name_column(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    tables = {
+        "Node": "id;type;vmSetp;vaSetp;vmR\nGrid;busbar;1.0;0.0;0.4\nEnd\x1b[2J;busbar;;;0.4\n",
+        "Line": "id;nodeA;nodeB;type;length\nL1;Grid;End\x1b[2J;NAYY;0.2\n",
+        "LineType": "id;r;x;b;iMax;type\nNAYY;0.2067;0.0804248;260.752;270;cable\n",
+        "ExternalNet": "id;node;calc_type;Sk2;Rk2\nSupply;Grid;vavm;100;0.1\n",
+    }
+    for name, text in tables.items():
+        (tmp_path / f"{name}.csv").write_text(text, encoding="utf-8")
+    out = rows(run(capsys, "solve", str(tmp_path), "-q", "-f", "csv"))
+    assert list(out[0])[:2] == ["node", "name"] and out[0]["name"] == "Grid"
+    branches = rows(run(capsys, "solve", str(tmp_path), "-q", "-f", "csv", "--table", "branches"))
+    assert list(branches[0])[:2] == ["id", "name"] and branches[0]["name"] == "L1"
+    aligned = run(capsys, "solve", str(tmp_path), "-q", "-f", "table")
+    assert "\x1b" not in aligned and "End\\x1b[2J" in aligned
+    assert "name" not in rows(run(capsys, "solve", FEEDER, "-f", "csv"))[0]

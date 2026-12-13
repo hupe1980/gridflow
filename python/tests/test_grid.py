@@ -673,10 +673,16 @@ def test_simbench_tables_load_from_texts_and_folders(tmp_path: Path) -> None:
     for name, text in SIMBENCH.items():
         (tmp_path / f"{name}.csv").write_text(text, encoding="utf-8")
     (tmp_path / "LoadProfile.csv").write_text("not read", encoding="utf-8")
-    ids = gridflow.simbench_ids(tmp_path)
-    assert ids["Node"] == {"Grid": 0, "End": 1}
-    sol = gridflow.load(tmp_path).solve()
-    assert sol.u_pu(ids["Node"]["End"]) == pytest.approx(
+    grid = gridflow.load(tmp_path)
+    assert grid.names == {
+        0: "Grid",
+        1: "End",
+        1_000_000_000: "L1",
+        5_000_000_000: "House",
+        4_000_000_000: "Supply",
+    }
+    sol = grid.solve()
+    assert sol.u_pu(grid.id("Node", "End")) == pytest.approx(
         gridflow.Grid.from_simbench_csv(SIMBENCH).solve().u_pu(1), abs=1e-12
     )
     assert 1.0 < sol.nodes["u_pu"][1] < 1.02
@@ -807,3 +813,46 @@ def test_four_wire_refuses_invalid_options() -> None:
         grid.four_wire(float("nan"), earth_resistivity_ohm_m=-1.0)
     text = str(e.value)
     assert "customer" in text and "earth_resistivity_ohm_m" in text
+
+
+def test_names_and_ids_of_an_import() -> None:
+    net = {
+        "bus": {
+            "columns": ["vn_kv", "name"],
+            "index": [0, 1],
+            "data": [[0.4, "Station"], [0.4, None]],
+        },
+        "ext_grid": {"columns": ["bus"], "index": [0], "data": [[0]]},
+        "load": {
+            "columns": ["bus", "p_mw", "name"],
+            "index": [0, 1],
+            "data": [[1, 0.01, "House"], [1, 0.01, "House"]],
+        },
+    }
+    text = json.dumps(
+        {
+            "_module": "pandapower.auxiliary",
+            "_class": "pandapowerNet",
+            "_object": {
+                "f_hz": 50.0,
+                **{
+                    k: {
+                        "_module": "pandas.core.frame",
+                        "_class": "DataFrame",
+                        "_object": json.dumps(v),
+                        "orient": "split",
+                    }
+                    for k, v in net.items()
+                },
+            },
+        }
+    )
+    grid = gridflow.Grid.from_pandapower_json(text)
+    assert grid.names == {0: "Station", 5_000_000_000: "House", 5_000_000_001: "House"}
+    assert grid.id("bus", "Station") == 0
+    with pytest.raises(KeyError, match="2 load rows are named 'House'"):
+        grid.id("load", "House")
+    with pytest.raises(KeyError, match="no bus element is named 'Street'"):
+        grid.id("bus", "Street")
+    assert grid.four_wire(None).names == grid.names
+    assert gridflow.Grid.from_json(grid.to_json()).names == {}

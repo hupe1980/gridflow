@@ -91,14 +91,18 @@ fn problems(tables: &[(&'static str, String)]) -> Vec<(&'static str, Option<i64>
 #[test]
 fn units_references_and_signs() {
     let net = Network::from_csv(TABLES.iter().copied(), &Limits::default()).unwrap();
-    let m = net.to_model(&pandapower::Options::default()).unwrap().model;
+    let imported = net.to_model(&pandapower::Options::default()).unwrap();
+    let grid = Grid::from_import(imported.clone(), &Limits::default()).unwrap();
+    let m = imported.model;
     let close = |a: f64, b: f64| assert!((a - b).abs() <= 1e-12 * b.abs(), "{a} is not {b}");
-    assert_eq!(net.id("Node", "LV End"), Some(4));
-    assert_eq!(net.id("Node", "Trafo"), None);
-    assert_eq!(net.ids().count(), 16);
+    assert_eq!(grid.id("Node", "LV End"), Some(4));
+    assert_eq!(grid.id("Node", "Trafo"), None);
+    assert_eq!(grid.names().len(), 16);
+    assert_eq!(grid.name(4), Some("LV End"));
+    assert!(grid.names().iter().all(|n| grid.id(n.table, &n.name) == Some(n.id)));
 
     let line = &m.lines[0];
-    assert_eq!((Some(line.id), line.from, line.to), (net.id("Line", "MV Line"), 1, 2));
+    assert_eq!((Some(line.id), line.from, line.to), (grid.id("Line", "MV Line"), 1, 2));
     let s = line.sequence.as_ref().unwrap();
     close(s.r1.0, 0.161 * 2.5);
     close(s.x1.0, 0.117 * 2.5);
@@ -121,7 +125,7 @@ fn units_references_and_signs() {
     close(m.sources[0].u_ref_pu, 1.02);
     close(m.loads[0].p.total(), 50e3);
     let generator = |table, name| {
-        let id = net.id(table, name).unwrap();
+        let id = grid.id(table, name).unwrap();
         m.generators.iter().find(|g| g.id == id).unwrap()
     };
     close(generator("RES", "Roof").p.total(), 10e3);

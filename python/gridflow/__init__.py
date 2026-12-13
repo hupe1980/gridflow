@@ -54,7 +54,6 @@ __all__ = [
     "__version__",
     "load",
     "read_text",
-    "simbench_ids",
     "transformer_temperature",
 ]
 
@@ -697,6 +696,7 @@ class Grid:
 
     def __init__(self, native: _native.Grid) -> None:
         self._native = native
+        self._names: list[tuple[str, int, str, int]] | None = None
 
     @classmethod
     def from_json(cls, text: str) -> Grid:
@@ -736,8 +736,9 @@ class Grid:
         enforce_q_lims: bool = False,
     ) -> Grid:
         """Read a SimBench grid: the folder of its CSV tables (``Node.csv``, ``Line.csv``, …),
-        or a mapping of table names to their texts. :func:`simbench_ids` gives the ids of its
-        elements. ``enforce_q_lims``: generators keep within ``qMin`` and ``qMax``."""
+        or a mapping of table names to their texts. :attr:`Grid.names` and :meth:`Grid.id`
+        translate between its names and ids. ``enforce_q_lims``: generators keep within
+        ``qMin`` and ``qMax``."""
         return cls(_native.Grid.from_simbench(_simbench(source), enforce_q_lims))
 
     @property
@@ -754,6 +755,35 @@ class Grid:
             Assumption(table=t, index=i, field=f, rule=r, value=v, message=m)
             for t, i, f, r, v, m in self._native.assumptions()
         ]
+
+    def _named(self) -> list[tuple[str, int, str, int]]:
+        if self._names is None:
+            self._names = self._native.names()
+        return self._names
+
+    @property
+    def names(self) -> dict[int, str]:
+        """The names a pandapower or SimBench file gives the grid's elements, by id: each on
+        the element with its row's own id (a three-winding transformer's on its high-voltage
+        side, a ward's on its load, a DC line's on the generator at its first bus). Empty for
+        a grid from gridflow's or Power Grid Model's format.
+
+            >>> grid = gridflow.load("1-LV-rural1--0-sw")  # doctest: +SKIP
+            >>> nodes = grid.solve().nodes
+            >>> [grid.names.get(i) for i in nodes["node"]][:1]
+            ['LV1.101 Bus 1']
+        """
+        return {i: name for _, _, name, i in self._named()}
+
+    def id(self, table: str, name: str) -> int:
+        """The id of the element of ``table`` (``load`` in pandapower, ``Load`` in SimBench)
+        with this name. Raises :class:`KeyError` when none or several elements have it."""
+        found = [i for t, _, n, i in self._named() if t == table and n == name]
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise KeyError(f"{len(found)} {table} rows are named {name!r}: ids {found}")
+        raise KeyError(f"no {table} element is named {name!r}")
 
     def to_json(self) -> str:
         """The grid as gridflow JSON: the values, without the assumptions."""
@@ -1178,17 +1208,6 @@ def _simbench(source: str | os.PathLike[str] | Mapping[str, str]) -> list[tuple[
     if not os.path.isfile(paths["Node"]):
         raise FileNotFoundError(f"{folder}: no SimBench grid, for there is no Node.csv")
     return [(name, read_text(path)) for name, path in paths.items() if os.path.isfile(path)]
-
-
-def simbench_ids(
-    source: str | os.PathLike[str] | Mapping[str, str],
-) -> dict[str, dict[str, int]]:
-    """The ids that :meth:`Grid.from_simbench_csv` gives the elements of a SimBench grid, by
-    table and name: ``simbench_ids(folder)["Node"]["LV1.101 Bus 4"]``."""
-    ids: dict[str, dict[str, int]] = {}
-    for table, name, i in _native.simbench_ids(_simbench(source)):
-        ids.setdefault(table, {})[name] = i
-    return ids
 
 
 def load(path: str | os.PathLike[str]) -> Grid:

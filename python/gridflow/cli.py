@@ -102,7 +102,7 @@ def write(table: Table, fmt: str, out: TextIO) -> None:
         json.dump(records, out, indent=1)
         out.write("\n")
     else:
-        cells = [names] + [[_text(v) for v in row] for row in rows]
+        cells = [names] + [[_printable(_text(v)) for v in row] for row in rows]
         widths = [max(len(r[i]) for r in cells) for i in range(len(names))]
         numeric = [all(_numeric(r[i]) for r in cells[1:]) for i in range(len(names))]
         for r in cells:
@@ -292,6 +292,20 @@ def _run(args: argparse.Namespace) -> Table | None:
         counts = ", ".join(f"{len(v)} {k}" for k, v in model.items() if isinstance(v, list) and v)
         print(f"{args.grid}: valid ({counts})")
         return None
+    table = _compute(args, grid)
+    names = grid.names
+    key = next((k for k in ("id", "node") if k in table and table[k].ndim == 1), None)
+    if not names or key is None:
+        return table
+    columns: dict[str, Any] = {}
+    for k in table:
+        columns[k] = table[k]
+        if k == key:
+            columns["name"] = np.array([names.get(int(i), "") for i in table[k]], dtype=object)
+    return Table(columns)
+
+
+def _compute(args: argparse.Namespace, grid: Grid) -> Table:
     if args.command == "solve":
         options: dict[str, Any] = {
             "symmetry": args.symmetry,

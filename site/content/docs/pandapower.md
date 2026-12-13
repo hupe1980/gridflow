@@ -99,6 +99,24 @@ result = grid.solve_batch({"loads": {"id": ids, "p_w": p_w, "q_var": q_var}})
 
 In Rust it is `gridflow::pandapower::element_id("load", 7)`.
 
+### Names
+
+Every row's `name` stays with its element, so a finding goes back to the GIS or PowerFactory by
+name, from a file and from memory alike:
+
+```python
+grid.names[5_000_000_002]           # the name of load 2: 'LV6.201 Load 16'
+grid.id("load", "LV6.201 Load 16")  # 5000000002
+```
+
+In Rust: `grid.names()` (table, index, name and id, sorted by id), `grid.name(id)` and
+`grid.id(table, name)`. A three-winding transformer's name is on its `trafo3w` transformer, a ward's
+and an extended ward's on its load, a DC line's on its `dcline` generator; switches at branches
+become no element and have none. pandapower does not keep names unique: `grid.id` gives no id for a
+name several rows of the table share (Python raises `KeyError` saying how many), and `grid.names`
+lists them all. Messages of the import name named elements (`trafo 3 "T1": no vector group …`),
+and the command line writes a `name` column.
+
 ## What is read
 
 - Lines: per-km values times length, divided over `parallel` (capacitance multiplied);

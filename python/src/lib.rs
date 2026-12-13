@@ -561,16 +561,6 @@ mod _native {
         simbench::tables().collect()
     }
 
-    /// Table, name and id of every element of a SimBench grid.
-    #[pyfunction]
-    fn simbench_ids(
-        py: Python<'_>,
-        tables: Vec<(String, String)>,
-    ) -> PyResult<Vec<(&'static str, String, i64)>> {
-        let net = simbench_network(py, &tables)?;
-        Ok(net.ids().map(|(table, name, id)| (table, name.to_owned(), id)).collect())
-    }
-
     /// A validated grid.
     #[pyclass(module = "gridflow._native", frozen)]
     struct Grid(RsGrid);
@@ -666,6 +656,10 @@ mod _native {
                 .iter()
                 .map(|a| (a.table, a.index, a.field, a.rule, a.value.clone(), a.message.clone()))
                 .collect()
+        }
+
+        fn names(&self) -> Vec<(&'static str, i64, String, i64)> {
+            self.0.names().iter().map(|n| (n.table, n.index, n.name.clone(), n.id)).collect()
         }
 
         fn to_json(&self) -> String {

@@ -281,8 +281,8 @@ def simbench_csv(code: str) -> float:
     """Voltages from the CSV tables. The simbench package leaves ``tap_changer_type`` blank,
     which makes pandapower 3 ignore the tap positions; they count here."""
     texts = csv_texts(code)
-    nodes = gridflow.simbench_ids(texts)["Node"]
-    model = json.loads(gridflow.Grid.from_simbench_csv(texts).to_json())
+    named = gridflow.Grid.from_simbench_csv(texts)
+    model = json.loads(named.to_json())
     for source in model["sources"]:
         source["sk_va"] = 1e13
     grid = gridflow.Grid.from_json(json.dumps(model))
@@ -291,7 +291,7 @@ def simbench_csv(code: str) -> float:
     net = sb.get_simbench_net(code)
     net.trafo["tap_changer_type"] = "Ratio"
     reference(net)
-    got = np.array([u[nodes[name]] for name in net.bus.name])
+    got = np.array([u[named.id("Node", name)] for name in net.bus.name])
     return worst(np.where(got > 0, got, np.nan), net.res_bus.vm_pu)
 
 

@@ -333,3 +333,134 @@ fn what_a_network_leaves_open_is_listed() {
     // Assumptions belong to the import: a grid of its model has none.
     assert_eq!(Grid::new(grid.model().clone()).unwrap().assumptions(), []);
 }
+
+/// A copy of a network with a `name` column in every table: `"{table} {index}"`.
+fn named(net: &Value) -> Value {
+    let mut net = net.clone();
+    for (table, frame) in net.as_object_mut().unwrap() {
+        if table == "options" || table.starts_with("res_") || frame.get("columns").is_none() {
+            continue;
+        }
+        let index = frame["index"].clone();
+        frame["columns"].as_array_mut().unwrap().push(json!("name"));
+        for (row, i) in frame["data"].as_array_mut().unwrap().iter_mut().zip(index.as_array().unwrap()) {
+            row.as_array_mut().unwrap().push(json!(format!("{table} {i}")));
+        }
+    }
+    net
+}
+
+/// Every name is on the element with its row's own id, and only rows with an element have one:
+/// a three-winding transformer's on its high-voltage side, a ward's and an extended ward's on
+/// their load, a DC line's on its generator at `from_bus`; switches at branches have none.
+#[test]
+fn names_are_on_the_elements_of_their_rows() {
+    for stored_net in ["industrial.json", "transmission.json"] {
+        let net = named(&stored(stored_net));
+        let grid = Grid::from_pandapower_json(&file(&net)).unwrap();
+        let m = grid.model();
+        assert!(grid.names().windows(2).all(|w| w[0].id < w[1].id));
+        for n in grid.names() {
+            assert_eq!(n.name, format!("{} {}", n.table, n.index));
+            assert_eq!(Some(n.id), element_id(n.table, n.index));
+            assert_eq!(grid.name(n.id), Some(n.name.as_str()));
+            assert_eq!(grid.id(n.table, &n.name), Some(n.id));
+        }
+        let ids: std::collections::HashSet<_> = m
+            .nodes
+            .iter()
+            .map(|e| e.id)
+            .chain(m.lines.iter().map(|e| e.id))
+            .chain(m.links.iter().map(|e| e.id))
+            .chain(m.transformers.iter().map(|e| e.id))
+            .chain(m.sources.iter().map(|e| e.id))
+            .chain(m.loads.iter().map(|e| e.id))
+            .chain(m.generators.iter().map(|e| e.id))
+            .chain(m.shunts.iter().map(|e| e.id))
+            .collect();
+        let mut rows = 0;
+        for (table, frame) in net.as_object().unwrap() {
+            let Some(index) = frame.get("index").and_then(Value::as_array) else { continue };
+            for i in index {
+                let id = element_id(table, i.as_i64().unwrap());
+                let has = id.is_some_and(|id| ids.contains(&id));
+                assert_eq!(id.and_then(|id| grid.name(id)).is_some(), has, "{stored_net}: {table} {i}");
+                rows += usize::from(has);
+            }
+        }
+        assert_eq!(grid.names().len(), rows);
+    }
+    let industrial = Grid::from_pandapower_json(&file(&named(&stored("industrial.json")))).unwrap();
+    let net = stored("industrial.json");
+    let hv = column(&net["trafo3w"], "hv_bus")[0] as i64;
+    let t =
+        industrial.model().transformers.iter().find(|t| industrial.name(t.id) == Some("trafo3w 0")).unwrap();
+    assert_eq!(t.from, hv);
+    assert!(industrial.model().loads.iter().any(|l| industrial.name(l.id) == Some("ward 0")));
+    let line_switches = column(&net["switch"], "element").len();
+    assert!(line_switches > industrial.names().iter().filter(|n| n.table == "switch").count());
+    let transmission = Grid::from_pandapower_json(&file(&named(&stored("transmission.json")))).unwrap();
+    let m = transmission.model();
+    assert!(m.generators.iter().any(|g| transmission.name(g.id) == Some("dcline 0")));
+    assert!(m.loads.iter().any(|l| transmission.name(l.id) == Some("xward 0")));
+}
+
+/// Blank names, a row the conversion skips and a name two rows share; a model's grid has
+/// none, a four-wire build keeps them.
+#[test]
+fn names_that_find_nothing() {
+    let mut net = small();
+    net["bus"] = frame(&["vn_kv", "in_service", "name"], &json!([[0.4, true, "Station"], [0.4, true, null]]));
+    net["line"] = frame(
+        &[
+            "from_bus",
+            "to_bus",
+            "length_km",
+            "r_ohm_per_km",
+            "x_ohm_per_km",
+            "c_nf_per_km",
+            "in_service",
+            "name",
+        ],
+        &json!([[0, 1, 0.1, 0.2, 0.08, 260.0, true, " "], [0, 1, null, 0.2, 0.08, 260.0, false, "Gone"]]),
+    );
+    net["load"] = frame(
+        &["bus", "p_mw", "q_mvar", "in_service", "name"],
+        &json!([
+            [1, 0.02, 0.004, true, "House"],
+            [1, 0.02, 0.004, true, "House"],
+            [1, 0.01, 0.0, true, "NaN"]
+        ]),
+    );
+    let grid = Grid::from_pandapower_json(&file(&net)).unwrap();
+    let names: Vec<_> = grid.names().iter().map(|n| (n.table, n.index, n.name.as_str())).collect();
+    assert_eq!(names, [("bus", 0, "Station"), ("load", 0, "House"), ("load", 1, "House")]);
+    assert_eq!(grid.id("load", "House"), None);
+    assert_eq!(grid.id("bus", "Station"), Some(0));
+    assert_eq!(grid.id("load", "Station"), None);
+    assert_eq!(grid.id("line", "Gone"), None);
+    assert_eq!(Grid::new(grid.model().clone()).unwrap().names(), []);
+    let four = grid.four_wire(&gridflow::FourWire::new(None)).unwrap();
+    assert_eq!(four.names(), grid.names());
+    let mut net = net.clone();
+    net["line"]["data"][0][7] = json!("Cable 1");
+    let four =
+        Grid::from_pandapower_json(&file(&net)).unwrap().four_wire(&gridflow::FourWire::new(None)).unwrap();
+    let neutral = four.assumptions().iter().find(|a| a.rule == "neutral_conductor").unwrap();
+    assert!(neutral.message.starts_with("line 1000000000 \"Cable 1\": neutral"), "{}", neutral.message);
+}
+
+/// Messages of the import name a named element after its table and index.
+#[test]
+fn messages_name_the_element() {
+    let open =
+        frame(&["bus", "vm_pu", "va_degree", "x0x_max", "in_service"], &json!([[2, 1.0, 0.0, 1.5, true]]));
+    let mut net = named(&with_transformer(None, 5.0, open));
+    let grid = Grid::from_pandapower_json(&file(&net)).unwrap();
+    let vector_group = grid.assumptions().iter().find(|a| a.rule == "vector_group").unwrap();
+    assert!(vector_group.message.starts_with("trafo 0 \"trafo 0\": "), "{}", vector_group.message);
+    net["switch"] =
+        frame(&["bus", "element", "et", "closed", "z_ohm", "name"], &json!([[0, 1, "b", true, 0.1, "S1"]]));
+    let Err(Error::Import { problems, .. }) = Grid::from_pandapower_json(&file(&net)) else { panic!() };
+    assert!(problems[0].message.starts_with("switch 0 \"S1\" is a closed"), "{}", problems[0].message);
+}

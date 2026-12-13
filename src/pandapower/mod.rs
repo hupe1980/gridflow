@@ -12,7 +12,8 @@
 //!
 //! Element models follow pandapower's documentation (Thurner et al. 2018, IEEE Trans. Power
 //! Systems 33(6), 6510-6521). Node ids are bus indices; every other element's id is
-//! [`element_id`] of its table and index. Every element or value gridflow cannot represent is
+//! [`element_id`] of its table and index, and its `name` stays with it ([`Grid::names`](crate::Grid::names)).
+//! Every element or value gridflow cannot represent is
 //! refused, all at once, in one [`Error::Import`]. A value the network leaves open and
 //! pandapower has no default for, such as a vector group, is filled in and listed as an
 //! [`Assumption`](crate::Assumption).
@@ -103,6 +104,7 @@ const TEXTS: &[&str] = &[
     "et",
     "generator_type",
     "loss_side",
+    "name",
     "tap2_changer_type",
     "tap2_side",
     "tap_changer_type",

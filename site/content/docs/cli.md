@@ -67,7 +67,8 @@ the first failed scenario and why.
 | `json` | an array of records, NaN as `null` |
 
 `-o FILE` writes to a file. Complex columns (voltages, conductor currents) become two
-columns, `_re` and `_im`.
+columns, `_re` and `_im`. A pandapower or SimBench grid adds a `name` column after `id` (or `node`)
+with the element's name in the file; the aligned table escapes control characters in it.
 
 `--four-wire OHMS` first builds the grid's low-voltage part [four-wire](@/docs/model.md#four-wire-low-voltage-grids),
 the neutral earthed through `OHMS` at each customer (`10`, `10+2j`, or `none` for the substation only):

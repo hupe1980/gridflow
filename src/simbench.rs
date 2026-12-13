@@ -16,7 +16,7 @@
 //!     eprintln!("{assumption}"); // Transformer "LV1.101 Trafo 1": no vector group; taken as Dyn5 …
 //! }
 //! let solution = grid.solve(&Options::default())?;
-//! let node = net.id("Node", "LV1.101 Bus 4").expect("a node of this grid");
+//! let node = grid.id("Node", "LV1.101 Bus 4").expect("a node of this grid");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -25,15 +25,14 @@
 //! Documentation*, EN-1.0.0). The element models are pandapower's, so a grid gives the results
 //! of SimBench's own pandapower networks; see [`crate::pandapower`].
 //!
-//! Elements are named by text ids in the files and by integers in a grid: [`Network::id`] and
-//! [`Network::ids`] translate. Transformers stay at `tappos`: `autoTap` starts no regulator.
+//! Elements are named by text ids in the files and by integers in a grid: [`Grid::names`](crate::Grid::names)
+//! and [`Grid::id`](crate::Grid::id) translate. Transformers stay at `tappos`: `autoTap` starts no regulator.
 //! Profiles, study cases, coordinates and measurements are not read.
 #![deny(clippy::indexing_slicing)]
 
 use crate::Limits;
 use crate::error::{Error, ImportProblem};
-use crate::import::{Assumption, Imported};
-use crate::model::Id;
+use crate::import::{Assumption, Imported, Name};
 use crate::pandapower::{self, Options, element_id};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -373,22 +372,16 @@ impl Network {
         }
         imported.assumptions.extend(self.assumptions.iter().cloned());
         imported.assumptions.sort_by_key(|a| (table_order(a.table), a.index));
-        Ok(imported)
-    }
-
-    /// The id in the grid of the element with this name, `None` when the table has none.
-    ///
-    /// Searches the table; for many names collect [`Network::ids`] into a map.
-    #[must_use]
-    pub fn id(&self, table: &str, name: &str) -> Option<Id> {
-        self.ids().find(|(t, n, _)| *t == table && *n == name).map(|(.., id)| id)
-    }
-
-    /// Table, name and id of every element that has a name. A DC line is a generator at each
-    /// end; its id is the one at node A.
-    pub fn ids(&self) -> impl Iterator<Item = (&'static str, &str, Id)> + '_ {
-        let named = self.elements.iter().filter(|e| !e.name.is_empty());
-        named.filter_map(|e| Some((e.table, e.name.as_str(), element_id(e.target, e.index)?)))
+        // A DC line is a generator at each end; its name is on the one at node A.
+        imported.names = self
+            .elements
+            .iter()
+            .filter_map(|e| {
+                let id = element_id(e.target, e.index)?;
+                Some(Name { table: e.table, index: e.row as i64, name: e.name.clone(), id })
+            })
+            .collect();
+        Ok(imported.keep_names())
     }
 }
 

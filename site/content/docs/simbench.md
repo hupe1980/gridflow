@@ -14,9 +14,10 @@ without pandapower or the simbench package:
 ```python
 import gridflow
 
-grid = gridflow.load("1-LV-rural1--0-sw")          # the folder
-ids = gridflow.simbench_ids("1-LV-rural1--0-sw")   # table -> name -> id
-grid.solve().u_pu(ids["Node"]["LV1.101 Bus 4"])
+grid = gridflow.load("1-LV-rural1--0-sw")           # the folder
+solution = grid.solve()
+solution.u_pu(grid.id("Node", "LV1.101 Bus 4"))
+[grid.names[i] for i in solution.nodes["node"]]      # the SimBench name of each row
 ```
 
 ```bash
@@ -37,11 +38,13 @@ for table in simbench::tables() {
 let tables = texts.iter().map(|(name, text)| (*name, text.as_str()));
 let net = simbench::Network::from_csv(tables, &Limits::default())?;
 let grid = Grid::from_import(net.to_model(&pandapower::Options::default())?, &Limits::default())?;
-let node = net.id("Node", "LV1.101 Bus 4");
+let node = grid.id("Node", "LV1.101 Bus 4");
 ```
 
-`Grid::from_simbench_csv(tables)` does the same in one call when no names are needed, and
-`Grid::from_simbench_csv_with` takes the options and limits.
+`Grid::from_simbench_csv(tables)` does the same in one call, and `Grid::from_simbench_csv_with` takes
+the options and limits. Every element keeps its SimBench `id` as its name: `grid.names` (Rust
+`Grid::names` and `Grid::name(id)`) and `grid.id(table, name)` translate, and the command line writes
+a `name` column.
 `Grid.from_simbench_csv` in Python also takes a mapping of table names to texts, and
 `enforce_q_lims=True` keeps power plants within `qMin` and `qMax`.
 
