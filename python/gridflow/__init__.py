@@ -3,10 +3,10 @@ distribution grids, backed by the Rust
 crate ``gridflow``.
 
     >>> import gridflow
-    >>> grid = gridflow.load("examples/feeder.json")  # doctest: +SKIP
-    >>> sol = grid.solve()  # doctest: +SKIP
-    >>> sol.u_pu(3)  # doctest: +SKIP
-    0.955...
+    >>> grid = gridflow.example()
+    >>> sol = grid.solve()
+    >>> round(sol.u_pu(3), 4)
+    0.9551
 
 Grids load from gridflow JSON, Power Grid Model input JSON, pandapower JSON or a folder of
 SimBench tables; every problem of a grid is
@@ -52,6 +52,7 @@ __all__ = [
     "Step",
     "Table",
     "__version__",
+    "example",
     "load",
     "read_text",
     "transformer_temperature",
@@ -91,6 +92,7 @@ _DTYPES = {"f8": "<f8", "i8": "<i8", "c16": "<c16", "bool": "?"}
 def _column(kind: str, payload: Any, shape: tuple[int, ...] | None = None) -> npt.NDArray[Any]:
     if kind == "str":
         array = np.asarray(payload, dtype=object)
+        array.setflags(write=False)
     else:
         array = np.frombuffer(payload, dtype=_DTYPES[kind])
     return array.reshape(shape) if shape is not None else array
@@ -218,8 +220,8 @@ class Solution:
 
     @property
     def appliances(self) -> Table:
-        """id, kind, node, p, q, energized, curtailed (W a P(U) control holds back) and
-        limited (a control at the end of its characteristic or reducing P)."""
+        """id, kind, node, p, q, energized, curtailed (active magnitude withheld
+        in W) and limited (curve endpoint, active reduction or capability limit)."""
         return Table._from_native(self._native.table("appliances"))
 
     @property
@@ -463,19 +465,56 @@ class BatchSolution:
         """The full solution of one scenario; raises its error if it failed."""
         return Solution(self._native.solution(scenario))
 
+    def voltages(self) -> Table:
+        """Read just node, terminal, u_neutral_pu and energized, in node table order.
+
+        Value columns have shape (scenarios, rows). Neutral rows and failed voltages
+        are NaN. Check ok before interpreting supply. Keep the table for repeated use.
+        """
+        if self._nodes is not None:
+            return Table(
+                {k: self._nodes[k] for k in ("node", "terminal", "u_neutral_pu", "energized")}
+            )
+        table = Table._from_native(self._native.voltages())
+        return Table(
+            {
+                k: v if k in ("node", "terminal") else v.reshape(len(self), table.rows)
+                for k, v in table.items()
+            }
+        )
+
     @property
     def nodes(self) -> Table:
-        """Row keys (node, terminal, base) and, shaped (scenarios, rows): voltage, u_pu and
+        """Keys (node, terminal, base) and (scenarios, rows) columns voltage, energized, u_pu and
         u_neutral_pu (against the node's neutral, NaN on the neutral's row)."""
         if self._nodes is None:
             columns: dict[str, npt.NDArray[Any]] = {}
             for name, kind, payload in self._native.nodes():
                 columns[name] = _column(kind, payload)
             rows = len(columns["node"])
-            for name in ("voltage", "u_pu", "u_neutral_pu"):
+            for name in ("voltage", "u_pu", "u_neutral_pu", "energized"):
                 columns[name] = columns[name].reshape(len(self), rows)
             self._nodes = Table(columns)
         return self._nodes
+
+    def loadings(self) -> Table:
+        """Read only branch id, kind and fraction of rating, in branch table order.
+
+        Loading has shape (scenarios, branches). Links, unrated lines and failed
+        solves have NaN loading. Check ok first. Keep the table for repeated use.
+        """
+        if self._flow_columns is not None:
+            f = self._flow_columns
+            ids = f["branch_id"]
+            return Table(
+                {
+                    "id": ids,
+                    "kind": f["branch_kind"],
+                    "loading": f["loading"].reshape(len(self), len(ids)),
+                }
+            )
+        table = Table._from_native(self._native.loadings())
+        return Table({**table, "loading": table["loading"].reshape(len(self), table.rows)})
 
     def _flows(self) -> dict[str, npt.NDArray[Any]]:
         if self._flow_columns is None:
@@ -491,7 +530,7 @@ class BatchSolution:
         f = self._flows()
         columns: dict[str, npt.NDArray[Any]] = {"id": f["branch_id"], "kind": f["branch_kind"]}
         for name in ("p_from", "q_from", "p_to", "q_to", "i_from", "i_to", "loading"):
-            columns[name] = f[name].reshape(len(self), -1)
+            columns[name] = f[name].reshape(len(self), len(columns["id"]))
         return Table(columns)
 
     @property
@@ -504,7 +543,7 @@ class BatchSolution:
             "kind": f["appliance_kind"],
         }
         for name in ("p", "q", "curtailed", "limited"):
-            columns[name] = f[name].reshape(len(self), -1)
+            columns[name] = f[name].reshape(len(self), len(columns["id"]))
         return Table(columns)
 
     @property
@@ -515,7 +554,7 @@ class BatchSolution:
             name: _column(kind, payload) for name, kind, payload in self._native.regulators()
         }
         for name in ("tap", "u_control"):
-            columns[name] = columns[name].reshape(len(self), -1)
+            columns[name] = columns[name].reshape(len(self), len(columns["id"]))
         return Table(columns)
 
     @property
@@ -683,7 +722,9 @@ def _arrays(
     count: int | None = None
     native: list[tuple[str, bytes, list[tuple[str, bytes, int]]]] = []
     for component, spec in updates.items():
-        ids = np.ascontiguousarray(spec["id"], dtype="<i8")
+        ids = np.asarray(spec["id"], dtype="<i8")
+        if ids.ndim != 1:
+            raise ValueError(f"{component}.id must be one-dimensional")
         columns = []
         for field, values in spec.items():
             if field == "id":
@@ -696,6 +737,8 @@ def _arrays(
                 )
             if count is None:
                 count = array.shape[0]
+                if count > 1_000_000:
+                    raise ValueError("a batch can have at most 1,000,000 scenarios")
             elif array.shape[0] != count:
                 raise ValueError(
                     f"{component}.{field} has {array.shape[0]} scenarios, others {count}"
@@ -705,6 +748,17 @@ def _arrays(
             columns.append((field, np.swapaxes(array, 0, 1).tobytes(), width))
         native.append((component, ids.tobytes(), columns))
     return count or 0, native
+
+
+def _check_chunk_size(chunk_size: int) -> None:
+    if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size <= 0:
+        raise ValueError("chunk_size must be a positive integer")
+
+
+def _chunks(cursor: _native.BatchChunks) -> Iterator[tuple[int, BatchSolution]]:
+    while (item := cursor.pull()) is not None:
+        yield item[0], BatchSolution(item[1])
+        del item
 
 
 class Grid:
@@ -888,6 +942,48 @@ class Grid:
         count, native = _arrays(updates)
         return BatchSolution(self._native.solve_batch_arrays(count, native, *args))
 
+    def solve_batch_chunks(
+        self,
+        updates: str | Mapping[str, _UpdateSpec],
+        *,
+        chunk_size: int = 512,
+        symmetry: Symmetry = "auto",
+        method: Method = "auto",
+        tolerance: float = 1e-8,
+        max_iterations: int | None = None,
+        acceleration: bool = True,
+        threads: int | None = None,
+        taps: Taps = "band",
+    ) -> Iterator[tuple[int, BatchSolution]]:
+        """Validate and snapshot all profiles now, then solve one chunk per pull.
+
+        Each pair holds a zero-based start and an independent batch result. Add
+        the start to a local scenario index to find its input row. Stop iterating
+        to skip the rest. Input storage still scales with the whole forecast.
+        """
+        _check_chunk_size(chunk_size)
+        if isinstance(updates, str):
+            text, count = updates, 0
+            native: list[tuple[str, bytes, list[tuple[str, bytes, int]]]] = []
+        else:
+            text = None
+            count, native = _arrays(updates)
+        cursor = self._native.solve_batch_chunks(
+            text,
+            count,
+            native,
+            chunk_size,
+            symmetry,
+            method,
+            tolerance,
+            max_iterations,
+            acceleration,
+            threads,
+            taps,
+        )
+
+        return _chunks(cursor)
+
     def simulation(
         self,
         symmetry: Symmetry = "auto",
@@ -948,6 +1044,38 @@ class Grid:
         return BatchSolution(
             self._native.estimate_batch_arrays(
                 count, native, symmetry, tolerance, max_iterations, pseudo_sigma, threads
+            )
+        )
+
+    def estimate_batch_chunks(
+        self,
+        updates: Mapping[str, _UpdateSpec],
+        *,
+        chunk_size: int = 512,
+        symmetry: Symmetry = "auto",
+        tolerance: float = 1e-8,
+        max_iterations: int | None = None,
+        pseudo_sigma: float = 0.5,
+        threads: int | None = None,
+    ) -> Iterator[tuple[int, BatchSolution]]:
+        """Validate and snapshot all inputs now, then estimate one chunk per pull.
+
+        Updates and options follow :meth:`estimate_batch`. Each pair contains the
+        first global scenario index and its batch. Inspect ``part.ok`` before
+        comparing objectives. Drop processed parts to limit result memory.
+        """
+        _check_chunk_size(chunk_size)
+        count, native = _arrays(updates)
+        return _chunks(
+            self._native.estimate_batch_chunks(
+                count,
+                native,
+                symmetry,
+                tolerance,
+                max_iterations,
+                pseudo_sigma,
+                threads,
+                chunk_size,
             )
         )
 
@@ -1023,8 +1151,8 @@ class Grid:
 
         ``phase`` connects a single-phase unit, else every phase of the node. ``cos_phi`` below 1
         absorbs reactive power for generation and draws it for load. Voltages are phase to
-        neutral where the node has a neutral. The capacity is feasible and within ``tolerance``
-        (relative) of the limit. ``together=True`` adds the same power at every node at once:
+        neutral where the node has a neutral. The search stops at relative width ``tolerance``
+        with a 1 W floor. ``together=True`` adds the same power at every node at once:
         the uniform penetration a feeder takes, the same on every row.
         """
         return Table._from_native(
@@ -1096,8 +1224,10 @@ class Grid:
         within ``u_min_pu``..``u_max_pu`` and every branch loading at most ``max_loading``.
         One row per scenario with ``scenario``, ``import_w``, ``import_limit``,
         ``import_element``, ``import_terminal`` and the same for ``export``; limits as for
-        :meth:`hosting_capacity`. A scenario that already breaks a limit has zero envelopes
-        with ``base_case``, one that does not converge zero with ``not_converged``.
+        :meth:`hosting_capacity`. A failed base solve gives zero with ``not_converged``.
+        A disconnected selection gives zero with ``unsupplied`` and the smallest
+        affected node ID. A supplied base outside its limits gives zero with
+        ``base_case``. Only equal simultaneous dispatch is tested.
         """
         pgm, count, native = None, 0, None
         if isinstance(batch, str):
@@ -1198,6 +1328,18 @@ class Grid:
 # The crate's default input limit (`Limits::bytes`): a larger file is refused before it is
 # read whole.
 _MAX_BYTES = 256 << 20
+
+
+_ExampleName = Literal["feeder", "measured", "substation"]
+
+
+def example(name: _ExampleName = "feeder") -> Grid:
+    """Load a fresh built-in model without reading a file.
+
+    Use ``feeder`` for power flow, ``measured`` for estimation or ``substation``
+    for tap regulation and storage. Unknown names raise ValueError.
+    """
+    return Grid.from_json(_native.example_json(name))
 
 
 def read_text(path: str | os.PathLike[str]) -> str:

@@ -482,6 +482,19 @@ fn a_batch_estimate_equals_single_estimates_for_any_thread_count() {
     let batch = profiles.iter().cloned().fold(gridflow::Batch::new(4), gridflow::Batch::measurement);
     let one = grid.estimate_batch(batch.clone(), &Options { threads: Some(1), ..options }).unwrap();
     let many = grid.estimate_batch(batch, &Options { threads: Some(4), ..options }).unwrap();
+    let nodes = one.nodes();
+    let projected = many.voltages();
+    let loading = many.loadings();
+    assert_eq!(loading.id, one.flows().branch_id);
+    for (a, b) in loading.loading.iter().zip(&one.flows().loading) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+    assert_eq!(projected.energized, nodes.energized);
+    let expected = nodes.u_neutral_pu();
+    assert_eq!(projected.u_neutral_pu.len(), expected.len());
+    for (a, b) in projected.u_neutral_pu.iter().zip(expected) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
     for (k, &scale) in scale.iter().enumerate() {
         let single_ms: Vec<Measurement> = ms
             .iter()
@@ -504,6 +517,8 @@ fn a_batch_estimate_equals_single_estimates_for_any_thread_count() {
         let single = with(&model, single_ms).estimate(&options).unwrap();
         let (a, b) = (one.solution(k).unwrap(), many.solution(k).unwrap());
         assert_eq!(a, b, "scenario {k} depends on the thread count");
+        let span = k * nodes.rows()..(k + 1) * nodes.rows();
+        assert_eq!(nodes.energized[span], single.solution().nodes().energized);
         assert!(worst_voltage_gap(single.solution(), &a) < 1e-12, "scenario {k}");
         assert!(
             (one.objective(k).unwrap() - single.objective()).abs() <= 1e-9 * single.objective().max(1e-9)
@@ -522,4 +537,83 @@ fn docs_estimation_example_runs() -> Result<(), gridflow::Error> {
     assert!(m.normalized.iter().all(|r| r.abs() < 1.0));
     assert_eq!(estimate.degrees_of_freedom(), 4);
     Ok(())
+}
+
+#[test]
+fn estimate_chunks_preserve_readings_and_failures() {
+    use gridflow::{Batch, MeasurementProfile};
+    let grid = Grid::from_json(include_str!("../examples/measured.json")).unwrap();
+    let options = Options::default();
+    let b = Batch::new(5)
+        .measurement(MeasurementProfile::new(51, vec![220., 221., 1e15, 219., f64::NAN]))
+        .measurement(MeasurementProfile::new(52, vec![94e3; 5]).q_var(vec![20e3, 21e3, 23e3, 19e3, 22e3]));
+    let eager = grid.estimate_batch(b.clone(), &options).unwrap();
+    assert_eq!(eager.failed(), 1);
+    let mut chunks = grid.estimate_batch_chunks(b, &options, 2).unwrap();
+    assert_eq!(chunks.len(), 3);
+    let expected = eager.voltages();
+    let mut seen = 0;
+    for (start, part) in chunks.by_ref() {
+        assert_eq!(start, seen);
+        let v = part.voltages();
+        for j in 0..part.len() {
+            assert_eq!(part.objective(j), eager.objective(start + j));
+            assert_eq!(
+                part.error(j).map(ToString::to_string),
+                eager.error(start + j).map(ToString::to_string)
+            );
+        }
+        let offset = start * v.rows();
+        for (i, u) in v.u_neutral_pu.iter().enumerate() {
+            assert_eq!(u.to_bits(), expected.u_neutral_pu[offset + i].to_bits());
+        }
+        seen += part.len();
+    }
+    assert_eq!(seen, 5);
+    assert_eq!(chunks.len(), 0);
+    assert_eq!(grid.estimate_batch_chunks(Batch::new(0), &options, 1).unwrap().len(), 0);
+    assert!(grid.estimate_batch_chunks(Batch::new(1), &options, 0).is_err());
+}
+
+#[test]
+fn estimate_rejects_negative_magnitudes_before_iteration() {
+    for id in [51, 53] {
+        let grid = Grid::from_json(include_str!("../examples/measured.json")).unwrap();
+        let b = gridflow::Batch::new(3).measurement(gridflow::MeasurementProfile::new(id, vec![1., 0., -1.]));
+        let o = Options::default();
+        assert!(matches!(grid.estimate_batch(b.clone(), &o), Err(gridflow::Error::Invalid(_))));
+        assert!(matches!(grid.estimate_batch_chunks(b, &o, 1), Err(gridflow::Error::Invalid(_))));
+    }
+}
+
+#[test]
+fn phase_specific_profiles_survive_selection() {
+    use gridflow::{Batch, MeasurementProfile};
+    let model = feeder();
+    let options = Options { symmetry: Symmetry::Asymmetric, ..Options::default() };
+    let truth = Grid::new(model.clone()).unwrap().solve(&options).unwrap();
+    let mut sensors = exact(&truth, false);
+    for m in &mut sensors[..3] {
+        if let Measurement::Voltage { id, .. } = m {
+            *id = 1001;
+        }
+    }
+    let grid = with(&model, sensors);
+    let b = Batch::new(3)
+        .measurement(MeasurementProfile::new(1001, vec![229., 230., 231.]).terminal(Terminal::A))
+        .measurement(MeasurementProfile::new(1001, vec![233., 230., 227.]).terminal(Terminal::B));
+    let single = b.scenario(2);
+    assert_eq!(single.measurements()[1].terminal, Some(Terminal::B));
+    assert_eq!(single.measurements()[1].value, [227.]);
+    let e = grid.estimate_batch(b.clone(), &options).unwrap();
+    assert_eq!(e.failed(), 0);
+    for (start, part) in grid.estimate_batch_chunks(b, &options, 2).unwrap() {
+        for k in 0..part.len() {
+            assert_eq!(part.objective(k), e.objective(start + k));
+            assert_eq!(
+                part.solution(k).unwrap().nodes().voltage,
+                e.solution(start + k).unwrap().nodes().voltage
+            );
+        }
+    }
 }

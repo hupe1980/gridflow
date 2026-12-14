@@ -47,7 +47,7 @@ const SAME_TIME: f64 = 1e-6;
 /// use gridflow::units::{Vars, Watts};
 /// use gridflow::{Batch, Grid, Options, Profile};
 ///
-/// let mut model = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?.model().clone();
+/// let mut model = Grid::from_json(gridflow::examples::FEEDER)?.model().clone();
 /// // A battery of 50 kWh at node 3.
 /// model.generators.push(Load::new(90, 3, Watts(0.0), Vars(0.0)).storing(Storage::new(50e3)));
 /// let mut sim = Grid::new(model)?.simulation(&Options::default())?;

@@ -171,13 +171,6 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2.5rem 0; }
 .tabs pre { margin: 0.5rem 0 0; border: 0; font-size: 0.84rem; }
 #tab-python:checked ~ .panel-python, #tab-rust:checked ~ .panel-rust { display: block; }
 
-.stats { border-block: 1px solid var(--line); background: var(--bg-raised); padding: 2rem 0 1.4rem; }
-.stats dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 1.5rem; margin: 0; max-width: none; }
-.stats dt { font-size: 0.8rem; color: var(--fg-faint); text-transform: uppercase; letter-spacing: 0.05em; }
-.stats dd { margin: 0.2rem 0 0.2rem; font-size: 1.9rem; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.stats dl p { margin: 0; font-size: 0.88rem; color: var(--fg-muted); }
-.stats .note { margin: 1.2rem 0 0; }
-
 .section-title { font-size: clamp(1.5rem, 1.2rem + 1vw, 2rem); margin: 4.5rem 0 1.2rem; }
 .features { grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr)); }
 

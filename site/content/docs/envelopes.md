@@ -52,13 +52,34 @@ switching profiles. Without one, the result is one row for the grid as given.
 | Column | |
 |---|---|
 | `import_w`, `export_w` | the envelope per connection (W) |
-| `import_limit`, `export_limit` | `voltage_low`, `voltage_high`, `loading`, `max_power`, `base_case` or `not_converged` |
+| `import_limit`, `export_limit` | `voltage_low`, `voltage_high`, `loading`, `max_power`, `base_case`, `unsupplied` or `not_converged` |
 | `import_element`, `export_element` | the node or branch of that limit |
 | `import_terminal`, `export_terminal` | the phase of a voltage limit |
 
-A step whose forecast already breaks a limit has zero envelopes with `base_case` and the
-element that breaks it; a step whose power flow fails has zero with `not_converged`.
-Neither stops the other steps.
+## When a connection loses supply
+
+Forecast profiles are validated against the original grid before any scenario is searched.
+An unknown ID rejects the forecast. For a valid forecast, check the reason on each row.
+
+1. If the base solve fails, both powers are zero with `not_converged`.
+2. If a selected connection lacks supply, both are zero with `unsupplied`. The element is
+   the smallest disconnected node ID in the selection. The terminal is absent.
+3. Otherwise an existing violation gives zero with `base_case` and its binding element.
+
+Each step is independent. On the [example feeder](@/docs/getting-started.md), opening line 30
+disconnects node 3. Including node 2 in the selection keeps the same group throughout.
+
+```python
+switching = {"branches": {"id": [30], "status": [[1], [0], [1]]}}
+limits = grid.envelopes(switching, nodes=[2, 3])
+assert limits["import_limit"][1] == "unsupplied"
+assert limits["export_element"][1] == 3
+assert limits["import_w"][0] == limits["import_w"][2]
+```
+
+The two searches test everyone importing equally or everyone exporting equally.
+Independent choices within those endpoints can give different voltages and loadings.
+Replay the intended dispatch before using it.
 
 ## Options
 
@@ -68,7 +89,7 @@ Neither stops the other steps.
 | `cos_phi` | 1 | power factor: import draws and export absorbs reactive power |
 | `u_min_pu`, `u_max_pu` | 0.9, 1.1 | voltage band, per unit of `U_n/√3` |
 | `max_loading` | 1 | largest loading of lines and transformers |
-| `tolerance` | 1e-3 | relative accuracy of the envelope |
+| `tolerance` | 1e-3 | relative bracket width, with a 1 W floor |
 | `max_power_w` | 1e8 | largest power searched per connection, W |
 | `solve` | defaults | power-flow options (Python: `symmetry`, `taps`, `threads`) |
 
@@ -76,12 +97,12 @@ Neither stops the other steps.
 
 Each step and direction is a [hosting-capacity](@/docs/hosting-capacity.md) search with
 every connection at once (`together`), its base the step's forecast instead of the grid as
-given. The envelope is feasible in a converged power flow, and a power at most `tolerance`
-above it breaks the reported limit. All searches of up to 512 steps run as one batch per
+given. A bracketed result gives the last feasible lower power.
+The upper trial is within the greater of 1 W and `tolerance` times the upper power.
+If that trial fails to solve, the reason is `not_converged` and the lower power can be
+positive. A feasible search cap gives `max_power`. All searches of up to 512 steps run as one batch per
 round, so a year of hourly steps of a 1000-node feeder takes seconds
 ([timings](@/docs/verification.md#performance)).
 
 Envelopes depend strongly on whether the power flow is linear or non-linear (de Carvalho
-et al. 2026); these come from the full non-linear power flow. Equal allocation
-is the fair baseline; optimal or weighted shares per customer need an optimal power flow
-and are not covered.
+et al. 2026); these come from the full non-linear power flow. Weighted and optimized allocations are outside this calculation.

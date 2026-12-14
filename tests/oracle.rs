@@ -208,7 +208,11 @@ fn four_wire_agrees_with_opendss() {
 /// of its rating, and every method lands on the same answer.
 #[test]
 fn controls_agree_with_opendss() {
-    let name = "controls_feeder";
+    check_control_fixture("controls_feeder");
+    check_control_fixture("controls_priority");
+}
+
+fn check_control_fixture(name: &str) {
     let text = std::fs::read_to_string(dir().join(format!("{name}.gridflow.json"))).unwrap();
     let grid = Grid::from_json(&text).unwrap();
     let answer: Value =

@@ -227,6 +227,11 @@ fn a_regulated_batch_equals_its_single_solves() {
     let batch = Batch::new(n).load(Profile::new(30).p_w(mv.clone())).load(Profile::new(31).p_w(lv.clone()));
     let grid = Grid::new(cascade()).unwrap();
     let one = grid.solve_batch(batch.clone(), &Options { threads: Some(1), ..Options::default() }).unwrap();
+    for (start, part) in grid.solve_batch_chunks(batch.clone(), &Options::default(), 7).unwrap() {
+        for k in 0..part.len() {
+            assert_eq!(part.regulators(k), one.regulators(start + k));
+        }
+    }
     let four = grid.solve_batch(batch, &Options { threads: Some(4), ..Options::default() }).unwrap();
     assert_eq!(one.failed(), 0);
     let mut vectors = std::collections::HashSet::new();
@@ -244,7 +249,12 @@ fn a_regulated_batch_equals_its_single_solves() {
     }
     assert!(vectors.len() >= 4, "only {} position vectors", vectors.len());
     // Flows use each scenario's own taps.
+    let projected = one.loadings();
     let flows = one.flows();
+    assert_eq!(projected.id, flows.branch_id);
+    for (a, b) in projected.loading.iter().zip(&flows.loading) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
     let rows = flows.branch_id.len();
     for k in [0, n / 2, n - 1] {
         let b = one.solution(k).unwrap();

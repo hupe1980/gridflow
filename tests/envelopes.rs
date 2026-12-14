@@ -276,3 +276,75 @@ fn options_are_validated_at_once() {
         Err(gridflow::Error::Invalid(_))
     ));
 }
+
+#[test]
+fn switched_supply_is_checked_for_the_entire_selection() {
+    use gridflow::BranchProfile;
+    let grid = Grid::from_json(include_str!("../examples/feeder.json")).unwrap();
+    for n in [511, 512, 513] {
+        let closed: Vec<_> = (0..n).map(|k| k % 2 == 0).collect();
+        let forecast = Batch::new(n).branch(BranchProfile::new(30).to_status(closed.clone()));
+        for threads in [1, 4] {
+            let options = EnvelopeOptions {
+                nodes: Some(vec![3, 2]),
+                max_power_w: 1.0,
+                solve: Options { threads: Some(threads), ..Default::default() },
+                ..Default::default()
+            };
+            let t = grid.envelopes(Some(&forecast), &options).unwrap();
+            for (k, &on) in closed.iter().enumerate() {
+                let expected = if on { (1.0, "max_power", None) } else { (0.0, "unsupplied", Some(3)) };
+                assert_eq!((t.import_w[k], t.import_limit[k].as_str(), t.import_element[k]), expected);
+                assert_eq!((t.export_w[k], t.export_limit[k].as_str(), t.export_element[k]), expected);
+                assert_eq!((t.import_terminal[k], t.export_terminal[k]), (None, None));
+            }
+        }
+    }
+}
+
+#[test]
+fn probes_are_private() {
+    let grid = Grid::from_json(include_str!("../examples/feeder.json")).unwrap();
+    let f = Batch::new(1).load(Profile::new(41).p_w(vec![2e6]));
+    let e = grid.envelopes(Some(&f), &EnvelopeOptions::default()).unwrap_err();
+    assert_eq!(e.problems()[0].rule, "unknown_element");
+    assert!(matches!(
+        grid.envelopes(Some(&Batch::new(1_000_001)), &EnvelopeOptions::default()),
+        Err(gridflow::Error::Limit { .. })
+    ));
+}
+
+#[test]
+fn probe_ids_cannot_overflow() {
+    for id in [i64::MAX, i64::MAX - 1] {
+        let mut model = feeder().model().clone();
+        model.loads[0].id = id;
+        let grid = Grid::new(model).unwrap();
+        assert!(grid.envelopes(None, &EnvelopeOptions::default()).unwrap_err().to_string().contains("probe"));
+        assert!(grid.hosting_capacity(&HostingOptions::default()).unwrap_err().to_string().contains("probe"));
+    }
+}
+
+#[test]
+fn missing_supply_precedes_other_violations_only_on_a_solved_step() {
+    use gridflow::BranchProfile;
+    let grid = feeder();
+    let f = forecast(&[200e3, 2e6, 30e3]).branch(BranchProfile::new(33).status(vec![false; 3]));
+    let opts = EnvelopeOptions { nodes: Some(vec![6, 4]), max_power_w: 1.0, ..Default::default() };
+    let t = grid.envelopes(Some(&f), &opts).unwrap();
+    assert_eq!(t.import_limit, [Limit::Unsupplied, Limit::NotConverged, Limit::Unsupplied]);
+    let other = grid.envelopes(Some(&f), &EnvelopeOptions { nodes: Some(vec![4]), ..opts.clone() }).unwrap();
+    assert_eq!(other.export_limit, [Limit::BaseCase, Limit::NotConverged, Limit::MaxPower]);
+    let outage = Batch::new(1).branch(BranchProfile::new(30).status(vec![false]));
+    assert_eq!(grid.envelopes(Some(&outage), &opts).unwrap().import_element, [Some(4)]);
+    let mut m = grid.model().clone();
+    let mut backup = m.lines[0].clone();
+    backup.id = 100;
+    backup.from_status = false;
+    m.lines.push(backup);
+    let restored = outage.branch(BranchProfile::new(100).status(vec![true]));
+    assert_eq!(
+        Grid::new(m).unwrap().envelopes(Some(&restored), &opts).unwrap().import_limit,
+        [Limit::MaxPower]
+    );
+}

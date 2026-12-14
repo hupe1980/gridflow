@@ -1320,7 +1320,22 @@ fn control(c: &mut Check, kind: K, l: &Load) {
             }
         }
         Control::CosPhiP { points: None, .. } => {}
-        Control::QU { points } => {
+        Control::Vde4105Qu { q_max_var, .. } => {
+            if !q_max_var.is_finite() {
+                bad(
+                    "not_finite",
+                    "q_max_var is not finite".to_string(),
+                    "give a finite reactive limit in var",
+                );
+            } else if *q_max_var <= 0.0 || l.sn.is_some_and(|sn| *q_max_var > sn.0) {
+                bad(
+                    "out_of_range",
+                    format!("q_max_var {q_max_var} is outside (0, sn_va]"),
+                    "give a positive reactive limit at most sn_va",
+                );
+            }
+        }
+        Control::QU { points, .. } => {
             if check_points(&mut bad, points, "U") {
                 if points.first().is_some_and(|p| p[0] <= 0.0) {
                     bad(
@@ -1333,7 +1348,7 @@ fn control(c: &mut Check, kind: K, l: &Load) {
                     bad(
                         "out_of_range",
                         "a Q/sn is outside −1 … 1".to_string(),
-                        "give Q relative to sn_va, e.g. 0.436 for cos φ 0.9",
+                        "give Q relative to sn_va, e.g. 0.3 for 1200 var on 4000 VA",
                     );
                 }
             }

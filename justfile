@@ -28,7 +28,7 @@ lint:
     # As docs.rs builds it: nightly, every feature, `--cfg docsrs`.
     RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo +nightly doc --locked --all-features --no-deps
     # The crate as published builds on its own (dirty: a local tree has uncommitted work).
-    cargo package --locked --allow-dirty
+    tools/check-crate.sh --allow-dirty
 
 fmt:
     cargo fmt --all
@@ -58,10 +58,10 @@ oracle:
     uv run --project oracle python oracle/pandapower_nets.py
     uv run --project oracle python oracle/pandapower_check.py
 
-# Benchmark against Power Grid Model; writes site/data/bench.json (needs uv).
+# Compare consumed outputs. Only --publish replaces the study in site/data/bench.json.
 bench *args:
     uv sync -q --project oracle --reinstall-package gridflow
-    uv run --project oracle python oracle/bench.py {{args}}
+    uv run --project oracle python oracle/bench.py --study {{args}}
 
 # Licences, advisories, sources (deny.toml).
 deny:
@@ -74,3 +74,7 @@ python:
 # The documentation site (site/).
 site:
     zola --root site build
+
+# Build the Python source distribution and exercise the installed package in isolation.
+sdist:
+    tools/python-sdist.sh

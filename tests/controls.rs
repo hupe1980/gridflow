@@ -100,8 +100,12 @@ fn fixed_cos_phi_equals_the_fixed_q_solve() {
 }
 
 #[test]
-fn cos_phi_p_follows_the_vde_ar_n_4105_standard_curve() {
+fn cos_phi_p_uses_the_simplified_rating_curve() {
     let curve = r#""sn_va": 10000, "control": {"mode": "cos_phi_p"}"#;
+    // A schedule beginning at unity also holds unity on import (VDE FNN, 2026, FAQ §5.7.2.5).
+    let charging = Grid::new(feeder(&format!(r#"{{"id": 50, "node": 6, "p_w": -8000, {curve}}}"#))).unwrap();
+    let (p, q, _, _) = generator(&charging.solve(&Options::default()).unwrap(), 50);
+    assert!(p < 0.0 && q.abs() < 1e-6, "{p} {q}");
     // Below half the rated power: cos φ = 1.
     let low = Grid::new(feeder(&format!(r#"{{"id": 50, "node": 6, "p_w": 4000, {curve}}}"#))).unwrap();
     let sol = low.solve(&Options::default()).unwrap();
@@ -307,4 +311,124 @@ fn p_u_reduces_feed_in_and_never_consumption() {
             assert!((a - b).norm() < 1e-6, "{a} and {b}");
         }
     }
+}
+
+#[test]
+fn vde_2026_voltage_shape_and_limits() {
+    let model = |u: f64| -> Model {
+        serde_json::from_str(&format!(
+            r#"{{
+            "nodes":[{{"id":1,"u_rated_v":400}}],
+            "sources":[{{"id":2,"node":1,"u_ref_pu":{u}}}],
+            "generators":[{{"id":3,"node":1,"sn_va":4000,"p_w":2500,
+                "control":{{"mode":"vde_4105_2026_q_u","q_max_var":1200}}}}]
+        }}"#
+        ))
+        .unwrap()
+    };
+    for (u, expected) in [
+        (0.92, 1200.),
+        (0.93, 1200.),
+        (0.95, 600.),
+        (0.97, 0.),
+        (1., 0.),
+        (1.03, 0.),
+        (1.05, -600.),
+        (1.07, -1200.),
+        (1.08, -1200.),
+    ] {
+        let grid = Grid::new(model(u)).unwrap();
+        for symmetry in [Symmetry::Symmetric, Symmetry::Asymmetric] {
+            let sol = grid.solve(&Options::default().symmetry(symmetry)).unwrap();
+            let (_, q, _, _) = generator(&sol, 3);
+            // The source has finite impedance, so the terminal voltage differs from u.
+            assert!((q - expected).abs() < 0.02, "u={u}, q={q}");
+            let nodes = sol.nodes();
+            let measured = nodes.voltage[0].norm() / nodes.base[0];
+            let demand = 1200.0
+                * (((0.97 - measured) / 0.04).clamp(0., 1.) - ((measured - 1.03) / 0.04).clamp(0., 1.));
+            assert!((q - demand).abs() < 1e-6, "{measured}: {q} vs {demand}");
+        }
+    }
+    for q_max_var in [f64::NAN, f64::INFINITY, -1., 0., 4001.] {
+        let mut m = model(1.);
+        m.generators[0].control = Some(Control::Vde4105Qu { q_max_var, watt_priority: false });
+        assert!(Grid::new(m).is_err());
+    }
+}
+
+#[test]
+fn capability_inputs_are_checked() {
+    let mut m = feeder(
+        r#"{"id":50,"node":6,"p_w":0,"control":{"mode":"q_u","watt_priority":true,"points":[[0.9,1],[1.1,-1]]}}"#,
+    );
+    assert!(Grid::new(m.clone()).is_err());
+    m.generators[0].sn = Some(gridflow::units::VoltAmperes(5000.));
+    assert!(Grid::new(m.clone()).is_ok());
+    if let Some(Control::QU { points, .. }) = &mut m.generators[0].control {
+        *points = (1..=65).map(|k| [f64::from(k) / 50., 0.]).collect();
+    }
+    assert!(Grid::new(m).is_err());
+    assert!(
+        serde_json::from_str::<Control>(r#"{"mode":"vde_4105_2026_q_u","watt_priority":1,"q_max_var":20}"#)
+            .is_err()
+    );
+}
+
+#[test]
+fn watt_priority_matches_fixed_power() {
+    for (request, p, q, cut) in [
+        (4000., 4000., 3000., 0.),
+        (-4000., -4000., 3000., 0.),
+        (-6000., -5000., 0., 1000.),
+        (6000., 5000., 0., 1000.),
+    ] {
+        for sign in [1., -1.] {
+            let y = sign * 0.8;
+            let mut m = feeder(&format!(
+                r#"{{"id":50,"node":6,"sn_va":5000,"p_w":{request},"control":{{"mode":"q_u","watt_priority":true,"points":[[0.9,{y}],[1.1,{y}]]}}}}"#
+            ));
+            m.loads.clear();
+            let mut fixed = feeder(&format!(r#"{{"id":50,"node":6,"p_w":{p},"q_var":{}}}"#, sign * q));
+            fixed.loads.clear();
+            let grid = Grid::new(m).unwrap();
+            let reference = Grid::new(fixed).unwrap();
+            for symmetry in [Symmetry::Symmetric, Symmetry::Asymmetric] {
+                for method in [Method::Newton, Method::FixedPoint] {
+                    let opts = Options::default().symmetry(symmetry).method(method);
+                    let sol = grid.solve(&opts).unwrap();
+                    let expected = reference.solve(&opts).unwrap();
+                    let (a, b, c, limited) = generator(&sol, 50);
+                    assert!(
+                        limited
+                            && (a - p).abs() < 1e-3
+                            && (b - sign * q).abs() < 1e-3
+                            && (c - cut).abs() < 1e-3,
+                        "{a} {b} {c}"
+                    );
+                    for (v, w) in sol.nodes().voltage.iter().zip(&expected.nodes().voltage) {
+                        assert!((v - w).norm() < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn watt_priority_respects_the_most_loaded_connection() {
+    let grid=Grid::new(feeder(r#"{"id":50,"node":6,"sn_va":15000,"p_w":[6000,0,-2000],"control":{"mode":"q_u","watt_priority":true,"points":[[0.9,0.8],[1.1,0.8]]}}"#)).unwrap();
+    let sol = grid.solve(&Options::default()).unwrap();
+    let table = sol.connections();
+    let rows: Vec<_> = (0..table.len()).filter(|&k| table.id[k] == 50).collect();
+    assert_eq!(rows.len(), 3);
+    for (k, expected) in rows.into_iter().zip([5000., 0., -5000. / 3.]) {
+        assert!((table.p[k] - expected).abs() < 1e-3);
+        assert!(table.p[k].hypot(table.q[k]) <= 5000.001);
+    }
+    let (p, q, cut, limited) = generator(&sol, 50);
+    assert!(
+        limited && (p - 4000. * 5. / 6.).abs() < 1e-3 && q.abs() < 1e-3 && (cut - 8000. / 6.).abs() < 1e-3,
+        "{p} {q} {cut}"
+    );
 }

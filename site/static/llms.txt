@@ -1,30 +1,14 @@
 # gridflow
 
-> Open-source power flow for distribution grids in Rust and Python, with a command line. Computes voltages, currents, loading and losses of medium- and low-voltage grids: balanced or three-phase unbalanced, three- or four-wire (explicit neutral and earthing), radial or meshed. Also state estimation, IEC 60909 short circuit, hosting capacity, dynamic operating envelopes, N-1 contingencies, sensitivities and simulation over time. MIT OR Apache-2.0.
+> Open-source distribution grid power flow for Rust, Python and the command line. Supports unbalanced three-phase and four-wire networks. MIT OR Apache-2.0.
 
-Key facts:
-
-- Install: `cargo add gridflow` (Rust), `pip install gridflow` (Python 3.11+; wheels for Linux, macOS, Windows; installs the `gridflow` command).
-- Start: Python `gridflow.load(path).solve()`, Rust `Grid::from_json(&text)?.solve(&Options::default())?`, shell `gridflow solve grid.json`.
-- Input: gridflow JSON (units in every field name), Power Grid Model input and batch updates, pandapower JSON, SimBench CSV folders. `gridflow.load` detects each. Rust: `Grid::from_pgm_json`, `Grid::from_pandapower_json`, `Grid::from_simbench_csv`. `Grid.assumptions` lists what an import filled in where the file is silent (a transformer's vector group, an external grid's short-circuit power). `Grid.names` (id → name in the file) and `Grid.id(table, name)` find imported elements by name; the command line writes a `name` column.
-- pandapower drop-ins (Python): `gridflow.pandapower.runpp`, `run_timeseries`, `calc_sc` write pandapower's result tables; `Grid.from_pandapower(net)` converts a network in memory.
-- Solvers: fixed point with Anderson acceleration and current-injection Newton, chosen automatically. A result is converged within the tolerance or an error that says why.
-- Transformers: every vector group, zigzag included; ratio taps, phase shifts of any angle, taps that add voltage at an angle.
-- Control inside the power flow: fixed cos φ, cos φ(P), Q(U), P(U) after EN 50549-1 and VDE-AR-N 4105; generators holding a voltage within reactive limits (PV nodes); on-load tap changers with line-drop compensation and cascades.
-- Four-wire build (`Grid.four_wire(customer_earthing_ohm)`, Rust `Grid::four_wire`, shell `--four-wire OHMS`): turns any three-wire low-voltage grid (SimBench, pandapower, own JSON) into TN-C-S: a neutral in every node and cable (4×4 matrix by Carson's equations, the given positive sequence kept exactly), the transformer star point on it, earthed at the substation and at each customer, so single-phase loads raise the neutral.
-- Results: tables per element type (NumPy, pandas, polars in Python): node voltages against earth (`u_pu`) and phase to neutral as EN 50160 judges four-wire grids (`u_neutral_pu`); branch power, currents, loading and losses; current and loading of every conductor, neutral included. One value by lookup in constant time: `Solution.u_neutral_pu(node, terminal)`, `Solution.current(branch, side, terminal)`, `Solution.loading(branch, side, terminal)`.
-- Batches (`Grid.solve_batch`): load, generation, source-voltage, switching and line-parameter profiles on all cores; bitwise identical for any thread count and on every platform, WebAssembly included.
-- State estimation (`Grid.estimate`): weighted least squares with pseudo-measurements and normalized residuals; symmetric or per phase.
-- Short circuit (`Grid.short_circuit`, `Grid.fault`): IEC 60909 maximum and minimum I_k'', i_p and I_th at every node for every fault type, with converters, synchronous and asynchronous machines.
-- Hosting capacity (`Grid.hosting_capacity`): largest generation or load per node within voltage band, voltage change and loading; names the binding limit.
-- Operating envelopes (`Grid.envelopes`): import and export power all flexible connections can use at once per forecast step, equal allocation, from exact unbalanced power flows.
-- Contingencies (`Grid.contingencies`): N-1 over lines and transformers, each an exact power flow on its own topology.
-- Sensitivities (`Grid.sensitivities`): derivatives of phase voltages and loadings with respect to P and Q at every node and to every tap position.
-- Simulation (`Grid.simulation`): the caller's control between steps; tap delays, battery state of charge, transformer hot spot and ageing after IEC 60076-7.
-- Performance: A year of hourly scenarios (8760 power flows) of a 1000-node feeder takes 0.57 s on one core and 0.11 s on fourteen, 4.2 and 2.5 times as fast as Power Grid Model. A single solve takes about 0.5 ms.
-- Verification: compared with Power Grid Model, pandapower and OpenDSS on the same grids in the test suite. Results are bit for bit the same on Linux, macOS, Windows and WebAssembly.
-- Not covered: optimal power flow, electromechanical dynamics, FACTS devices, direct-current grids.
-- Not affiliated with LF Energy or the Power Grid Model project.
+- Install with `cargo add gridflow` or `pip install gridflow` (Python 3.11+).
+- Try `gridflow.example().solve()` in Python or `Grid::from_json(gridflow::examples::FEEDER)?` in Rust. Run `gridflow example` to print the JSON.
+- Import gridflow, Power Grid Model or pandapower JSON and SimBench CSV. Inspect assumptions after import.
+- Check scenario success before reading results. Supply status, zero voltage and missing readings are distinct.
+- For independent profiles use `solve_batch_chunks` or `estimate_batch_chunks`. For evolving state use simulation.
+- Operating envelopes test equal simultaneous dispatch. An unsupplied selected connection gives zero common limits.
+- The VDE-AR-N 4105:2026-03 preset models static Q(U). Specify the inverter reactive limit.
 
 ## Docs
 

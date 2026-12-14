@@ -5,7 +5,7 @@
 //! Generation in the Power System*): an added power is acceptable while every performance
 //! index stays within its limit. Here the indices are the phase voltages (EN 50160:2010:
 //! ±10 % of nominal), optionally their change against the case without the addition
-//! (VDE-AR-N 4105:2018: 3 % for low-voltage generation; VDE-AR-N 4110:2023: 2 % for medium
+//! (VDE-AR-N 4105:2018-11: 3 % for low-voltage generation; VDE-AR-N 4110:2023: 2 % for medium
 //! voltage), and branch loading.
 //!
 //! Each candidate node gets a probe load in a copy of the model. A round solves one lockstep
@@ -60,17 +60,19 @@ pub enum Limit {
     VoltageChange,
     /// A branch reaches its loading limit.
     Loading,
-    /// The power flow stops converging (voltage collapse) before any other limit.
+    /// The power flow did not converge. This does not establish a physical limit.
     NotConverged,
     /// No limit binds up to [`HostingOptions::max_power_w`].
     MaxPower,
     /// The base case already violates this limit; the capacity is zero.
     BaseCase,
+    /// A selected envelope connection lacks supply.
+    Unsupplied,
 }
 
 impl Limit {
     /// `voltage_high`, `voltage_low`, `voltage_change`, `loading`, `not_converged`,
-    /// `max_power` or `base_case`.
+    /// `max_power`, `base_case` or `unsupplied`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -81,6 +83,7 @@ impl Limit {
             Limit::NotConverged => "not_converged",
             Limit::MaxPower => "max_power",
             Limit::BaseCase => "base_case",
+            Limit::Unsupplied => "unsupplied",
         }
     }
 }
@@ -101,14 +104,13 @@ pub struct HostingOptions {
     /// Highest phase voltage, per unit of nominal (default 1.10).
     pub u_max_pu: f64,
     /// Largest change of any phase voltage against the base case, per unit of nominal: a rise
-    /// for generation, a drop for load (default `None`: no limit). VDE-AR-N 4105 allows 0.03
-    /// for low-voltage generation, VDE-AR-N 4110 0.02 for medium voltage.
+    /// for generation, a drop for load (default `None`: no limit). Set the limit appropriate to the study.
     pub max_change_pu: Option<f64>,
     /// Largest branch loading (default 1.0), for branches with a rating.
     pub max_loading: f64,
     /// Candidate nodes (default `None`: every energized node).
     pub nodes: Option<Vec<Id>>,
-    /// Relative width of the final bracket (default 1e-3).
+    /// Relative bracket width (default 1e-3), with a 1 W absolute floor.
     pub tolerance: f64,
     /// Largest power searched, W (default 1e8).
     pub max_power_w: f64,
@@ -197,10 +199,10 @@ pub(crate) struct Binding {
 }
 
 impl Binding {
-    fn new(margin: f64, limit: Limit, element: Option<Id>, terminal: Option<Terminal>) -> Binding {
+    pub(crate) fn new(margin: f64, limit: Limit, element: Option<Id>, terminal: Option<Terminal>) -> Binding {
         Binding { margin, limit, element, terminal, kinds: [f64::INFINITY; 4] }
     }
-    fn failed() -> Binding {
+    pub(crate) fn failed() -> Binding {
         Binding { kinds: [f64::NAN; 4], ..Binding::new(f64::NAN, Limit::NotConverged, None, None) }
     }
     pub(crate) fn feasible(&self) -> bool {
@@ -230,7 +232,12 @@ impl Limits<'_> {
 
     /// The binding constraint of one state: node voltages (V, in the rows of the nodes table)
     /// and branch loadings (in the rows of `branches`).
-    fn bind(&self, voltage: &[Complex64], loading: &[f64]) -> Binding {
+    pub(crate) fn bind(
+        &self,
+        voltage: &[Complex64],
+        loading: &[f64],
+        energized: impl Fn(usize) -> bool,
+    ) -> Binding {
         let o = self.options;
         let mut best = Binding::new(f64::INFINITY, Limit::MaxPower, None, None);
         let mut kinds = [f64::INFINITY; 4];
@@ -249,8 +256,7 @@ impl Limits<'_> {
             }
         };
         for (k, &(node, t, row, neutral)) in self.phases.iter().enumerate() {
-            // De-energized rows (a switched scenario) are exactly zero.
-            if voltage[row] == Complex64::new(0.0, 0.0) {
+            if !energized(row) {
                 continue;
             }
             let u = self.voltage(voltage, row, neutral);
@@ -420,7 +426,7 @@ pub(crate) fn hosting_capacity(grid: &Grid, options: &HostingOptions) -> Result<
         Some(list) => list.clone(),
         None => model.nodes.iter().map(|n| n.id).filter(|&id| has_phase(id)).collect(),
     };
-    let (probe_model, first_id) = probe_model(model, &candidates, options.phase);
+    let (probe_model, first_id) = probe_model(model, &candidates, options.phase)?;
     let probe_grid = Grid::new(probe_model)?;
     let base = probe_grid.solve(&options.solve)?;
     let nodes = base.nodes();
@@ -434,7 +440,7 @@ pub(crate) fn hosting_capacity(grid: &Grid, options: &HostingOptions) -> Result<
     };
     limits.base = limits.phases.iter().map(|&(_, _, r, n)| limits.voltage(&nodes.voltage, r, n)).collect();
     let loading: Vec<f64> = branches.loading.iter().map(|l| l.unwrap_or(f64::NAN)).collect();
-    let b0 = limits.bind(&nodes.voltage, &loading);
+    let b0 = limits.bind(&nodes.voltage, &loading, |r| nodes.energized[r]);
 
     let energized: HashMap<Id, bool> =
         nodes.node.iter().zip(&nodes.energized).fold(HashMap::new(), |mut m, (&n, &e)| {
@@ -550,10 +556,18 @@ pub(crate) fn run(
 
 /// A copy of `model` without measurements and with a zero constant-power probe load per
 /// node, wye on `phase` or on every phase; the probes' ids count up from the returned one.
-pub(crate) fn probe_model(model: &Model, nodes: &[Id], phase: Option<Terminal>) -> (Model, Id) {
+pub(crate) fn probe_model(
+    model: &Model,
+    nodes: &[Id],
+    phase: Option<Terminal>,
+) -> Result<(Model, Id), Error> {
+    let overflow =
+        || Error::Unsupported { what: "no ID range for capacity probes above the largest grid ID".into() };
+    let last = max_id(model);
+    last.checked_add(Id::try_from(nodes.len().max(1)).map_err(|_| overflow())?).ok_or_else(overflow)?;
+    let first_id = last + 1;
     let mut out = model.clone();
     out.measurements.clear();
-    let first_id = max_id(&out) + 1;
     for (k, &node) in nodes.iter().enumerate() {
         out.loads.push(Load {
             id: first_id + k as Id,
@@ -570,12 +584,13 @@ pub(crate) fn probe_model(model: &Model, nodes: &[Id], phase: Option<Terminal>) 
             storage: None,
         });
     }
-    (out, first_id)
+    Ok((out, first_id))
 }
 
 /// The binding constraint of every scenario of a batch; a failed scenario is infeasible.
 pub(crate) fn bindings(solved: &BatchSolution, limits: &Limits<'_>) -> Vec<Binding> {
-    let states = solved.map_states(|voltage, loading| limits.bind(voltage, loading));
+    let states =
+        solved.map_states(|voltage, loading, rows| limits.bind(voltage, loading, |r| rows[r].energized));
     states.into_iter().map(|b| b.unwrap_or_else(Binding::failed)).collect()
 }
 
@@ -727,6 +742,17 @@ mod tests {
     use crate::math;
     use crate::{Batch, Grid, Options, Profile};
 
+    #[test]
+    fn failed_upper_trial_keeps_the_feasible_lower_endpoint() {
+        let mut search = Search::new(vec![1], vec![2], [1.0; 4], 0.5, 1.0);
+        search.update(Binding::new(0.1, Limit::Loading, Some(3), None), 1e-6, 1.0);
+        search.update(Binding::failed(), 1e-6, 1.0);
+        let (p, b) = search.done.unwrap();
+        assert_eq!(p, 0.5);
+        assert_eq!(b.limit, Limit::NotConverged);
+        assert_eq!(b.element, None);
+    }
+
     /// The search closes at the tolerance around the root within the round limit, also on
     /// margins that defeat interpolation: flat then a cliff, a kink where another kind of
     /// limit takes over, a root near the cap.
@@ -776,7 +802,7 @@ mod tests {
             let nodes = solved.nodes();
             let flows = solved.flows();
             let (rows, branches) = (nodes.rows(), flows.branch_id.len());
-            let states = solved.map_states(|v, l| (v.to_vec(), l.to_vec()));
+            let states = solved.map_states(|v, l, _| (v.to_vec(), l.to_vec()));
             for (k, state) in states.iter().enumerate() {
                 let (v, l) = state.as_ref().unwrap();
                 assert_eq!(v.as_slice(), &nodes.voltage[k * rows..(k + 1) * rows], "{name}");

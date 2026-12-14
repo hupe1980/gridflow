@@ -132,6 +132,24 @@ fn complex_bytes<'py>(
     PyBytes::new(py, &bytes)
 }
 
+/// Write a dense column straight into the immutable Python buffer. A year
+/// of complex voltages can otherwise need a second, equally large staging buffer.
+fn column_bytes<'py, T>(
+    py: Python<'py>,
+    values: &[T],
+    width: usize,
+    write: impl Fn(&T, &mut [u8]),
+) -> PyResult<Bound<'py, PyAny>> {
+    let len = values.len().checked_mul(width).ok_or_else(|| PyValueError::new_err("column too large"))?;
+    PyBytes::new_with(py, len, |out| {
+        for (value, dst) in values.iter().zip(out.chunks_exact_mut(width)) {
+            write(value, dst);
+        }
+        Ok(())
+    })
+    .map(Bound::into_any)
+}
+
 fn strs<'py>(py: Python<'py>, values: impl Iterator<Item = &'static str>) -> PyResult<Bound<'py, PyList>> {
     PyList::new(py, values)
 }
@@ -401,13 +419,31 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
                 )));
             }
             let bytes = bytes.as_bytes();
-            if *width == 0 || bytes.len() != count * n * width * 8 {
+            if *width == 0
+                || count.checked_mul(n).and_then(|v| v.checked_mul(*width)).and_then(|v| v.checked_mul(8))
+                    != Some(bytes.len())
+            {
                 return Err(PyValueError::new_err(format!(
                     "{component}.{name} has {} values, expected {n} × {count} × {width}",
                     bytes.len() / 8
                 )));
             }
             fields.push((name.as_str(), bytes, *width));
+        }
+        // A shared stride must never mix readings from different scenarios.
+        let width = fields.first().map_or(1, |f| f.2);
+        let mut sensors = std::collections::HashMap::<i64, Vec<Option<Terminal>>>::new();
+        if component == "measurements" {
+            if fields.iter().any(|f| f.2 != width) {
+                return Err(PyValueError::new_err(
+                    "measurements.value and measurements.q_var must have the same phase count",
+                ));
+            }
+            if width > 1 {
+                for sensor in &model.measurements {
+                    sensors.entry(sensor.id()).or_default().push(sensor.terminal_of());
+                }
+            }
         }
         let status: std::collections::HashMap<i64, bool> = match component.as_str() {
             "loads" => model.loads.iter().map(|l| (l.id, l.status)).collect(),
@@ -481,9 +517,7 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
                 "measurements" => {
                     // One value per scenario, or one per phase of a phase-resolved sensor
                     // (its measurements in model order).
-                    let phases: Vec<Option<Terminal>> =
-                        model.measurements.iter().filter(|m| m.id() == id).map(|m| m.terminal_of()).collect();
-                    let width = fields.iter().map(|f| f.2).max().unwrap_or(1);
+                    let phases = sensors.get(&id).map_or(&[][..], Vec::as_slice);
                     let Some(value) = column("value") else {
                         return Err(PyValueError::new_err(format!(
                             "measurements.value is missing for id {id}"
@@ -497,9 +531,7 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
                         batch = batch.measurement(profile);
                     } else if width == phases.len() && phases.iter().all(Option::is_some) {
                         let pick = |v: &[f64], p: usize| {
-                            (0..count)
-                                .map(|k| v.get(k * width + p).copied().unwrap_or(f64::NAN))
-                                .collect::<Vec<f64>>()
+                            v.iter().skip(p).step_by(width).copied().collect::<Vec<f64>>()
                         };
                         for (p, t) in phases.iter().enumerate() {
                             let mut profile = MeasurementProfile::new(id, pick(&value, p));
@@ -540,6 +572,17 @@ mod _native {
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add("__version__", env!("CARGO_PKG_VERSION"))?;
         m.add("Error", m.py().get_type::<Error>())
+    }
+
+    /// Return the original JSON for a built-in model.
+    #[pyfunction]
+    fn example_json(name: &str) -> PyResult<&'static str> {
+        match name {
+            "feeder" => Ok(gridflow::examples::FEEDER),
+            "measured" => Ok(gridflow::examples::MEASURED),
+            "substation" => Ok(gridflow::examples::SUBSTATION),
+            _ => Err(PyValueError::new_err("unknown example: choose feeder, measured or substation")),
+        }
     }
 
     /// The pandapower tables with ids and the id of their first element.
@@ -772,6 +815,31 @@ mod _native {
             py.detach(move || grid.estimate_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
         }
 
+        #[pyo3(signature = (count, updates, symmetry, tolerance, max_iterations, pseudo_sigma, threads, chunk_size))]
+        #[allow(clippy::too_many_arguments)]
+        fn estimate_batch_chunks<'py>(
+            &self,
+            py: Python<'py>,
+            count: usize,
+            updates: Vec<Update<'py>>,
+            symmetry: &str,
+            tolerance: f64,
+            max_iterations: Option<u32>,
+            pseudo_sigma: f64,
+            threads: Option<usize>,
+            chunk_size: usize,
+        ) -> PyResult<BatchChunks> {
+            let o = Options {
+                pseudo_sigma,
+                ..options(symmetry, "auto", tolerance, max_iterations, true, threads, "hold")?
+            };
+            let batch = batch(self.0.model(), count, &updates)?;
+            let grid = self.0.clone();
+            py.detach(move || grid.estimate_batch_chunks(batch, &o, chunk_size))
+                .map(BatchChunks)
+                .map_err(|e| to_py(py, &e))
+        }
+
         #[pyo3(signature = (text, symmetry, method, tolerance, max_iterations, acceleration, threads, taps))]
         #[allow(clippy::too_many_arguments)]
         fn solve_batch_pgm(
@@ -811,6 +879,34 @@ mod _native {
             let batch = batch(self.0.model(), count, &updates)?;
             let grid = self.0.clone();
             py.detach(move || grid.solve_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
+        }
+
+        #[pyo3(signature = (text, count, updates, chunk_size, symmetry, method, tolerance, max_iterations, acceleration, threads, taps))]
+        #[allow(clippy::too_many_arguments)]
+        fn solve_batch_chunks<'py>(
+            &self,
+            py: Python<'py>,
+            text: Option<&str>,
+            count: usize,
+            updates: Vec<Update<'py>>,
+            chunk_size: usize,
+            symmetry: &str,
+            method: &str,
+            tolerance: f64,
+            max_iterations: Option<u32>,
+            acceleration: bool,
+            threads: Option<usize>,
+            taps: &str,
+        ) -> PyResult<BatchChunks> {
+            let o = options(symmetry, method, tolerance, max_iterations, acceleration, threads, taps)?;
+            let batch = match text {
+                Some(json) => self.0.batch_from_pgm_json(json).map_err(|e| to_py(py, &e))?,
+                None => batch(self.0.model(), count, &updates)?,
+            };
+            let grid = self.0.clone();
+            py.detach(move || grid.solve_batch_chunks(batch, &o, chunk_size))
+                .map(BatchChunks)
+                .map_err(|e| to_py(py, &e))
         }
 
         #[pyo3(signature = (case, kinds, nodes, voltage_factor, lv_tolerance_percent, transformer_correction, temperature_c, duration_s, fault_r_ohm, fault_x_ohm, threads))]
@@ -1396,6 +1492,16 @@ mod _native {
         }
     }
 
+    #[pyclass(module = "gridflow._native")]
+    struct BatchChunks(gridflow::BatchChunks);
+
+    #[pymethods]
+    impl BatchChunks {
+        fn pull(&mut self, py: Python<'_>) -> Option<(usize, BatchSolution)> {
+            py.detach(|| self.0.next()).map(|(start, part)| (start, BatchSolution(part)))
+        }
+    }
+
     /// The results of a batch.
     #[pyclass(module = "gridflow._native", frozen)]
     struct BatchSolution(RsBatch);
@@ -1424,6 +1530,20 @@ mod _native {
         fn solution(&self, py: Python<'_>, k: usize) -> PyResult<Solution> {
             self.0.solution(k).map(Solution).map_err(|e| to_py(py, &e))
         }
+        fn voltages<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
+            let t = py.detach(|| self.0.voltages());
+            Ok(vec![
+                ("node", "i8", i64_bytes(py, t.node.iter().copied()).into_any()),
+                ("terminal", "str", strs(py, t.terminal.iter().map(|x| x.as_str()))?.into_any()),
+                (
+                    "u_neutral_pu",
+                    "f8",
+                    column_bytes(py, &t.u_neutral_pu, 8, |v, b| b.copy_from_slice(&v.to_le_bytes()))?,
+                ),
+                ("energized", "bool", column_bytes(py, &t.energized, 1, |v, b| b.fill(u8::from(*v)))?),
+            ])
+        }
+
         fn nodes<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
             let (t, u, u_neutral) = py.detach(|| {
                 let t = self.0.nodes();
@@ -1434,9 +1554,22 @@ mod _native {
                 ("node", "i8", i64_bytes(py, t.node.iter().copied()).into_any()),
                 ("terminal", "str", strs(py, t.terminal.iter().map(|x| x.as_str()))?.into_any()),
                 ("base", "f8", f64_bytes(py, t.base.iter().copied()).into_any()),
-                ("voltage", "c16", complex_bytes(py, t.voltage.iter().copied()).into_any()),
-                ("u_pu", "f8", f64_bytes(py, u.into_iter()).into_any()),
-                ("u_neutral_pu", "f8", f64_bytes(py, u_neutral.into_iter()).into_any()),
+                (
+                    "voltage",
+                    "c16",
+                    column_bytes(py, &t.voltage, 16, |v, bytes| {
+                        let (re, im) = bytes.split_at_mut(8);
+                        re.copy_from_slice(&v.re.to_le_bytes());
+                        im.copy_from_slice(&v.im.to_le_bytes());
+                    })?,
+                ),
+                ("u_pu", "f8", column_bytes(py, &u, 8, |v, b| b.copy_from_slice(&v.to_le_bytes()))?),
+                (
+                    "u_neutral_pu",
+                    "f8",
+                    column_bytes(py, &u_neutral, 8, |v, b| b.copy_from_slice(&v.to_le_bytes()))?,
+                ),
+                ("energized", "bool", column_bytes(py, &t.energized, 1, |v, b| b.fill(u8::from(*v)))?),
             ])
         }
         fn regulators<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
@@ -1458,6 +1591,19 @@ mod _native {
                 ("u_control", "f8", f64_bytes(py, u.into_iter()).into_any()),
             ])
         }
+        fn loadings<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
+            let t = py.detach(|| self.0.loadings());
+            Ok(vec![
+                ("id", "i8", i64_bytes(py, t.id.iter().copied()).into_any()),
+                ("kind", "str", strs(py, t.kind.iter().map(|k| k.as_str()))?.into_any()),
+                (
+                    "loading",
+                    "f8",
+                    column_bytes(py, &t.loading, 8, |v, b| b.copy_from_slice(&v.to_le_bytes()))?,
+                ),
+            ])
+        }
+
         fn flows<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
             // Computed once, on the batch's threads, without the GIL.
             let f = py.detach(|| self.0.flows());

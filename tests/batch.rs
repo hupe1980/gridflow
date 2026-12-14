@@ -74,6 +74,18 @@ fn bits(f: &gridflow::BatchFlows) -> Vec<u64> {
         .collect()
 }
 
+fn check_loadings(batch: &gridflow::BatchSolution) {
+    let slim = batch.loadings();
+    let full = batch.flows();
+    assert_eq!(slim.id, full.branch_id);
+    assert_eq!(slim.kind, full.branch_kind);
+    assert_eq!(slim.loading.len(), batch.len() * slim.rows());
+    for (r, (&a, &b)) in slim.loading.iter().zip(&full.loading).enumerate() {
+        assert_eq!(a.to_bits(), b.to_bits(), "row {r}: {a} vs {b}");
+    }
+    assert!(batch.loadings().loading.iter().zip(&slim.loading).all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
 #[test]
 fn batch_equals_single_solves_and_is_bitwise_deterministic() {
     let grid = Grid::from_pgm_json(&read("mv_lv_unbalanced.input.json")).unwrap();
@@ -82,6 +94,8 @@ fn batch_equals_single_solves_and_is_bitwise_deterministic() {
         let options = Options { symmetry, threads: Some(1), ..Options::default() };
         let one = grid.solve_batch(batch.clone(), &options).unwrap();
         let four = grid.solve_batch(batch.clone(), &Options { threads: Some(4), ..options }).unwrap();
+        check_loadings(&one);
+        check_loadings(&four);
         assert_eq!(one.nodes(), four.nodes(), "bitwise identical for 1 and 4 threads");
         assert_eq!(bits(one.flows()), bits(four.flows()), "flows bitwise identical for 1 and 4 threads");
         for k in [0, 31, 32, 69] {
@@ -253,6 +267,12 @@ fn line_parameters_equal_grids_built_with_them() {
         let options = Options { symmetry, tolerance: 1e-12, ..Options::default() };
         let solution = grid.solve_batch(batch.clone(), &options).unwrap();
         assert_eq!(solution.failed(), 0, "{name}");
+        check_loadings(&solution);
+        let all = solution.nodes();
+        for (start, part) in grid.solve_batch_chunks(batch.clone(), &options, 7).unwrap() {
+            let span = start * all.rows()..(start + part.len()) * all.rows();
+            assert_eq!(part.nodes().voltage, all.voltage[span]);
+        }
         let (nodes, flows) = (solution.nodes(), solution.flows());
         let (rows, branches) = (nodes.rows(), flows.branch_id.len());
         let mut changed = 0;
@@ -283,6 +303,7 @@ fn ratings_alone_change_loadings_alone() {
     let line = grid.model().lines[0].id;
     let batch = Batch::new(3).line(LineProfile::new(line).i_rated_a(vec![100.0, f64::NAN, 200.0]));
     let solution = grid.solve_batch(batch, &Options::default()).unwrap();
+    check_loadings(&solution);
     let of = |k: usize| solution.solution(k).unwrap();
     assert_eq!(of(0).nodes().voltage, of(1).nodes().voltage);
     let loading = |k: usize| of(k).branches().loading[0].unwrap();
@@ -357,4 +378,82 @@ fn envelopes_take_line_parameters() {
         assert!((all.import_w[k] - alone.import_w[0]).abs() <= 2e-3 * alone.import_w[0].abs().max(1.0));
     }
     assert!((all.import_w[0] - all.import_w[1]).abs() > 1.0);
+}
+
+#[test]
+fn chunks_validate_before_the_first_pull() {
+    let grid = Grid::from_json(include_str!("../examples/feeder.json")).unwrap();
+    let chunks = |b, size| grid.solve_batch_chunks(b, &Options::default(), size);
+    assert!(chunks(Batch::new(1), 0).is_err());
+    assert!(chunks(Batch::new(1_000_001), 1).is_err());
+    assert_eq!(chunks(Batch::new(0), 32).unwrap().next().map(|x| x.0), None);
+    let mut p = vec![60e3; 65];
+    p[64] = f64::INFINITY;
+    assert!(chunks(Batch::new(65).load(Profile::new(40).p_w(p)), 32).is_err());
+    let mut cursor = chunks(Batch::new(65), usize::MAX).unwrap();
+    assert_eq!(cursor.len(), 1);
+    let (_, part) = cursor.next().unwrap();
+    assert_eq!(part.len(), 65);
+    assert!(cursor.next().is_none());
+}
+
+#[test]
+fn chunks_match_eager_across_block_boundaries() {
+    let grid = Grid::from_pgm_json(&read("mv_lv_unbalanced.input.json")).unwrap();
+    let batch = scenarios(&grid, 65);
+    let eager = grid.solve_batch(batch.clone(), &Options::default()).unwrap();
+    let nodes = eager.nodes();
+    for size in [1, 31, 32, 33, 512] {
+        for threads in [1, 4] {
+            let options = Options { threads: Some(threads), ..Default::default() };
+            let mut seen = 0;
+            for (start, part) in grid.solve_batch_chunks(batch.clone(), &options, size).unwrap() {
+                assert_eq!(start, seen);
+                seen += part.len();
+                let range = start * nodes.rows()..seen * nodes.rows();
+                let chunk = part.nodes();
+                assert_eq!(chunk.voltage, nodes.voltage[range.clone()]);
+                assert_eq!(chunk.energized, nodes.energized[range]);
+                assert_eq!(part.flows().losses, eager.flows().losses[start..seen]);
+                for k in 0..part.len() {
+                    assert_eq!(part.iterations(k), eager.iterations(start + k));
+                }
+            }
+            assert_eq!(seen, 65);
+        }
+    }
+}
+
+#[test]
+fn projected_voltages_match_switched_four_wire_rows() {
+    use gridflow::{FourWire, model::Impedance};
+    let grid = Grid::from_json(include_str!("../examples/feeder.json"))
+        .unwrap()
+        .four_wire(&FourWire::new(Some(Impedance::ohm(10.0))))
+        .unwrap();
+    let mut load = vec![60000.; 65];
+    load[32] = 5e8;
+    let mut status = vec![true; 65];
+    status[33] = false;
+    let batch = Batch::new(65).load(Profile::new(40).p_w(load)).branch(BranchProfile::new(30).status(status));
+    let full = grid.solve_batch(batch.clone(), &Options::default()).unwrap();
+    assert!(!full.ok(32) && full.ok(33) && full.ok(34));
+    let nodes = full.nodes();
+    let expected = nodes.u_neutral_pu();
+    assert!(nodes.terminal.contains(&Terminal::N));
+    for size in [1, 32, 65] {
+        let options = Options { threads: Some(4), ..Options::default() };
+        for (start, part) in grid.solve_batch_chunks(batch.clone(), &options, size).unwrap() {
+            check_loadings(&part);
+            let v = part.voltages();
+            assert_eq!(v.node, nodes.node);
+            assert_eq!(v.terminal, nodes.terminal);
+            let range = start * v.rows()..(start + part.len()) * v.rows();
+            assert_eq!(v.energized, nodes.energized[range.clone()]);
+            assert_eq!(v.u_neutral_pu.len(), range.len());
+            for (a, b) in v.u_neutral_pu.iter().zip(&expected[range]) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+        }
+    }
 }

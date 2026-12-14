@@ -5,11 +5,12 @@
 //! model with these, its topology and its network; it is built when its scenarios are solved or
 //! read and dropped after, so a study of thousands of states holds a few networks at a time.
 
+use crate::estimate::Estimator;
 use crate::model::Model;
 use crate::network::{self, Mode, Topology};
 use crate::regulate::{self, RegulatorTable};
-use crate::results::{self, BatchFlows, BatchNodes};
-use crate::solve::batch::{BLOCK, Plan, par_blocks, solve_subset};
+use crate::results::{self, BatchFlows, BatchLoadings, BatchNodes, BatchVoltages};
+use crate::solve::batch::{BLOCK, Plan, Profiles, par_blocks, solve_subset};
 use crate::solve::{self, Case, Prepared};
 use crate::{Batch, ElementKind, Error, Grid, Limits, Options, Solution, SolveMethod, Symmetry};
 use num_complex::Complex64;
@@ -18,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
 /// Reads a state's node voltages (V) and branch loadings; see [`BatchSolution::map_states`].
-pub(crate) type Reader<'a, R> = dyn Fn(&[Complex64], &[f64]) -> R + Sync + 'a;
+pub(crate) type Reader<'a, R> = dyn Fn(&[Complex64], &[f64], &[network::NodeRow]) -> R + Sync + 'a;
 
 /// A network some scenarios are solved on, with the model and topology it was built from and
 /// its base case.
@@ -76,6 +77,76 @@ fn mode_of(symmetry: Symmetry, model: &Model) -> Mode {
 fn par_items<T: Send>(count: usize, threads: Option<usize>, f: impl Fn(usize) -> Vec<T> + Sync) -> Vec<T> {
     par_blocks(count * BLOCK, threads, |range| f(range.start / BLOCK))
 }
+
+fn check_chunk_size(chunk_size: usize) -> Result<(), Error> {
+    if chunk_size == 0 {
+        return Err(Error::Invalid(vec![crate::error::Problem::new(
+            ElementKind::Scenario,
+            None,
+            Some("chunk_size"),
+            "not_positive",
+            "chunk_size is zero",
+            "give at least one scenario per chunk",
+        )]));
+    }
+    Ok(())
+}
+
+enum Engine {
+    PowerFlow(Arc<Prepared>),
+    Estimate(Arc<Estimator>),
+}
+
+/// An on-demand batch from [`Grid::solve_batch_chunks`] or [`Grid::estimate_batch_chunks`].
+/// Each item owns its results and starts at the given zero-based scenario index.
+pub struct BatchChunks {
+    grid: Grid,
+    batch: Arc<Batch>,
+    profiles: Arc<Profiles>,
+    engine: Engine,
+    options: Options,
+    symmetry: Symmetry,
+    start: usize,
+    size: usize,
+}
+
+impl Iterator for BatchChunks {
+    type Item = (usize, BatchSolution);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let start = self.start;
+        if start == self.batch.len() {
+            return None;
+        }
+        let end = start + self.size.min(self.batch.len() - start);
+        let part = if start == 0 && end == self.batch.len() {
+            Arc::clone(&self.batch)
+        } else {
+            Arc::new(self.batch.select(&(start..end).collect::<Vec<_>>()))
+        };
+        let prep = match &self.engine {
+            Engine::PowerFlow(prep) => prep,
+            Engine::Estimate(est) => &est.prep,
+        };
+        let plan = Plan::resolved(prep, self.grid.model(), part, Arc::clone(&self.profiles));
+        self.start = end;
+        let result = match &self.engine {
+            Engine::PowerFlow(prep) => {
+                self.grid.solve_plan(plan, Arc::clone(prep), self.symmetry, &self.options)
+            }
+            Engine::Estimate(est) => self.grid.estimate_plan(plan, est, self.symmetry, &self.options),
+        };
+        Some((start, result))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = (self.batch.len() - self.start).div_ceil(self.size);
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for BatchChunks {}
+impl std::iter::FusedIterator for BatchChunks {}
 
 impl Grid {
     /// The network of state `state` of `plan` (0: the grid's).
@@ -146,12 +217,62 @@ impl Grid {
         options: &Options,
     ) -> Result<BatchSolution, Error> {
         let batch = batch.into();
+        let (prep, symmetry, profiles) = self.resolve_batch(&batch, options)?;
+        let plan = Plan::resolved(&prep, &self.inner.model, batch, Arc::new(profiles));
+        Ok(self.solve_plan(plan, prep, symmetry, options))
+    }
+
+    /// Solve an independent batch on demand, in input order. Each pull returns
+    /// `(start, result)` for up to `chunk_size` scenarios. Local index `k` belongs to
+    /// scenario `start + k`. Dropping the iterator skips all remaining solves.
+    ///
+    /// The iterator owns the input profiles but keeps no previous results. Failures
+    /// belong to individual scenarios, just as in [`Self::solve_batch`].
+    ///
+    /// # Errors
+    /// Rejects a zero chunk size and all errors of [`Self::solve_batch`] before iteration.
+    ///
+    /// ```
+    /// use gridflow::{Batch, Grid, Options};
+    /// let grid = Grid::from_json(gridflow::examples::FEEDER)?;
+    /// let mut chunks = grid.solve_batch_chunks(Batch::new(65), &Options::default(), 32)?;
+    /// assert_eq!(chunks.by_ref().map(|(start, part)| (start, part.len())).collect::<Vec<_>>(),
+    ///            [(0, 32), (32, 32), (64, 1)]);
+    /// # Ok::<(), gridflow::Error>(())
+    /// ```
+    pub fn solve_batch_chunks(
+        &self,
+        batch: impl Into<Arc<Batch>>,
+        options: &Options,
+        chunk_size: usize,
+    ) -> Result<BatchChunks, Error> {
+        check_chunk_size(chunk_size)?;
+        let batch = batch.into();
+        let (prep, symmetry, profiles) = self.resolve_batch(&batch, options)?;
+        Ok(BatchChunks {
+            grid: self.clone(),
+            batch,
+            profiles: Arc::new(profiles),
+            engine: Engine::PowerFlow(prep),
+            options: *options,
+            symmetry,
+            start: 0,
+            size: chunk_size,
+        })
+    }
+
+    /// Check the entire input before any partitioning or synthetic elements.
+    pub(crate) fn resolve_batch(
+        &self,
+        batch: &Batch,
+        options: &Options,
+    ) -> Result<(Arc<Prepared>, Symmetry, Profiles), Error> {
         options.check()?;
         Limits::check("scenarios", Limits::default().scenarios, batch.len())?;
         let symmetry = options.symmetry.resolve(&self.inner.model);
         let prep = self.prepared(symmetry)?;
-        let plan = Plan::new(&prep, &self.inner.model, batch)?;
-        Ok(self.solve_plan(plan, prep, symmetry, options))
+        let profiles = Profiles::resolve(&prep, &self.inner.model, batch)?;
+        Ok((prep, symmetry, profiles))
     }
 
     /// Solve every scenario of a checked plan.
@@ -207,7 +328,7 @@ impl Grid {
                                     net.base.fixed.clone()
                                 };
                                 rows.fill(&prep.network, &net.model, &fixed, &c.v, true);
-                                read(&rows.voltage, &rows.loading)
+                                read(&rows.voltage, &rows.loading, &prep.network.rows)
                             });
                             (k, x, r)
                         })
@@ -406,6 +527,45 @@ impl Grid {
         options: &Options,
     ) -> Result<BatchSolution, Error> {
         let batch = batch.into();
+        let (est, symmetry, profiles) = self.resolve_estimate(&batch, options)?;
+        let plan = Plan::resolved(&est.prep, self.model(), batch, Arc::new(profiles));
+        Ok(self.estimate_plan(plan, &est, symmetry, options))
+    }
+
+    /// Validate all measurement and schedule profiles now, then estimate independent
+    /// scenarios on demand. Each pull yields the first global index and up to
+    /// `chunk_size` results. Inputs and estimator preparation stay shared across pulls.
+    /// Drop each result after reading it to bound the number of retained estimates.
+    ///
+    /// # Errors
+    /// Rejects zero chunk size and all input errors of [`Self::estimate_batch`].
+    /// Individual failures stay in their original position within the chunk.
+    pub fn estimate_batch_chunks(
+        &self,
+        batch: impl Into<Arc<Batch>>,
+        options: &Options,
+        chunk_size: usize,
+    ) -> Result<BatchChunks, Error> {
+        check_chunk_size(chunk_size)?;
+        let batch = batch.into();
+        let (est, symmetry, profiles) = self.resolve_estimate(&batch, options)?;
+        Ok(BatchChunks {
+            grid: self.clone(),
+            batch,
+            profiles: Arc::new(profiles),
+            engine: Engine::Estimate(est),
+            options: *options,
+            symmetry,
+            start: 0,
+            size: chunk_size,
+        })
+    }
+
+    fn resolve_estimate(
+        &self,
+        batch: &Batch,
+        options: &Options,
+    ) -> Result<(Arc<Estimator>, Symmetry, Profiles), Error> {
         options.check()?;
         Limits::check("scenarios", Limits::default().scenarios, batch.len())?;
         if !batch.sources().is_empty() {
@@ -426,8 +586,18 @@ impl Grid {
         }
         let symmetry = self.estimation_symmetry(options.symmetry);
         let est = self.estimator(symmetry)?;
-        let model = &self.inner.model;
-        let plan = Plan::new(&est.prep, model, batch)?;
+        let profiles = Profiles::resolve(&est.prep, self.model(), batch)?;
+        Ok((est, symmetry, profiles))
+    }
+
+    fn estimate_plan(
+        &self,
+        plan: Plan,
+        est: &Estimator,
+        symmetry: Symmetry,
+        options: &Options,
+    ) -> BatchSolution {
+        let model = self.model();
         let parts = par_blocks(plan.len(), options.threads, |range| {
             let cases = plan.cases(&est.prep, range.clone());
             range
@@ -456,7 +626,7 @@ impl Grid {
             results.push(Err(Error::Unsupported { what: "a worker thread stopped".into() }));
             estimated.push(None);
         }
-        Ok(BatchSolution {
+        BatchSolution {
             grid: self.clone(),
             prep: Arc::clone(&est.prep),
             nets: Vec::new(),
@@ -469,7 +639,7 @@ impl Grid {
             results,
             estimated,
             flows: OnceLock::new(),
-        })
+        }
     }
 }
 
@@ -718,21 +888,60 @@ impl BatchSolution {
         self.estimated.get(k).and_then(|e| e.as_ref()).map(|e| e.1)
     }
 
+    fn branch_keys(&self) -> (Vec<crate::Id>, Vec<ElementKind>) {
+        let model = &self.grid.inner.model;
+        model
+            .lines
+            .iter()
+            .map(|l| (l.id, ElementKind::Line))
+            .chain(model.links.iter().map(|l| (l.id, ElementKind::Link)))
+            .chain(model.transformers.iter().map(|t| (t.id, ElementKind::Transformer)))
+            .unzip()
+    }
+
+    /// Read only branch loading fractions on each scenario's network. Avoids building
+    /// the complete [`Self::flows`] tables. Keep the returned table for repeated reads.
+    /// A link, unrated line or failed scenario has NaN loading. Check [`Self::ok`] first.
+    #[must_use]
+    pub fn loadings(&self) -> BatchLoadings {
+        if let Some(f) = self.flows.get() {
+            return BatchLoadings {
+                id: f.branch_id.clone(),
+                kind: f.branch_kind.clone(),
+                loading: f.loading.clone(),
+            };
+        }
+        let (id, kind) = self.branch_keys();
+        let rows = id.len();
+        let mut loading = Vec::with_capacity(rows * self.len());
+        // Even a rating-only update needs its own model, though the voltage layout is unchanged.
+        let parts = self.per_network(false, |net, ks| {
+            ks.iter()
+                .map(|&k| {
+                    let mut row = Vec::with_capacity(rows);
+                    if let Ok(c) = &self.results[k] {
+                        results::loadings(&net.prep.network, &net.model, &self.fixed(net, k), &c.v, &mut row);
+                    }
+                    row
+                })
+                .collect()
+        });
+        for part in parts {
+            match part {
+                Some(row) if row.len() == rows => loading.extend(row),
+                _ => loading.extend(std::iter::repeat_n(f64::NAN, rows)),
+            }
+        }
+        BatchLoadings { id, kind, loading }
+    }
+
     /// Branch flows, appliance powers and losses of every scenario, each on its own
     /// topology, computed on first use on the batch's threads and kept.
     pub fn flows(&self) -> &BatchFlows {
         self.flows.get_or_init(|| {
-            let model = &self.grid.inner.model;
             let net = &self.prep.network;
-            let mut all = BatchFlows::default();
-            for (kind, ids) in [
-                (ElementKind::Line, model.lines.iter().map(|l| l.id).collect::<Vec<_>>()),
-                (ElementKind::Link, model.links.iter().map(|l| l.id).collect()),
-                (ElementKind::Transformer, model.transformers.iter().map(|t| t.id).collect()),
-            ] {
-                all.branch_kind.extend(std::iter::repeat_n(kind, ids.len()));
-                all.branch_id.extend(ids);
-            }
+            let (branch_id, branch_kind) = self.branch_keys();
+            let mut all = BatchFlows { branch_id, branch_kind, ..BatchFlows::default() };
             all.appliance_id = net.appliances.iter().map(|a| a.id).collect();
             all.appliance_kind = net.appliances.iter().map(|a| a.kind).collect();
             // Per converged scenario its rows (the row keys are `all`'s).
@@ -764,7 +973,10 @@ impl BatchSolution {
     /// [`BatchSolution::nodes`]) and branch loadings (in the rows of [`BatchFlows`]), each on
     /// its own topology, on the batch's threads; `None` where the scenario failed. No other
     /// table is built.
-    pub(crate) fn map_states<T: Send>(&self, f: impl Fn(&[Complex64], &[f64]) -> T + Sync) -> Vec<Option<T>> {
+    pub(crate) fn map_states<T: Send>(
+        &self,
+        f: impl Fn(&[Complex64], &[f64], &[network::NodeRow]) -> T + Sync,
+    ) -> Vec<Option<T>> {
         self.map_rows(true, f)
     }
 
@@ -772,7 +984,7 @@ impl BatchSolution {
     fn map_rows<T: Send>(
         &self,
         with_loading: bool,
-        f: impl Fn(&[Complex64], &[f64]) -> T + Sync,
+        f: impl Fn(&[Complex64], &[f64], &[network::NodeRow]) -> T + Sync,
     ) -> Vec<Option<T>> {
         self.per_network(!with_loading, |net, ks| {
             let mut rows = Rows::default();
@@ -780,7 +992,7 @@ impl BatchSolution {
                 .map(|&k| {
                     let c = self.results[k].as_ref().ok()?;
                     rows.fill(&net.prep.network, &net.model, &self.fixed(net, k), &c.v, with_loading);
-                    Some(f(&rows.voltage, &rows.loading))
+                    Some(f(&rows.voltage, &rows.loading, &net.prep.network.rows))
                 })
                 .collect()
         })
@@ -797,6 +1009,7 @@ impl BatchSolution {
             terminal: net.rows.iter().map(|r| r.terminal).collect(),
             base: net.rows.iter().map(|r| r.base).collect(),
             voltage: Vec::new(),
+            energized: Vec::new(),
         }
     }
 
@@ -806,23 +1019,125 @@ impl BatchSolution {
     #[must_use]
     pub fn nodes(&self) -> BatchNodes {
         let mut out = self.layout();
-        let rows = out.rows();
-        out.voltage.reserve(rows * self.results.len());
-        let nan = Complex64::new(f64::NAN, f64::NAN);
-        let voltages = self.map_rows(false, |voltage, _| voltage.to_vec());
-        for v in voltages {
-            match v {
-                Some(v) if v.len() == rows => out.voltage.extend(v),
-                _ => out.voltage.extend(std::iter::repeat_n(nan, rows)),
+        (out.voltage, out.energized) =
+            self.node_columns(Complex64::new(f64::NAN, f64::NAN), <[Complex64]>::to_vec);
+        out
+    }
+
+    /// Phase-to-neutral magnitudes and supply flags without materializing a batch of
+    /// phasors or flows. Same references and missing values as [`BatchNodes::u_neutral_pu`].
+    /// Check [`Self::ok`] before interpreting an unenergized row.
+    #[must_use]
+    pub fn voltages(&self) -> BatchVoltages {
+        let keys = self.layout();
+        let neutral = results::neutral_rows(&keys.node, &keys.terminal);
+        let (u_neutral_pu, energized) =
+            self.node_columns(f64::NAN, |v| results::neutral_pu(&neutral, &keys.base, v).collect());
+        BatchVoltages { node: keys.node, terminal: keys.terminal, u_neutral_pu, energized }
+    }
+
+    /// Project while each worker has the phasors of one scenario in its scratch buffer.
+    fn node_columns<T: Copy + Send>(
+        &self,
+        missing: T,
+        project: impl Fn(&[Complex64]) -> Vec<T> + Sync,
+    ) -> (Vec<T>, Vec<bool>) {
+        let rows = self.prep.network.rows.len();
+        let mut values = Vec::with_capacity(rows * self.len());
+        let mut energized = Vec::with_capacity(values.capacity());
+        let parts = self.map_rows(false, |voltage, _, keys| {
+            (project(voltage), keys.iter().map(|r| r.energized).collect::<Vec<_>>())
+        });
+        for part in parts {
+            match part {
+                Some((v, flags)) if v.len() == rows && flags.len() == rows => {
+                    values.extend(v);
+                    energized.extend(flags);
+                }
+                _ => {
+                    values.extend(std::iter::repeat_n(missing, rows));
+                    energized.extend(std::iter::repeat_n(false, rows));
+                }
             }
         }
-        out
+        (values, energized)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{Batch, BranchProfile, Grid, Options};
+
+    #[test]
+    fn loading_projection_leaves_flows_lazy() {
+        let grid = Grid::from_json(include_str!("../examples/feeder.json")).unwrap();
+        for n in [0, 1, 33] {
+            let batch = grid.solve_batch(Batch::new(n), &Options::default()).unwrap();
+            let table = batch.loadings();
+            assert_eq!(table.loading.len(), n * table.rows());
+            assert!(batch.flows.get().is_none());
+        }
+    }
+
+    #[test]
+    fn voltage_projection_leaves_flows_lazy() {
+        let grid = Grid::from_json(include_str!("../examples/feeder.json")).unwrap();
+        for n in [0, 1, 33] {
+            let batch = grid.solve_batch(Batch::new(n), &Options::default()).unwrap();
+            let v = batch.voltages();
+            assert_eq!(v.u_neutral_pu.len(), n * v.rows());
+            assert_eq!(v.energized.len(), n * v.rows());
+            assert!(batch.flows.get().is_none());
+        }
+    }
+
+    #[test]
+    fn estimate_cursor_releases_processed_chunks() {
+        use std::sync::Arc;
+        let grid = Grid::from_json(include_str!("../examples/measured.json")).unwrap();
+        let input = Arc::new(Batch::new(35_040));
+        let snapshot = Arc::downgrade(&input);
+        let mut chunks = grid.estimate_batch_chunks(input, &Options::default(), 3).unwrap();
+        let profiles = Arc::downgrade(&chunks.profiles);
+        for k in 0..2 {
+            let (start, part) = chunks.next().unwrap();
+            assert_eq!(start, k * 3);
+            assert_eq!(part.results.len(), 3);
+            assert_eq!(part.estimated.len(), 3);
+            assert_eq!(chunks.start, start + 3);
+            assert_eq!(profiles.strong_count(), 2);
+            drop(part);
+            assert_eq!(profiles.strong_count(), 1);
+        }
+        let (_, kept) = chunks.next().unwrap();
+        drop(chunks);
+        assert!(snapshot.upgrade().is_none());
+        assert!(kept.objective(0).is_some());
+        drop(kept);
+        assert!(profiles.upgrade().is_none());
+    }
+
+    #[test]
+    fn cursor_keeps_no_result_slots_between_pulls() {
+        let grid = Grid::from_json(include_str!("../examples/feeder.json")).unwrap();
+        for n in [17_520, 35_040] {
+            let mut chunks = grid
+                .solve_batch_chunks(Batch::new(n), &Options { threads: Some(1), ..Options::default() }, 512)
+                .unwrap();
+            assert_eq!(chunks.start, 0);
+            let mut seen = 0;
+            while let Some((start, part)) = chunks.next() {
+                assert_eq!(seen, start);
+                assert!(part.results.len() <= 512);
+                seen += part.results.len();
+                assert_eq!(chunks.start, seen);
+                let weak = std::sync::Arc::downgrade(&chunks.profiles);
+                drop(part);
+                assert_eq!(weak.strong_count(), 1);
+            }
+            assert_eq!(seen, n);
+        }
+    }
 
     /// A batch of a switching state per scenario keeps no network of a switching state: its
     /// results rebuild one when read, and equal those of a batch of one scenario.

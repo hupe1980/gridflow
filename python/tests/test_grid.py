@@ -21,16 +21,21 @@ FEEDER = ROOT / "examples" / "feeder.json"
 def test_readme_python_examples_run(
     readme: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "examples").mkdir()
-    for name in ("feeder.json", "measured.json"):
-        text = (ROOT / "examples" / name).read_text()
-        for target in (tmp_path / name, tmp_path / "examples" / name):
-            target.write_text(text)
     monkeypatch.chdir(tmp_path)
     blocks = re.findall(r"```python\n(.*?)```", readme.read_text(), re.S)
     assert blocks, f"no Python example in {readme}"
     for block in blocks:
         exec(compile(block, str(readme), "exec"), {})
+
+
+def test_offline_examples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert gridflow.example().solve().u_pu(3) == pytest.approx(0.9550826115810058)
+    assert gridflow.example("measured").estimate().objective >= 0
+    assert gridflow.example("substation").solve().regulators.rows == 1
+    with pytest.raises(ValueError, match="example"):
+        gridflow.example("../feeder.json")  # type: ignore[arg-type]
+    assert not list(tmp_path.iterdir())
 
 
 def test_solution_metadata_and_tables() -> None:
@@ -881,3 +886,267 @@ def test_names_and_ids_of_an_import() -> None:
         grid.id("bus", "Street")
     assert grid.four_wire(None).names == grid.names
     assert gridflow.Grid.from_json(grid.to_json()).names == {}
+
+
+def test_envelope_supply_and_private_ids() -> None:
+    grid = gridflow.load(FEEDER)
+    batch = {"branches": {"id": [30], "status": [[1], [0], [1]]}}
+    result = grid.envelopes(batch, nodes=[3])
+    for side in ("import", "export"):
+        power = result[side + "_w"]
+        assert power[0] == power[2] > 0 and power[1] == 0
+        assert result[side + "_limit"][1] == "unsupplied"
+        assert result[side + "_element"][1] == 3
+    with pytest.raises(gridflow.Error, match="no load 41"):
+        grid.envelopes({"loads": {"id": [41], "p_w": [[2e6]]}})
+
+
+def test_chunk_snapshot_offsets_and_failures() -> None:
+    grid = gridflow.load(FEEDER)
+    p = np.full((65, 1), 60e3)
+    p[32] = 5e8
+    status = np.ones_like(p)
+    status[33] = 0
+    updates = {"loads": {"id": [40], "p_w": p}, "branches": {"id": [30], "status": status}}
+    eager = grid.solve_batch(updates)
+    cursor = grid.solve_batch_chunks(updates, chunk_size=32)
+    p[:] = 0
+    status[:] = 1
+    parts = list(cursor)
+    assert [(start, len(part)) for start, part in parts] == [(0, 32), (32, 32), (64, 1)]
+    for start, part in parts:
+        indices = slice(start, start + len(part))
+        np.testing.assert_array_equal(part.ok, eager.ok[indices])
+        for column in ("voltage", "u_pu", "u_neutral_pu", "energized"):
+            np.testing.assert_array_equal(part.nodes[column], eager.nodes[column][indices])
+        np.testing.assert_array_equal(part.branches["loading"], eager.branches["loading"][indices])
+    second = parts[1][1]
+    assert second.error(0) is not None and not second.nodes["energized"][0].any()
+    assert second.ok[1] and not second.nodes["energized"][1, -1]
+    assert parts[2][1].ok[0]
+    p[-1] = np.inf
+    with pytest.raises(gridflow.Error):
+        grid.solve_batch_chunks(updates, chunk_size=1)
+
+
+def test_chunk_inputs_and_empty_batch() -> None:
+    grid = gridflow.load(FEEDER)
+    for size in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="chunk_size"):
+            grid.solve_batch_chunks({}, chunk_size=size)  # type: ignore[arg-type]
+    assert list(grid.solve_batch_chunks({})) == []
+    result = grid.solve_batch({})
+    assert result.branches["loading"].shape == (0, 2)
+    assert result.appliances["p"].shape == (0, 2)
+    assert result.regulators["tap"].shape == (0, 0)
+    with pytest.raises(ValueError, match="one-dimensional"):
+        grid.solve_batch_chunks({"loads": {"id": [[40]], "p_w": [[10]]}})
+    update = (ORACLE / "n1_mv_mesh.update.json").read_text()
+    mesh = gridflow.load(ORACLE / "mv_mesh.input.json")
+    chunks = mesh.solve_batch_chunks(update, chunk_size=3)
+    start, first = next(chunks)
+    del chunks
+    assert start == 0 and len(first) == 3
+    np.testing.assert_array_equal(
+        first.nodes["voltage"], mesh.solve_batch(update).nodes["voltage"][:3]
+    )
+
+
+def test_vde_2026_q_u() -> None:
+    grid = gridflow.Grid.from_json(
+        '{"nodes":[{"id":1,"u_rated_v":400}],'
+        '"sources":[{"id":2,"node":1,"u_ref_pu":1.08}],'
+        '"generators":[{"id":3,"node":1,"sn_va":4000,"p_w":2500,'
+        '"control":{"mode":"vde_4105_2026_q_u","q_max_var":1200}}]}'
+    )
+    result = grid.solve_batch({"generators": {"id": [3], "p_w": [[2000], [2500]]}})
+    assert result.ok.all()
+    a = result.appliances
+    np.testing.assert_allclose(a["q"][:, a["id"] == 3], -1200)
+    with pytest.raises(gridflow.Error, match="reactive power"):
+        grid.solve_batch({"generators": {"id": [3], "q_var": [[100]]}})
+
+
+def test_watt_priority_across_chunks() -> None:
+    grid = gridflow.Grid.from_json(
+        '{"nodes":[{"id":1,"u_rated_v":400}],'
+        '"sources":[{"id":2,"node":1,"u_ref_pu":1.08}],'
+        '"generators":[{"id":3,"node":1,"sn_va":5000,"p_w":4000,'
+        '"control":{"mode":"vde_4105_2026_q_u","q_max_var":4000,"watt_priority":true}}]}'
+    )
+    updates = {
+        "generators": {
+            "id": [3],
+            "p_w": [[0], [4000], [5000], [-6000], [6000]],
+            "status": [[1], [1], [1], [1], [0]],
+        }
+    }
+    eager = grid.solve_batch(updates)
+    assert eager.ok.all()
+    a = eager.appliances
+    j = np.flatnonzero(a["id"] == 3)[0]
+    np.testing.assert_allclose(a["p"][:, j], [0, 4000, 5000, -5000, 0], atol=1e-6)
+    np.testing.assert_allclose(a["q"][:, j], [-4000, -3000, 0, 0, 0], atol=1e-3)
+    np.testing.assert_allclose(a["curtailed"][:, j], [0, 0, 0, 1000, 0], atol=1e-6)
+    np.testing.assert_array_equal(a["limited"][:, j], [True, True, True, True, False])
+    for start, part in grid.solve_batch_chunks(updates, chunk_size=1):
+        for key in ("p", "q", "limited", "curtailed"):
+            np.testing.assert_array_equal(part.appliances[key][0], a[key][start])
+
+
+def test_voltage_projection_preserves_keys_masks_and_ownership() -> None:
+    grid = gridflow.load(FEEDER).four_wire(10.0)
+    updates = {
+        "loads": {"id": [40], "p_w": [[60e3], [5e8], [60e3], [60e3]]},
+        "branches": {"id": [30], "status": [[1], [1], [0], [1]]},
+    }
+    full = grid.solve_batch(updates)
+    np.testing.assert_array_equal(full.ok, [True, False, True, True])
+    projected = full.voltages()
+    assert list(projected) == ["node", "terminal", "u_neutral_pu", "energized"]
+    for name in projected:
+        assert not projected[name].flags.writeable
+        np.testing.assert_array_equal(projected[name], full.nodes[name])
+        assert np.shares_memory(full.voltages()[name], full.nodes[name])
+    assert full.error(1) is not None
+    assert np.isnan(projected["u_neutral_pu"][1]).all()
+    assert not projected["energized"][1].any()
+    assert not projected["energized"][2, projected["node"] == 3].any()
+    chunks = [part.voltages() for _, part in grid.solve_batch_chunks(updates, chunk_size=2)]
+    del full, grid
+    for name in ("u_neutral_pu", "energized"):
+        np.testing.assert_array_equal(np.concatenate([c[name] for c in chunks]), projected[name])
+    empty = gridflow.load(FEEDER).solve_batch({}).voltages()
+    assert empty["energized"].shape == empty["u_neutral_pu"].shape == (0, 3)
+
+
+def test_voltage_projection_with_neutral_first() -> None:
+    model = json.loads(gridflow.load(FEEDER).four_wire(10.0).to_json())
+    model["nodes"][-1]["terminals"] = ["n", "c", "b", "a"]
+    model["loads"][0].update(phases=["a"], q_var=0)
+    grid = gridflow.Grid.from_json(json.dumps(model))
+    batch = grid.solve_batch({"loads": {"id": [40], "p_w": [[10000], [15000]]}})
+    assert batch.ok.all()
+    projected = batch.voltages()
+    v = batch.nodes["voltage"]
+    n, c, b, a = np.flatnonzero(projected["node"] == 3)
+    assert list(projected["terminal"][[n, c, b, a]]) == ["n", "c", "b", "a"]
+    assert np.abs(v[:, n]).min() > 0.01
+    for phase in (a, b, c):
+        expected = np.abs(v[:, phase] - v[:, n]) / (400 / np.sqrt(3))
+        np.testing.assert_allclose(
+            projected["u_neutral_pu"][:, phase], expected, atol=1e-14, rtol=0
+        )
+
+
+def test_loading_projection_and_retained_chunks() -> None:
+    grid = gridflow.load(FEEDER)
+    updates = {
+        "loads": {"id": [40], "p_w": [[60e3], [5e8], [60e3], [60e3]]},
+        "branches": {"id": [30], "status": [[1], [1], [0], [1]]},
+    }
+    batch = grid.solve_batch(updates)
+    table = batch.loadings()
+    assert list(table) == ["id", "kind", "loading"]
+    assert table["loading"].shape == (4, 2)
+    assert batch.error(1) is not None and np.isnan(table["loading"][1]).all()
+    assert batch.ok[2] and table["loading"][2, 0] == 0.0
+    assert table["loading"][0, 0] == table["loading"][3, 0] > 0
+    for name in table:
+        assert not table[name].flags.writeable
+        np.testing.assert_array_equal(table[name], batch.branches[name])
+        assert np.shares_memory(batch.loadings()[name], batch.branches[name])
+    parts = [part.loadings() for _, part in grid.solve_batch_chunks(updates, chunk_size=2)]
+    del batch
+    np.testing.assert_array_equal(np.concatenate([t["loading"] for t in parts]), table["loading"])
+    assert grid.solve_batch({}).loadings()["loading"].shape == (0, 2)
+
+
+def test_loading_projection_absent_ratings_and_branches() -> None:
+    model = json.loads(FEEDER.read_text())
+    del model["lines"][0]["i_rated_a"]
+    batch = gridflow.Grid.from_json(json.dumps(model)).solve_batch(
+        {"loads": {"id": [40], "p_w": [[10]]}}
+    )
+    assert batch.ok[0]
+    assert np.isnan(batch.loadings()["loading"][0, 0])
+    assert np.isfinite(batch.loadings()["loading"][0, 1])
+    bare = gridflow.Grid.from_json(
+        '{"nodes":[{"id":1,"u_rated_v":400}],"sources":[{"id":2,"node":1}],"loads":[{"id":3,"node":1,"p_w":10}]}'
+    )
+    assert bare.solve_batch({"loads": {"id": [3], "p_w": [[1], [2]]}}).loadings()[
+        "loading"
+    ].shape == (2, 0)
+
+
+def test_estimate_chunks_snapshot_and_validation() -> None:
+    grid = gridflow.load(ROOT / "examples" / "measured.json")
+    u = np.array([[220.0], [1e15], [219.0], [np.nan], [221.0]])
+    updates = {"measurements": {"id": [51], "value": u}}
+    eager = grid.estimate_batch(updates)
+    chunks = grid.estimate_batch_chunks(updates, chunk_size=2)
+    u[:] = -1
+    parts = list(chunks)
+    assert [start for start, _ in parts] == [0, 2, 4]
+    np.testing.assert_array_equal(
+        np.concatenate([part.objective for _, part in parts]), eager.objective
+    )
+    assert parts[0][1].error(1) is not None
+    with pytest.raises(ValueError):
+        grid.estimate_batch_chunks(updates, chunk_size=0)
+    with pytest.raises(gridflow.Error, match="9999"):
+        grid.estimate_batch_chunks({"measurements": {"id": [9999], "value": [[220.0]]}})
+    u[:] = 220
+    for invalid in (-1.0, np.inf):
+        u[-1] = invalid
+        with pytest.raises(gridflow.Error):
+            grid.estimate_batch_chunks(updates, chunk_size=1)
+
+
+def test_estimate_chunks_schedules_and_signed_power() -> None:
+    grid = gridflow.load(ROOT / "examples" / "measured.json")
+    updates = {
+        "loads": {"id": [40], "p_w": [[70000], [90000], [120000]]},
+        "measurements": {
+            "id": [52],
+            "value": [[92000], [94000], [98000]],
+            "q_var": [[-500], [21000], [19000]],
+        },
+    }
+    reference = grid.estimate_batch(updates, pseudo_sigma=0.25)
+    assert reference.ok.all()
+    for start, part in grid.estimate_batch_chunks(updates, chunk_size=1, pseudo_sigma=0.25):
+        assert part.objective[0] == reference.objective[start]
+        np.testing.assert_array_equal(part.nodes["voltage"][0], reference.nodes["voltage"][start])
+    for key, field in (("sources", "u_ref_pu"), ("branches", "status"), ("lines", "r1_ohm")):
+        with pytest.raises(gridflow.Error):
+            grid.estimate_batch_chunks({key: {"id": [30], field: [[1.0]]}})
+
+
+def test_phase_measurements_require_matching_widths() -> None:
+    model = json.loads(FEEDER.read_text())
+    model["measurements"] = [
+        {"kind": "voltage", "id": 100, "node": 2, "u_v": 230.0, "sigma_v": 0.5},
+        *[
+            {
+                "kind": "power",
+                "id": 101,
+                "element": 40,
+                "p_w": 30000,
+                "q_var": 6000,
+                "sigma_w": 100,
+                "terminal": t,
+            }
+            for t in "abc"
+        ],
+    ]
+    grid = gridflow.Grid.from_json(json.dumps(model))
+    values = np.arange(9).reshape(3, 1, 3) * 100.0 + 30000
+    for p, q in ((values, values[:, :, 0]), (values[:, :, 0], values)):
+        with pytest.raises(ValueError, match="phase"):
+            grid.estimate_batch_chunks({"measurements": {"id": [101], "value": p, "q_var": q}})
+    updates = {"measurements": {"id": [101], "value": values, "q_var": values / 5}}
+    ref = grid.estimate_batch(updates)
+    assert ref.ok.all()
+    for start, part in grid.estimate_batch_chunks(updates, chunk_size=1):
+        np.testing.assert_array_equal(part.nodes["voltage"][0], ref.nodes["voltage"][start])

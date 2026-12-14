@@ -1313,8 +1313,7 @@ pub enum Excitation {
 
 /// A generator's steady-state control: a voltage held at its node, or a grid code's: the
 /// reactive power modes of EN 50549-1:2019, §4.7.2, and its voltage-related active power
-/// reduction, §4.7.3; the cos φ(P) standard characteristic of VDE-AR-N 4105:2018-11 (reactive
-/// power for static voltage support).
+/// reduction, §4.7.3; the Q(U) characteristic of VDE-AR-N 4105:2026-03, §5.7.2.4, Fig. 7.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Control {
@@ -1327,8 +1326,9 @@ pub enum Control {
         excitation: Excitation,
     },
     /// Power factor from the active power: points `[P/sn, cos φ]`, linear in between.
-    /// Without points, the VDE-AR-N 4105 standard characteristic: cos φ = 1 up to half the
-    /// rated power, then linear to 0.95 (sn ≤ 4.6 kVA) or 0.90 at the rated power.
+    /// Without points, a simplified curve based on VDE-AR-N 4105:2018-11, §5.7.2.
+    /// It uses P/sn as a proxy for relative active power. Unity through 0.5, then linear
+    /// to 0.95 (sn ≤ 4.6 kVA) or 0.90 at 1.0. No equipment class is inferred.
     CosPhiP {
         /// Characteristic points `[P/sn, cos φ]`, P increasing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1342,6 +1342,21 @@ pub enum Control {
     QU {
         /// Characteristic points `[U/U_n, Q/sn]`, U increasing.
         points: Vec<[f64; 2]>,
+        /// Enforce equal VA shares with active power priority (default false).
+        /// Preserve the active phase proportions and back off Q equally on all connections.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        watt_priority: bool,
+    },
+    /// Static Q(U) shape from VDE-AR-N 4105:2026-03, §5.7.2.4, Fig. 7.
+    /// The caller sets reactive capability and any VA limit. No response time is imposed.
+    #[serde(rename = "vde_4105_2026_q_u")]
+    Vde4105Qu {
+        /// Positive magnitude at either end of the curve, in var for the whole generator.
+        q_max_var: f64,
+        /// Enforce equal VA shares with active power priority (default false).
+        /// Preserve the active phase proportions and back off Q equally on all connections.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        watt_priority: bool,
     },
     /// Active power reduced linearly from the available power at `start_pu` to zero at
     /// `end_pu`. It limits feed-in only: a generator that draws power is left alone.

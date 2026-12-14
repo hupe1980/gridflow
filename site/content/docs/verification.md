@@ -264,6 +264,12 @@ loads. Compared per conductor: phase and neutral voltages and line currents.
 | Phase and neutral voltages | 4e-8 pu |
 | Conductor currents | 6e-7 relative |
 
+On a four-wire feeder with three Q(U) inverters and a P(U) inverter, the two solvers
+are checked against OpenDSS VOLTVAR and VOLTWATT. With active output set to 98%
+of each Q(U) inverter's VA rating and watt priority enabled, the maximum voltage
+difference is below 4e-6 pu. Active and reactive powers agree within 1.2e-4 of
+rating. This comparison uses a custom voltage curve and a grounded neutral.
+
 A street of SimBench's cables (NAYY 4×240 SE and 4×150 SE, a 400 kVA transformer, single-phase
 wallboxes and three-phase loads), given three-wire and [built four-wire](@/docs/model.md#four-wire-low-voltage-grids)
 by gridflow (solid at the transformer, 10 Ω at each customer), against OpenDSS's four-core
@@ -316,8 +322,53 @@ error, never a panic.
 
 ## Performance
 
-A radial 1000-node feeder with 1000 loads; batches of 8760 hourly load profiles (a year);
-symmetric, tolerance 1e-8 pu; median of repeated runs, through the Python packages of both
+### Reading a complete study
+
+`just bench` measures the time to find the lowest supplied phase voltage and its
+first scenario, including conversion of the profiles and reading the output. It tests
+the eager and chunked gridflow APIs with full node tables (`eager`, `chunks`)
+and projected tables (`voltages`, `chunk-voltages`). Power Grid Model iterative
+current uses selected node columns. The symmetric cases use 1,000 nodes, 999 loads, 8,760 hourly steps
+and 35,040 quarter-hours made by repeating each hourly profile four times.
+A 96-step four-wire case isolates node 3 at step 32 and restores supply at step 33.
+This case runs in gridflow only.
+
+Before timing, the runner compares keys, supply flags and successful scenarios.
+All gridflow paths must match the eager voltages bit for bit. The tolerance across
+engines is 1e-6 pu absolute. A failed check blocks publication. Each timing uses a
+new process, a prepared grid and a warm-up solve. The report includes construction
+with warm-up, solver-call time, the whole reduction, and peak resident memory
+where available. A separate process measures the prepared input alone.
+
+### Reading branch loadings
+
+The separate `just bench --loadings` experiment compares the full branch table
+and `loadings()` on the same 1,000-node hourly study. It alternates reader order
+over seven pairs of fresh processes. The runner checks branch keys and loading
+values by digest and verifies the peak scenario and branch before reporting
+read time and peak process memory. The report stays local.
+
+### Comparing state estimates
+
+`just bench --estimates` compares 512 independent estimates on a 1,000-node
+feeder with 143 or 999 metered loads and a feeder-head voltage measurement.
+It cycles through four snapshots on one thread. Single estimates reuse four
+prepared grids and include residual diagnostics. The batch paths receive the
+same readings as profiles, either all at once or in chunks of 64. Timing
+includes reading the complex node voltages and objective for every step.
+The runner checks node order, supply, success and exact result digests.
+
+Seven fresh processes per path and metering density run in rotating order.
+Compare medians, interquartile ranges and peak process memory in the local
+JSON report. Memory includes input profiles, prepared grids and Python.
+These timings cover warm estimates. The solver table below includes fresh
+grid runs with a different measurement protocol.
+
+### Reading the solver timings
+
+The table of solver calls below uses a radial 1000-node feeder with 999 loads,
+batches of 8760 hourly load profiles (a year),
+symmetric, tolerance 1e-8 pu; median of repeated runs except the single envelope timing, through the Python packages of both
 tools. Power Grid Model 1.13.253 with its Newton-Raphson and iterative-current methods.
 Model construction is excluded for both.
 
@@ -361,7 +412,11 @@ scenarios share the factorisation work and run on all cores.
 just oracle         # regenerate tests/data (Power Grid Model, OpenDSS, pandapower), check its networks and SimBench
 cargo test          # compare
 just python         # compare the pandapower interface
-just bench          # the benchmark; writes site/data/bench.json
+just bench --estimates # compare matched estimates at two metering densities
+just bench --loadings  # compare full and projected branch output locally
+just bench --quick  # short smoke test, temporary report
+just bench          # seven runs per engine, temporary report
+uv run --project oracle python oracle/bench.py  # specialized studies, local results
 ```
 
 The scripts need [uv](https://docs.astral.sh/uv/); they install the pinned tools in their

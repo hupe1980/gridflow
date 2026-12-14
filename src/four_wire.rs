@@ -23,7 +23,7 @@ const LOW_VOLTAGE: f64 = 1000.0;
 /// ```
 /// use gridflow::{FourWire, Grid, model::Impedance};
 ///
-/// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+/// let grid = Grid::from_json(gridflow::examples::FEEDER)?;
 /// // Earthed solidly at the transformer, through 10 Ω at every customer.
 /// let four = grid.four_wire(&FourWire::new(Some(Impedance::ohm(10.0))))?;
 /// for a in four.assumptions() {

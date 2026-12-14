@@ -153,6 +153,7 @@ fn contingencies_within(
         terminal: prep.network.rows.iter().map(|r| r.terminal).collect(),
         base: prep.network.rows.iter().map(|r| r.base).collect(),
         voltage: Vec::new(),
+        energized: Vec::new(),
     };
     let mut nodes: Vec<Id> = Vec::new();
     let mut node_of_row = Vec::with_capacity(layout.rows());
@@ -178,7 +179,7 @@ fn contingencies_within(
         .chain(model.transformers.iter().map(|t| t.id))
         .collect();
 
-    let summarize = |voltage: &[Complex64], loading: &[f64]| {
+    let summarize = |voltage: &[Complex64], loading: &[f64], rows: &[crate::network::NodeRow]| {
         let mut s = Summary {
             u_min: (f64::INFINITY, None),
             u_max: (f64::NEG_INFINITY, None),
@@ -186,8 +187,7 @@ fn contingencies_within(
             energized: vec![false; nodes.len()],
         };
         for &(row, n) in &phases {
-            // De-energized rows are exactly zero.
-            if voltage[row] == Complex64::new(0.0, 0.0) {
+            if !rows[row].energized {
                 continue;
             }
             let node = node_of_row[row];

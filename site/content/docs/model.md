@@ -255,9 +255,34 @@ a fixed cos φ. `p_w` is then the available active power, and `q_var` is left ou
 | `mode` | Fields | Behaviour |
 |---|---|---|
 | `cos_phi` | `cos_phi`, `excitation` | fixed power factor |
-| `cos_phi_p` | `points` `[P/sn, cos φ]`, `excitation` | power factor from the active power; without points the VDE-AR-N 4105:2018-11 standard curve: 1 up to half the rating, then linear to 0.95 (sn ≤ 4.6 kVA) or 0.90 at the rating |
+| `cos_phi_p` | `points` `[P/sn, cos φ]`, `excitation` | power factor from the active power; without points a simplified 2018 example using P/sn, 1 up to half the rating, then linear to 0.95 (sn ≤ 4.6 kVA) or 0.90 at the rating |
+| `vde_4105_2026_q_u` | `q_max_var` | VDE-AR-N 4105:2026-03 §5.7.2.4, Figure 7, with a specified reactive limit |
 | `q_u` | `points` `[U in pu, Q/sn]` | reactive power from the voltage; Q > 0 produced (over-excited) |
 | `p_u` | `start_pu`, `end_pu` | feed-in reduced linearly from the available power at `start_pu` to zero at `end_pu`; a generator that draws power, such as a charging battery, is left alone |
+
+[DKE lists Q(U) as the 2026 factory setting](https://www.dke.de/de/normen-standards/dokument?id=7235565&type=dke%7Cdokument).
+Select it explicitly in gridflow. An omitted control leaves the generator at its specified
+power. An explicit `cos_phi_p` always selects power factor control. Its simplified fallback
+uses apparent power as the reference. For a schedule based on maximum active power,
+divide each active power breakpoint in watts by `sn_va` when entering custom points.
+
+```json
+{"id": 54, "node": 7, "p_w": 2500, "sn_va": 4000, "control": {"mode": "vde_4105_2026_q_u", "q_max_var": 1200}}
+```
+
+This example supplies 1200 var at or below 0.93 pu, supplies 600 var at 0.95 pu,
+exchanges zero var from 0.97 through 1.03 pu and absorbs 1200 var at or above 1.07 pu.
+Enter a positive whole-generator limit up to `sn_va`. Use the equipment capability and
+operator settings. The 4.6 kVA threshold alone cannot determine this limit. At a given
+operating point with power factor 0.95, the magnitude is 0.31225 times apparent power
+or 0.32868 times active power.
+
+This preset models the static voltage curve only. Check the P–Q capability separately,
+including low output. The solver applies no automatic low-power cutoff or PT1 delay.
+Apparent-power limits are optional. For combined DC-coupled generation and storage under a
+cos φ(P) instruction, [VDE FNN §5.7.2.5](https://www.vde.com/de/fnn/themen/tar/tar-niederspannung/erzeugungsanlagen-am-niederspannungsnetz-vde-ar-n-4105-2018)
+specifies unity power factor on import. A curve starting at `[0, 1]` holds unity
+for negative P. This charging rule is specific to that control choice.
 
 `excitation` is `under` (the default: the generator absorbs reactive power and lowers the
 voltage) or `over`. Characteristics are linear between their points and constant beyond the
@@ -265,6 +290,31 @@ end points; they take 2 to 64 points with strictly increasing x. The control vol
 mean of the voltages across the generator's connections (phase to neutral for a wye with a
 neutral) over their nominal values, in a symmetric solve the positive sequence. Controls
 apply in every solve and every batch scenario. A profile's `p_w` is the available power.
+
+#### Limit inverter output
+
+Set `watt_priority` to `true` inside either Q(U) control to enforce `sn_va`.
+The default is `false`, which uses the voltage curve directly.
+
+```json
+{"id": 55, "node": 7, "p_w": 4000, "sn_va": 5000,
+ "control": {"mode": "vde_4105_2026_q_u", "q_max_var": 4000, "watt_priority": true}}
+```
+
+At 1.08 pu this inverter would absorb 4 kvar. Delivering 4 kW leaves room for
+3 kvar, so the result is `p = 4000`, `q = -3000`, `limited = true` and
+`curtailed = 0`. Asking the same unit to charge at 6 kW gives `p = -5000`,
+`q = 0` and `curtailed = 1000`. A battery's energy follows delivered power.
+
+Each connection has an equal share of the rating. If one phase exceeds its share,
+all active powers scale by the same factor to preserve their proportions and signs.
+The most heavily loaded connection determines how much reactive power every
+connection can exchange equally. The solver enforces both limits during iteration.
+Use this assumption only for equipment with those sharing and priority rules.
+
+`limited` also marks a curve endpoint. Compare actual Q with the requested curve
+at the solved voltage to identify a reactive reduction. `curtailed` sums the
+magnitudes of active reductions in watts across connections, including charging.
 
 ### Short-circuit contribution
 

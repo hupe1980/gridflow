@@ -117,6 +117,8 @@ def test_a_failed_batch_scenario_is_never_silent(
     captured = capsys.readouterr()
     assert "warning: 1 scenarios failed, first 1" in captured.err
     out = rows(captured.out)
+    assert {r["scenario"]: r["ok"] for r in out} == {"0": "True", "1": "False"}
+    assert all(r["energized"] == "False" for r in out if r["ok"] == "False")
     assert all(r["u_pu"] == "" for r in out if r["scenario"] == "1")
     assert any(r["u_pu"] != "" for r in out if r["scenario"] == "0")
 
@@ -213,3 +215,110 @@ def test_named_grids_get_a_name_column(capsys: pytest.CaptureFixture[str], tmp_p
     aligned = run(capsys, "solve", str(tmp_path), "-q", "-f", "table")
     assert "\x1b" not in aligned and "End\\x1b[2J" in aligned
     assert "name" not in rows(run(capsys, "solve", FEEDER, "-f", "csv"))[0]
+
+
+def test_unsupplied_envelope(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    update = tmp_path / "outage.json"
+    update.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "update",
+                "is_batch": True,
+                "attributes": {},
+                "data": [{"line": [{"id": 30, "from_status": 0, "to_status": 0}]}],
+            }
+        )
+    )
+    (row,) = rows(run(capsys, "envelopes", FEEDER, "--batch", str(update)))
+    for side in ("import", "export"):
+        assert row[side + "_limit"] == "unsupplied"
+        assert row[side + "_element"] == "3"
+        assert float(row[side + "_w"]) == 0
+
+
+def test_voltage_projection_requires_batch(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["solve", FEEDER, "--table", "voltages"])
+    assert exc.value.code == 2
+    assert "requires --batch" in capsys.readouterr().err
+    args = [
+        "solve",
+        str(ORACLE / "batch_lv.input.json"),
+        "--batch",
+        str(ORACLE / "batch_lv.update.json"),
+    ]
+    full = rows(run(capsys, *args))
+    narrow = rows(run(capsys, *args, "--table", "voltages"))
+    assert list(narrow[0]) == ["scenario", "node", "terminal", "u_neutral_pu", "energized", "ok"]
+    assert narrow == [{k: r[k] for k in narrow[0]} for r in full]
+
+
+def test_streamed_voltage_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gridflow.cli import write
+
+    def unexpected_expansion(self: gridflow.Table) -> None:
+        pytest.fail("the writer expanded all scenarios before emitting rows")
+
+    monkeypatch.setattr(gridflow.Table, "_records", unexpected_expansion)
+    grid = gridflow.load(FEEDER).four_wire(10.0)
+    for updates in ({}, {"loads": {"id": [40], "p_w": [[60000.0], [5e8]]}}):
+        table = grid.solve_batch(updates).voltages()
+        out = io.StringIO()
+        write(table, "json", out)
+        records = json.loads(out.getvalue())
+        out = io.StringIO()
+        write(table, "csv", out)
+        parsed = rows(out.getvalue())
+        assert len(parsed) == len(records) == table.rows * table["energized"].shape[0]
+        if updates:
+            assert records[-1]["scenario"] == 1
+            assert records[0]["u_neutral_pu"] is not None
+            assert all(
+                r["u_neutral_pu"] is None
+                for r in records
+                if r["scenario"] == 1 or r["terminal"] == "n"
+            )
+            assert parsed[-1]["u_neutral_pu"] == ""
+
+
+def test_loading_projection_on_command_line(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["solve", FEEDER, "--table", "loadings"])
+    assert exc.value.code == 2
+    assert "--table branches" in capsys.readouterr().err
+    args = [
+        "solve",
+        str(ORACLE / "batch_lv.input.json"),
+        "--batch",
+        str(ORACLE / "batch_lv.update.json"),
+        "--table",
+    ]
+    full = rows(run(capsys, *args, "branches"))
+    narrow = rows(run(capsys, *args, "loadings"))
+    assert list(narrow[0]) == ["scenario", "id", "kind", "loading", "ok"]
+    assert narrow == [{k: r[k] for k in narrow[0]} for r in full]
+
+
+@pytest.mark.parametrize("name", ["feeder", "measured", "substation"])
+def test_example_export(name: str, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    text = run(capsys, "example", name)
+    assert text == (ROOT / "examples" / f"{name}.json").read_text()
+    path = tmp_path / "model.json"
+    path.write_text(text)
+    assert rows(run(capsys, "solve", str(path)))
+    if name == "feeder":
+        assert run(capsys, "example") == text
+
+
+def test_example_refuses_paths(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["example", FEEDER])
+    assert exc.value.code == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_output_error(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    assert main(["solve", FEEDER, "-o", str(tmp_path / "missing" / "out.csv")]) == 1
+    output = capsys.readouterr()
+    assert "out.csv" in output.err and not output.out

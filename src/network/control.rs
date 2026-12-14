@@ -1,8 +1,8 @@
 //! Grid-code control of generators: fixed cos φ, cos φ(P), Q(U) and P(U).
 //!
 //! The four steady-state modes of EN 50549-1:2019, §4.7.2 (reactive power) and §4.7.3
-//! (voltage-related active power reduction); the cos φ(P) default is the standard
-//! characteristic of VDE-AR-N 4105:2018-11. Fixed cos φ and cos φ(P) depend on the active
+//! (voltage-related active power reduction); the simplified cos φ(P) curve uses
+//! VDE-AR-N 4105:2018-11, §5.7.2. Q(U) includes VDE-AR-N 4105:2026-03, §5.7.2.4, Fig. 7. Fixed cos φ and cos φ(P) depend on the active
 //! power only and are applied once per scenario to the injection powers. Q(U) and P(U) depend
 //! on the generator's voltage `U = (1/m)·Σ_k |u_k|/u_n,k`, the mean over its `m` connections:
 //! the voltage across each connection (phase to neutral for a wye with neutral), as the inverter
@@ -17,7 +17,7 @@ use crate::math;
 use crate::model::{Control as ModelControl, Excitation};
 use num_complex::Complex64 as C;
 
-/// Rated power up to which VDE-AR-N 4105 asks for cos φ 0.95 (above: 0.90), in VA.
+/// Threshold in VA for the simplified cos φ(P) curve.
 const SMALL_UNIT_VA: f64 = 4600.0;
 
 /// A control in the network, per unit.
@@ -28,7 +28,7 @@ pub(crate) enum Kind {
     /// cos φ from `P/sn`, then `Q = sign·P·tan φ`.
     CosPhiP { points: Vec<[f64; 2]>, sign: f64 },
     /// `Q/sn` from `U`.
-    QU { points: Vec<[f64; 2]> },
+    QU { points: Vec<[f64; 2]>, watt_priority: bool },
     /// `P = P_available·factor(U)` while feeding in.
     PU { start: f64, end: f64 },
 }
@@ -68,7 +68,16 @@ impl Control {
                 }),
                 sign: sign(*excitation),
             },
-            ModelControl::QU { points } => Kind::QU { points: points.clone() },
+            ModelControl::Vde4105Qu { q_max_var, watt_priority } => {
+                let q = q_max_var / sn;
+                Kind::QU {
+                    watt_priority: *watt_priority,
+                    points: vec![[0.93, q], [0.97, 0.0], [1.03, 0.0], [1.07, -q]],
+                }
+            }
+            ModelControl::QU { points, watt_priority } => {
+                Kind::QU { points: points.clone(), watt_priority: *watt_priority }
+            }
             ModelControl::PU { start_pu, end_pu } => Kind::PU { start: *start_pu, end: *end_pu },
             // Held by the solver, see `network::hold`.
             ModelControl::Voltage { .. } => return None,
@@ -159,6 +168,43 @@ pub(crate) fn has_dynamic(net: &Network) -> bool {
     !net.holds.is_empty() || net.controls.iter().any(Control::dynamic)
 }
 
+/// Per-connection Q(U) operating point. For sinusoidal power IEEE Std 1459-2010
+/// §3.1.1.4 gives S² = P² + Q². Watt priority preserves active phase proportions
+/// up to the first VA limit. The largest |P| leaves the least room for common Q.
+/// On a clipped segment Q is constant in U, so its voltage derivative is zero.
+struct Dispatch {
+    factor: f64,
+    q: f64,
+    slope: f64,
+    limited: bool,
+}
+
+fn dispatch(points: &[[f64; 2]], priority: bool, u: f64, share: f64, own: &[C]) -> Dispatch {
+    let (value, slope, endpoint) = curve(points, u);
+    let mut op = Dispatch { factor: 1.0, q: value * share, slope: slope * share, limited: endpoint };
+    if priority {
+        let peak = own.iter().map(|x| x.re.abs()).fold(0.0, f64::max);
+        if peak >= share {
+            if peak > 0.0 {
+                op.factor = share / peak;
+            }
+            op.q = 0.0;
+            op.slope = 0.0;
+            op.limited = true;
+        } else {
+            // Difference of squares in normalized units avoids overflow near large ratings.
+            let r = peak / share;
+            let cap = share * ((1.0 - r) * (1.0 + r)).sqrt();
+            if op.q.abs() >= cap {
+                op.q = cap.copysign(op.q);
+                op.slope = 0.0;
+                op.limited = true;
+            }
+        }
+    }
+    op
+}
+
 /// The injection powers at the state `v`: `s` with Q(U), P(U) and the reactive powers of
 /// held voltages applied. `on` is the generator's switching state per appliance.
 pub(crate) fn effective(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], out: &mut Vec<C>) {
@@ -172,10 +218,11 @@ pub(crate) fn effective(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C
         let u = voltage(net, c, v, fixed);
         let Some(own) = out.get_mut(c.injections.clone()) else { continue };
         match &c.kind {
-            Kind::QU { points } => {
-                let q = curve(points, u).0 * c.share;
+            Kind::QU { points, watt_priority } => {
+                let op = dispatch(points, *watt_priority, u, c.share, own);
                 for x in own {
-                    x.im = -q;
+                    x.re *= op.factor;
+                    x.im = -op.q;
                 }
             }
             Kind::PU { start, end } if feeds_in(own) => {
@@ -229,12 +276,19 @@ pub(crate) fn values(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], 
         let m = own.len().max(1) as f64;
         let active = on.get(c.appliance).copied().unwrap_or(false);
         let u = voltage(net, c, v, fixed);
-        let feeds = feeds_in(s.get(c.injections.clone()).unwrap_or_default());
+        let powers = s.get(c.injections.clone()).unwrap_or_default();
+        let feeds = feeds_in(powers);
+        let q_slope = match &c.kind {
+            Kind::QU { points, watt_priority } if active => {
+                dispatch(points, *watt_priority, u, c.share, powers).slope
+            }
+            _ => 0.0,
+        };
         for (jdx, j) in own.iter().enumerate() {
             // dS_j/dU (consumed form).
             let ds = if active {
                 match &c.kind {
-                    Kind::QU { points } => C::new(0.0, -curve(points, u).1 * c.share),
+                    Kind::QU { .. } => C::new(0.0, -q_slope),
                     Kind::PU { start, end } if feeds => {
                         let available = s.get(c.injections.start + jdx).map_or(0.0, |x| x.re);
                         C::new(available * reduction(*start, *end, u).1, 0.0)
@@ -301,7 +355,15 @@ pub(crate) fn state(
                 let at_end = points.last().is_some_and(|p| x >= p[0]);
                 (0.0, at_end)
             }
-            Kind::QU { points } => (0.0, curve(points, voltage(net, c, v, fixed)).2),
+            Kind::QU { points, watt_priority } => {
+                let op = dispatch(points, *watt_priority, voltage(net, c, v, fixed), c.share, own);
+                let cut = if op.factor < 1.0 {
+                    own.iter().map(|x| x.re.abs() * (1.0 - op.factor)).sum::<f64>() * S_BASE * scale
+                } else {
+                    0.0
+                };
+                (cut, op.limited)
+            }
             Kind::PU { start, end } => {
                 let (r, _, reduced) = reduction(*start, *end, voltage(net, c, v, fixed));
                 let available: f64 = own.iter().map(|x| -x.re).sum();
@@ -324,6 +386,23 @@ mod tests {
         let (q, slope, end) = curve(&p, 1.05);
         assert!((q + 0.2).abs() < 1e-12 && (slope + 10.0).abs() < 1e-9 && !end);
         assert_eq!(curve(&p, 1.2), (-0.4, 0.0, true));
+    }
+
+    #[test]
+    fn voltage_slope_tracks_available_headroom() {
+        let points = [[0.9, 1.0], [1.1, -1.0]];
+        let own = [C::new(-4.0, 0.0)];
+        let at = |u| dispatch(&points, true, u, 5.0, &own);
+        let free = at(1.02);
+        let clipped = at(1.08);
+        assert!(!free.limited && (free.q + 1.0).abs() < 1e-12);
+        assert!(clipped.limited && (clipped.q + 3.0).abs() < 1e-12);
+        for u in [0.92, 0.98, 1.02, 1.08] {
+            let slope = (at(u + 1e-6).q - at(u - 1e-6).q) / 2e-6;
+            assert!((at(u).slope - slope).abs() < 1e-7);
+        }
+        let near = dispatch(&points, true, 0.9, 1.0, &[C::new(1.0 - f64::EPSILON, 0.0)]);
+        assert!(near.q > 0.0 && near.q < 1e-7 && near.limited);
     }
 
     #[test]

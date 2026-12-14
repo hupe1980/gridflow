@@ -41,7 +41,7 @@ pub struct EnvelopeOptions {
     pub u_max_pu: f64,
     /// Largest branch loading (default 1.0), for branches with a rating.
     pub max_loading: f64,
-    /// Relative width of the final bracket (default 1e-3).
+    /// Relative bracket width (default 1e-3), with a 1 W absolute floor.
     pub tolerance: f64,
     /// Largest power searched per connection, W (default 1e8).
     pub max_power_w: f64,
@@ -155,7 +155,11 @@ pub(crate) fn envelopes(
         return Err(Error::Invalid(problems));
     }
 
-    let (probe_model, first_id) = hosting::probe_model(model, &connections, None);
+    let given = Batch::new(1);
+    let forecast = batch.unwrap_or(&given);
+    grid.resolve_batch(forecast, &options.solve)?;
+    let selected: std::collections::HashSet<_> = connections.iter().copied().collect();
+    let (probe_model, first_id) = hosting::probe_model(model, &connections, None)?;
     let probe_grid = Grid::new(probe_model)?;
     let probes: Vec<Id> = (0..connections.len()).map(|k| first_id + k as Id).collect();
     let rated: HashMap<Id, f64> = model.nodes.iter().map(|n| (n.id, n.u_rated.0)).collect();
@@ -166,8 +170,6 @@ pub(crate) fn envelopes(
         .fold(f64::INFINITY, f64::min)
         / connections.len() as f64;
 
-    let given = Batch::new(1);
-    let forecast = batch.unwrap_or(&given);
     let branches: Vec<Id> = model
         .lines
         .iter()
@@ -176,9 +178,9 @@ pub(crate) fn envelopes(
         .chain(model.transformers.iter().map(|t| t.id))
         .collect();
     let mut table = EnvelopeTable::default();
-    let all: Vec<usize> = (0..forecast.len()).collect();
-    for part in all.chunks(PART) {
-        let base = forecast.select(part);
+    for start in (0..forecast.len()).step_by(PART) {
+        let part: Vec<_> = (start..(start + PART).min(forecast.len())).collect();
+        let base = forecast.select(&part);
         let solved = probe_grid.solve_batch(base.clone(), &options.solve)?;
         let layout = solved.layout();
         let neutral: HashMap<Id, usize> = (0..layout.rows())
@@ -195,18 +197,32 @@ pub(crate) fn envelopes(
             branches: branches.clone(),
             base: Vec::new(),
         };
-        let b0 = hosting::bindings(&solved, &limits);
+        let b0 = solved.map_states(|voltage, loading, rows| {
+            let missing = rows
+                .iter()
+                .filter(|r| !r.energized && r.terminal != Terminal::N && selected.contains(&r.node))
+                .map(|r| r.node)
+                .min();
+            if let Some(node) = missing {
+                return Binding::new(f64::NEG_INFINITY, Limit::Unsupplied, Some(node), None);
+            }
+            limits.bind(voltage, loading, |r| rows[r].energized)
+        });
         let mut searches: Vec<Search> = Vec::with_capacity(2 * part.len());
-        for (k, b) in b0.iter().enumerate() {
+        for (k, binding) in b0.into_iter().enumerate() {
+            let b = binding.unwrap_or_else(Binding::failed);
             for sign in [1.0, -1.0] {
                 let mut s =
                     Search::new(connections.clone(), probes.clone(), b.kinds, first, options.max_power_w);
                 s.scenario = k;
                 s.sign = sign;
                 if !b.feasible() {
-                    let limit =
-                        if b.limit == Limit::NotConverged { Limit::NotConverged } else { Limit::BaseCase };
-                    s.done = Some((0.0, Binding { limit, ..*b }));
+                    let limit = if matches!(b.limit, Limit::NotConverged | Limit::Unsupplied) {
+                        b.limit
+                    } else {
+                        Limit::BaseCase
+                    };
+                    s.done = Some((0.0, Binding { limit, ..b }));
                 }
                 searches.push(s);
             }

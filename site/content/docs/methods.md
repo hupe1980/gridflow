@@ -45,7 +45,7 @@ with unequal per-phase values or on fewer than three phases.
 | Source | ideal three-phase voltage behind `z = U_n²/S_k` (R/X and Z₀/Z₁ as given), star point earthed | IEC 60909-0:2016, §6.2 |
 | Load, generator | ZIP: `I = conj(S_n)·(|u|/u_n)^k / ū`, k = 0, 1, 2; wye per phase, delta per phase pair | IEEE Task Force on Load Representation 1993, IEEE TPWRS 8(2) |
 | Shunt | sequence admittances to earth | Kersting 2017, §6.3 |
-| Generator control | fixed cos φ, cos φ(P), Q(U), P(U) as steady-state characteristics | EN 50549-1:2019, §4.7.2–4.7.3; VDE-AR-N 4105:2018-11 (cos φ(P) standard curve) |
+| Generator control | fixed cos φ, cos φ(P), Q(U), P(U) as steady-state characteristics | EN 50549-1:2019, §4.7.2–4.7.3; VDE-AR-N 4105:2026-03 §5.7.2.4 Fig. 7 (static Q(U)), 2018-11 §5.7.2 (simplified cos φ(P) example), IEEE 1459-2010 §3.1.1.4 (optional VA limit per connection) |
 
 Fixed cos φ and cos φ(P) depend on the active power only and set the reactive power once
 per scenario. Q(U) and P(U) are part of the equations both solvers solve: each iteration
@@ -426,9 +426,10 @@ export fed in, balanced over the connection's phases.
 Per step and direction the envelope is the hosting capacity of all connections together,
 with the step's forecast as the base: the same margin `m(P)` without the voltage-change
 term, the same bracketing search. Steps are searched in parts of 512; each round solves
-the active searches of a part, import and export, as one batch. A step whose forecast
-already has `m(0) < 0` gets zero with `base_case`; one whose power flow fails, zero with
-`not_converged`.
+the active searches of a part, import and export, as one batch. A failed base solve gives
+zero with `not_converged`. Otherwise the switched network supplies a flag for each phase.
+A disconnected selection gives zero with `unsupplied` before checking for an existing
+violation (`base_case`).
 
 ## Contingencies
 

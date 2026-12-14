@@ -549,3 +549,15 @@ fn docs_simulation_example_runs() -> Result<(), Error> {
     assert!((day.hot_spot_max_c[1] - 97.5).abs() < 0.1);
     Ok(())
 }
+
+#[test]
+fn battery_energy_uses_inverter_limited_charging_power() {
+    let mut m = substation(Storage::new(100e3).soc(0.5));
+    m.generators[0].sn = Some(VoltAmperes(5000.0));
+    m.generators[0].control = Some(Control::Vde4105Qu { q_max_var: 2000.0, watt_priority: true });
+    let step = start(m).step(3600.0, &battery_power(50, -8000.0)).unwrap();
+    let b = &step.batteries;
+    assert_eq!(b.requested_w, [-8000.0]);
+    assert!((b.power_w[0] + 5000.0).abs() < 1e-6);
+    assert!((b.energy_wh[0] - 54750.0).abs() < 1e-6);
+}

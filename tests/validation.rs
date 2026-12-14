@@ -276,7 +276,7 @@ fn a_non_finite_control_point_is_refused_without_panicking() {
         gridflow::model::Load::new(50, 3, gridflow::units::kw(5.0), gridflow::units::kvar(0.0));
     generator = generator.controlled(
         gridflow::units::VoltAmperes(5000.0),
-        gridflow::model::Control::QU { points: vec![[0.97, 0.0], [f64::NAN, 0.0]] },
+        gridflow::model::Control::QU { watt_priority: false, points: vec![[0.97, 0.0], [f64::NAN, 0.0]] },
     );
     model.generators.push(generator);
     let Err(Error::Invalid(problems)) = Grid::new(model) else { panic!("expected invalid") };

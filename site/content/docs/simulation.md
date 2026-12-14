@@ -25,7 +25,7 @@ charges after one below 40 %. The grid is
 ```python
 import gridflow
 
-sim = gridflow.load("examples/substation.json").simulation()
+sim = gridflow.example("substation").simulation()
 battery_w = 0.0
 for load_w in (120e3, 200e3, 300e3, 400e3, 420e3, 350e3, 220e3, 120e3):
     updates = {
@@ -42,7 +42,7 @@ step.temperatures["loss_of_life_h"]  # 0.36 h, against 0.73 h without the batter
 ```rust
 use gridflow::{Batch, Grid, Options, Profile};
 
-let grid = Grid::from_json(include_str!("../examples/substation.json"))?;
+let grid = Grid::from_json(gridflow::examples::SUBSTATION)?;
 let mut sim = grid.simulation(&Options::default())?;
 sim.set_ambient(25.0);
 let mut battery_w = 0.0;
@@ -105,7 +105,8 @@ A battery is a generator with `storage`:
 `p_w` is the power asked for, positive to discharge and negative to charge. It is cut to the
 power limits, and to the constant power that empties or fills the battery exactly at the end of
 the step. Inverter controls apply as for any [generator](@/docs/model.md#grid-code-control), and
-the charge follows the power really delivered.
+the charge follows delivered power. With Q(U) watt priority, a battery asked to charge
+at 6 kW through a 5 kVA inverter can draw at most 5 kW before conversion losses.
 
 Batteries and tap controllers of a pandapower network are
 [read from its tables](@/docs/pandapower.md#over-time).

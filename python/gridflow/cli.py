@@ -24,30 +24,51 @@ import csv
 import json
 import math
 import sys
-from collections.abc import Sequence
-from typing import Any, TextIO
+from collections.abc import Iterator, Sequence
+from typing import Any, TextIO, get_args
 
 import numpy as np
 
-from . import Assumption, Error, Grid, Sensitivities, Table, __version__, load, read_text
+from . import (
+    Assumption,
+    Error,
+    Grid,
+    Sensitivities,
+    Table,
+    __version__,
+    _ExampleName,
+    _native,
+    load,
+    read_text,
+)
 
-_BATCH_TABLES = ("nodes", "branches", "appliances", "regulators")
+_BATCH_TABLES = ("nodes", "voltages", "loadings", "branches", "appliances", "regulators")
 _SOLUTION_TABLES = ("nodes", "branches", "conductors", "appliances", "connections", "regulators")
 
 
-def _records(table: Table) -> tuple[list[str], list[list[Any]]]:
+def _records(table: Table) -> tuple[list[str], Iterator[tuple[Any, ...]]]:
     """Column names and rows, complex columns split into real and imaginary parts."""
     names: list[str] = []
     columns: list[Any] = []
-    for name, column in table._records().items():
+    for name, column in table.items():
         if np.iscomplexobj(column):
             names += [f"{name}_re", f"{name}_im"]
             columns += [column.real, column.imag]
         else:
             names.append(name)
             columns.append(column)
-    rows = [[_plain(c[i]) for c in columns] for i in range(len(columns[0]) if columns else 0)]
-    return names, rows
+    shape = next((c.shape for c in columns if c.ndim == 2), None)
+    if shape is None:
+        return names, zip(*(map(_plain, c) for c in columns), strict=True)
+
+    def batch_rows(scenarios: int) -> Iterator[tuple[Any, ...]]:
+        # Convert one scenario at a time. Never tile row keys over the full batch.
+        for k in range(scenarios):
+            values = [(c[k] if c.ndim == 2 else c).tolist() for c in columns]
+            for row in zip(*values, strict=True):
+                yield (k, *row)
+
+    return ["scenario", *names], batch_rows(shape[0])
 
 
 def _printable(text: str) -> str:
@@ -92,15 +113,14 @@ def write(table: Table, fmt: str, out: TextIO) -> None:
         for row in rows:
             writer.writerow(["" if isinstance(v, float) and math.isnan(v) else v for v in row])
     elif fmt == "json":
-        records = [
-            {
+        out.write("[")
+        for i, row in enumerate(rows):
+            record = {
                 n: None if isinstance(v, float) and math.isnan(v) else v
                 for n, v in zip(names, row, strict=True)
             }
-            for row in rows
-        ]
-        json.dump(records, out, indent=1)
-        out.write("\n")
+            out.write((",\n" if i else "\n") + json.dumps(record))
+        out.write("]\n")
     else:
         cells = [names] + [[_printable(_text(v)) for v in row] for row in rows]
         widths = [max(len(r[i]) for r in cells) for i in range(len(names))]
@@ -195,10 +215,15 @@ def _parser() -> argparse.ArgumentParser:
             c.add_argument("--taps", choices=("band", "lowest", "highest", "hold"), default="band")
         c.add_argument("--tolerance", type=float, default=1e-8, help="per unit (default 1e-8)")
 
+    demo = sub.add_parser("example", help="print a built-in grid as JSON")
+    demo.add_argument(
+        "name", choices=get_args(_ExampleName), nargs="?", default="feeder", help="default: feeder"
+    )
+
     grid(sub.add_parser("check", help="validate a grid and report every problem"))
 
     c = command("solve", "solve the power flow and print a result table")
-    c.add_argument("--table", choices=_SOLUTION_TABLES, default="nodes")
+    c.add_argument("--table", choices=(*_SOLUTION_TABLES, "voltages", "loadings"), default="nodes")
     c.add_argument(
         "--batch",
         metavar="UPDATE",
@@ -251,7 +276,11 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--batch", metavar="UPDATE", help="Power Grid Model batch update JSON: the forecast steps"
     )
-    c.add_argument("--nodes", type=_ids, help="comma-separated connection nodes (default: loads)")
+    c.add_argument(
+        "--nodes",
+        type=_ids,
+        help="comma-separated connection nodes (default: loads and generators)",
+    )
     c.add_argument("--cos-phi", type=float, default=1.0)
     c.add_argument("--u-min", type=float, default=0.9, help="per unit (default 0.9)")
     c.add_argument("--u-max", type=float, default=1.1, help="per unit (default 1.1)")
@@ -322,8 +351,15 @@ def _compute(args: argparse.Namespace, grid: Grid) -> Table:
                     f"{batch.error(int(failed[0]))}",
                     file=sys.stderr,
                 )
-            table: Table = getattr(batch, args.table)
-            return table
+            table: Table
+            if args.table == "voltages":
+                table = batch.voltages()
+            elif args.table == "loadings":
+                table = batch.loadings()
+            else:
+                table = getattr(batch, args.table)
+            ok = np.broadcast_to(batch.ok[:, None], (len(batch.ok), table.rows))
+            return Table({**table, "ok": ok})
         return getattr(grid.solve(**options), args.table)  # type: ignore[no-any-return]
     if args.command == "estimate":
         est = grid.estimate(
@@ -389,29 +425,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line; returns the exit status (0 ok, 1 failed, 2 usage)."""
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "solve" and not args.batch and args.table not in _SOLUTION_TABLES:
+        single = "branches" if args.table == "loadings" else "nodes"
+        parser.error(
+            f"--table {args.table} requires --batch. Use --table {single} for a single solve."
+        )
     if args.command == "solve" and args.batch and args.table not in _BATCH_TABLES:
         parser.error(
             f"--table {args.table} is not available with --batch: {', '.join(_BATCH_TABLES)}"
         )
     try:
+        if args.command == "example":
+            sys.stdout.write(_native.example_json(args.name))
+            return 0
         table = _run(args)
-    except Error as e:
-        print(f"error: {e}", file=sys.stderr)  # names every problem and its fix
-        return 1
-    except OSError as e:
+        if table is None:
+            return 0
+        if args.output:
+            with open(args.output, "w", encoding="utf-8", newline="") as out:
+                write(table, args.format or "csv", out)
+        else:
+            fmt = args.format or ("table" if sys.stdout.isatty() else "csv")
+            write(table, fmt, sys.stdout)
+    except (Error, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    if table is None:
-        return 0
-    out: TextIO = (
-        open(args.output, "w", encoding="utf-8", newline="") if args.output else sys.stdout
-    )
-    fmt = args.format or ("table" if out.isatty() else "csv")
-    try:
-        write(table, fmt, out)
-    finally:
-        if out is not sys.stdout:
-            out.close()
     return 0
 
 

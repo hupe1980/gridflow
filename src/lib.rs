@@ -6,9 +6,9 @@
 //! ```
 //! use gridflow::{Grid, Options, Terminal};
 //!
-//! let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+//! let grid = Grid::from_json(gridflow::examples::FEEDER)?;
 //! let solution = grid.solve(&Options::default())?;
-//! println!("{:.4} pu", solution.u_pu(3, Terminal::A).unwrap_or_default()); // 0.9551 pu
+//! println!("{:.4} pu", solution.u_pu(3, Terminal::A).ok_or("missing phase A at node 3")?); // 0.9551 pu
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -40,6 +40,16 @@ mod distance;
 mod envelope;
 mod error;
 mod estimate;
+/// Small gridflow JSON models embedded in the crate. Pass one to [`Grid::from_json`](crate::Grid::from_json).
+pub mod examples {
+    /// A 10 kV feeder with a transformer, a 400 V cable and a 90 kW load.
+    pub const FEEDER: &str = include_str!("../examples/feeder.json");
+    /// A feeder with voltage, power and current sensors for state estimation.
+    pub const MEASURED: &str = include_str!("../examples/measured.json");
+    /// A regulated transformer feeding a load and a battery.
+    pub const SUBSTATION: &str = include_str!("../examples/substation.json");
+}
+
 mod four_wire;
 mod hosting;
 mod import;
@@ -65,7 +75,7 @@ mod validate;
 /// The version of this crate, such as `0.11.0`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub use batch::BatchSolution;
+pub use batch::{BatchChunks, BatchSolution};
 pub use contingency::{ContingencyOptions, ContingencyTable};
 pub use envelope::{EnvelopeOptions, EnvelopeTable};
 pub use error::{Attempt, Error, ImportProblem, NotConverged, Problem, SolveMethod, StopReason};
@@ -80,7 +90,8 @@ pub use model::{
 pub use num_complex::Complex64;
 pub use regulate::{RegulatorState, RegulatorTable};
 pub use results::{
-    ApplianceTable, BatchFlows, BatchNodes, BranchTable, ConductorTable, ConnectionTable, NodeTable, Solution,
+    ApplianceTable, BatchFlows, BatchLoadings, BatchNodes, BatchVoltages, BranchTable, ConductorTable,
+    ConnectionTable, NodeTable, Solution,
 };
 pub use sensitivity::{Sensitivities, SensitivityOptions, SitePhase};
 pub use short_circuit::{
@@ -507,7 +518,7 @@ impl Grid {
     /// ```
     /// use gridflow::{Grid, HostingOptions};
     ///
-    /// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+    /// let grid = Grid::from_json(gridflow::examples::FEEDER)?;
     /// let pv = grid.hosting_capacity(&HostingOptions::default())?;
     /// let r = pv.row(3).unwrap();
     /// println!("{:.0} kW, {}", pv.p_w[r] / 1e3, pv.limit[r].as_str());
@@ -521,9 +532,11 @@ impl Grid {
     /// given), the largest power every connection can draw (import) or feed in (export) at
     /// once, the same for each, on top of the scenario, with every phase voltage within the
     /// band and every rated branch within its loading limit (see [`EnvelopeTable`]). Exact
-    /// power flows, inverter controls and tap regulators acting. A scenario that already
-    /// breaks a limit has zero envelopes with limit `base_case`; one that does not converge,
-    /// zero with `not_converged`.
+    /// power flows include inverter controls and tap regulators. A failed base solve gives
+    /// zero with `not_converged`. A solved step with a disconnected selection gives zero
+    /// with `unsupplied` and the lowest affected node ID. A supplied step already outside
+    /// its limits gives zero with `base_case`. These common dispatches do not guarantee
+    /// feasibility for independently chosen powers.
     ///
     /// # Errors
     /// [`Error::Invalid`] for invalid options (every problem at once) or an invalid batch;
@@ -533,7 +546,7 @@ impl Grid {
     /// ```
     /// use gridflow::{Batch, EnvelopeOptions, Grid, Profile};
     ///
-    /// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+    /// let grid = Grid::from_json(gridflow::examples::FEEDER)?;
     /// // Three forecast steps of the load at node 3.
     /// let forecast = Batch::new(3).load(Profile::new(40).p_w(vec![60e3, 90e3, 120e3]));
     /// let doe = grid.envelopes(Some(&forecast), &EnvelopeOptions::default())?;
@@ -562,7 +575,7 @@ impl Grid {
     /// ```
     /// use gridflow::{ContingencyOptions, Grid};
     ///
-    /// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+    /// let grid = Grid::from_json(gridflow::examples::FEEDER)?;
     /// let n1 = grid.contingencies(&ContingencyOptions::default())?;
     /// for r in n1.violations() {
     ///     println!("{:?}: {:.3} pu, {} nodes lost", n1.outage[r], n1.u_min_pu[r], n1.nodes_lost[r]);
@@ -609,7 +622,7 @@ impl Grid {
     /// ```
     /// use gridflow::{Grid, SensitivityOptions, Terminal};
     ///
-    /// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+    /// let grid = Grid::from_json(gridflow::examples::FEEDER)?;
     /// let s = grid.sensitivities(&SensitivityOptions::default())?;
     /// let (c, r) = (s.column(3, None).unwrap(), s.row(3, Terminal::A).unwrap());
     /// println!("{:.2} V per kW", -1e3 * s.du_dp[c * s.rows() + r]); // feed-in raises the voltage
@@ -629,7 +642,7 @@ impl Grid {
     /// ```
     /// use gridflow::{Grid, units::m};
     ///
-    /// let mut model = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?.model().clone();
+    /// let mut model = Grid::from_json(gridflow::examples::FEEDER)?.model().clone();
     /// model.lines[0].length = Some(m(300.0));
     /// let distances = Grid::new(model)?.distances(None)?;
     /// assert_eq!(distances, [Some(m(0.0)), Some(m(0.0)), Some(m(300.0))]);

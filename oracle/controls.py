@@ -2,10 +2,11 @@
 oracle for gridflow's Q(U) and P(U).
 
 Run: uv run --project oracle python oracle/controls.py
-Writes tests/data/oracle/controls_feeder.gridflow.json (gridflow JSON) and
-controls_feeder.dss.json (OpenDSS node voltages and PV powers). Both models are written from
+Writes the controls_feeder and controls_priority pairs under tests/data/oracle:
+gridflow JSON and OpenDSS node voltages and PV powers. Both models are written from
 the same description here. PVSystems run at irradiance 1 with Pmpp = available power, a kVA
-large enough never to limit, kvarMax = rated power; InvControl VOLTVAR (RefReactivePower=VARMAX)
+large enough never to limit in controls_feeder. In controls_priority the Q(U) units
+use their actual kVA rating, WattPriority and 98% active output. Both set kvarMax to rating; InvControl VOLTVAR (RefReactivePower=VARMAX)
 and VOLTWATT (VoltwattYAxis=PMPPPU) with the rated voltage as reference and the mean of the
 phase voltages as control voltage; the neutral is earthed at every node.
 """
@@ -42,7 +43,14 @@ PV = [
 LOADS = [(1, "b", 3.0, 0.5), (3, "c", 2.0, 0.3), (5, "b", 1.5, 0.0)]
 
 
-def run_dss() -> dict:
+def units(priority: bool):
+    for name, node, phases, kw, kva, control in PV:
+        if priority and control == "q_u":
+            kw = 0.98 * kva
+        yield name, node, phases, kw, kva, control
+
+
+def run_dss(priority: bool) -> dict:
     d = DSS
     t = d.Text
     t.Command = "clear"
@@ -66,12 +74,13 @@ def run_dss() -> dict:
     t.Command = f"new XYcurve.vw npts=4 Xarray=[0.5 {P_U[0]} {P_U[1]} 1.5] Yarray=[1 1 0 0]"
     t.Command = "new XYcurve.eff npts=2 Xarray=[0 1] Yarray=[1 1]"
     t.Command = "new XYcurve.ptc npts=2 Xarray=[0 100] Yarray=[1 1]"
-    for name, node, phases, kw, kva, _ in PV:
+    for name, node, phases, kw, kva, control in units(priority):
+        rating = f"{kva} WattPriority=yes" if priority and control == "q_u" else str(10 * kva)
         if phases == "abc":
             bus, n, kv = f"b{node}.1.2.3.4", 3, 0.4
         else:
             bus, n, kv = f"b{node}.{'abc'.index(phases) + 1}.4", 1, 0.23094
-        t.Command = (f"new PVSystem.{name} phases={n} bus1={bus} kV={kv} kVA={10 * kva} Pmpp={kw} irradiance=1 "
+        t.Command = (f"new PVSystem.{name} phases={n} bus1={bus} kV={kv} kVA={rating} Pmpp={kw} irradiance=1 "
                      f"pf=1 kvarMax={kva} kvarMaxAbs={kva} %cutin=0.001 %cutout=0.001 EffCurve=eff P-TCurve=ptc "
                      f"temperature=25 conn=wye")
     for name, _, _, _, _, control in PV:
@@ -103,7 +112,7 @@ def run_dss() -> dict:
     return {"nodes": nodes, "pv": pv, "control_iterations": int(c.Solution.ControlIterations)}
 
 
-def gridflow_json() -> dict:
+def gridflow_json(priority: bool) -> dict:
     nodes = [{"id": 1, "u_rated_v": 10000}]
     for k in range(SEGMENTS + 1):
         node = {"id": 100 + k, "u_rated_v": 400, "terminals": ["a", "b", "c", "n"]}
@@ -124,12 +133,14 @@ def gridflow_json() -> dict:
                   for i, (node, phase, kw, kvar) in enumerate(LOADS)],
         "generators": [],
     }
-    for i, (name, node, phases, kw, kva, control) in enumerate(PV):
+    for i, (name, node, phases, kw, kva, control) in enumerate(units(priority)):
         g: dict = {"id": 6000 + i, "node": 100 + node, "p_w": kw * 1e3, "sn_va": kva * 1e3}
         if phases != "abc":
             g["phases"] = [phases]
         if control == "q_u":
             g["control"] = {"mode": "q_u", "points": [list(p) for p in Q_U]}
+            if priority:
+                g["control"]["watt_priority"] = True
         else:
             g["control"] = {"mode": "p_u", "start_pu": P_U[0], "end_pu": P_U[1]}
         model["generators"].append(g)
@@ -138,8 +149,9 @@ def gridflow_json() -> dict:
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "controls_feeder.gridflow.json").write_text(json.dumps(gridflow_json(), indent=1) + "\n")
-    (OUT / "controls_feeder.dss.json").write_text(json.dumps(run_dss()) + "\n")
+    for name, priority in [("controls_feeder", False), ("controls_priority", True)]:
+        (OUT / f"{name}.gridflow.json").write_text(json.dumps(gridflow_json(priority), indent=1) + "\n")
+        (OUT / f"{name}.dss.json").write_text(json.dumps(run_dss(priority)) + "\n")
 
 
 if __name__ == "__main__":

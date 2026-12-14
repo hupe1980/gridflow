@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 /// ```
 /// use gridflow::{FourWire, Grid, Options, Terminal, model::Impedance};
 ///
-/// let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?
+/// let grid = Grid::from_json(gridflow::examples::FEEDER)?
 ///     .four_wire(&FourWire::new(Some(Impedance::ohm(10.0))))?;
 /// let solution = grid.solve(&Options::default())?;
 /// let nodes = solution.nodes();
@@ -204,9 +204,10 @@ pub struct ApplianceTable {
     pub q: Vec<f64>,
     /// Whether it is switched on and its node is energized.
     pub energized: Vec<bool>,
-    /// Active power a P(U) control holds back (W): available minus delivered; 0 otherwise.
+    /// Active magnitude withheld by P(U) or Q(U) watt priority (W), summed across connections.
+    /// A reduction in charging power also counts positively.
     pub curtailed: Vec<f64>,
-    /// Whether a generator's control sits at an end of its characteristic or reduces P.
+    /// Whether a control reaches a characteristic endpoint or capability limit, or reduces P.
     pub limited: Vec<bool>,
 }
 
@@ -460,6 +461,9 @@ impl Solution {
 /// failed is NaN throughout. As in [`NodeTable`], a neutral's row is its voltage to earth.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BatchNodes {
+    /// Supply per scenario and row. False for failed scenarios, which must be
+    /// distinguished from outages with [`crate::BatchSolution::ok`].
+    pub energized: Vec<bool>,
     /// Node id, one per row.
     pub node: Vec<Id>,
     /// Terminal, one per row.
@@ -498,19 +502,75 @@ fn against_neutral(node: &[Id], terminal: &[Terminal], base: &[f64], voltage: &[
     if rows == 0 {
         return Vec::new();
     }
-    let neutrals: BTreeMap<Id, usize> =
-        (0..rows).filter(|&r| terminal[r] == Terminal::N).map(|r| (node[r], r)).collect();
-    let neutral: Vec<Option<usize>> = (0..rows).map(|r| neutrals.get(&node[r]).copied()).collect();
-    voltage
-        .chunks_exact(rows)
-        .flat_map(|v| {
-            (0..rows).map(|r| match neutral[r] {
-                Some(n) if n == r => f64::NAN,
-                Some(n) => math::abs(v[r] - v[n]) / base[r],
-                None => math::abs(v[r]) / base[r],
-            })
-        })
-        .collect()
+    let neutral = neutral_rows(node, terminal);
+    voltage.chunks_exact(rows).flat_map(|v| neutral_pu(&neutral, base, v)).collect()
+}
+
+/// Map each terminal to the neutral of its own node, independently of terminal order.
+pub(crate) fn neutral_rows(node: &[Id], terminal: &[Terminal]) -> Vec<Option<usize>> {
+    let neutrals: BTreeMap<Id, usize> = node
+        .iter()
+        .zip(terminal)
+        .enumerate()
+        .filter_map(|(r, (&id, &t))| (t == Terminal::N).then_some((id, r)))
+        .collect();
+    node.iter().map(|id| neutrals.get(id).copied()).collect()
+}
+
+/// One scenario of phase voltages, EN 50160:2010 §4.2, see [`BatchNodes::u_neutral_pu`].
+pub(crate) fn neutral_pu<'a>(
+    neutral: &'a [Option<usize>],
+    base: &'a [f64],
+    v: &'a [Complex64],
+) -> impl Iterator<Item = f64> + 'a {
+    neutral.iter().enumerate().map(|(r, &n)| match n {
+        Some(n) if n == r => f64::NAN,
+        Some(n) => math::abs(v[r] - v[n]) / base[r],
+        None => math::abs(v[r]) / base[r],
+    })
+}
+
+/// Phase voltage magnitudes and supply flags from [`crate::BatchSolution::voltages`].
+/// Keys have the same order as [`BatchNodes`]. Values are scenario-major.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatchVoltages {
+    /// Node id, one per row.
+    pub node: Vec<Id>,
+    /// Terminal, one per row.
+    pub terminal: Vec<Terminal>,
+    /// As in [`BatchNodes::u_neutral_pu`]. NaN on neutral rows and failed scenarios.
+    pub u_neutral_pu: Vec<f64>,
+    /// Supply per row and scenario. Check [`crate::BatchSolution::ok`] before interpreting false.
+    pub energized: Vec<bool>,
+}
+
+impl BatchVoltages {
+    /// Number of terminal rows per scenario.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.node.len()
+    }
+}
+
+/// Branch loadings from [`crate::BatchSolution::loadings`], in [`BranchTable`] order.
+/// Keys appear once. Entry `k * rows + r` belongs to scenario `k` and row `r`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatchLoadings {
+    /// Branch id per row.
+    pub id: Vec<Id>,
+    /// Line, link or transformer per row.
+    pub kind: Vec<ElementKind>,
+    /// Fraction of rating. NaN for links, unrated lines and failed scenarios.
+    /// Check [`crate::BatchSolution::ok`] to distinguish failures.
+    pub loading: Vec<f64>,
+}
+
+impl BatchLoadings {
+    /// Number of branches per scenario.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.id.len()
+    }
 }
 
 /// Branch and appliance results of every scenario of a batch, from
@@ -967,6 +1027,29 @@ pub(crate) fn loading_slopes(
 /// A current or loading and its derivative.
 type Pair = (f64, f64);
 
+/// Keep the exact maximum. Near a balanced tie only the directional slope uses
+/// a tolerance, selecting the conductor that rises faster (see [`loading_slopes`]).
+fn larger(a: Pair, b: Pair) -> Pair {
+    let peak = a.0.max(b.0);
+    let slope = if (b.0 - a.0).abs() <= 1e-9 * peak {
+        a.1.max(b.1)
+    } else if b.0 > a.0 {
+        b.1
+    } else {
+        a.1
+    };
+    (peak, slope)
+}
+
+#[test]
+fn near_ties_keep_the_exact_loading() {
+    let higher = (1.0 + 5e-10, 0.0);
+    let lower = (1.0, 1.0);
+    assert_eq!(larger(lower, higher), (higher.0, 1.0));
+    assert_eq!(larger(higher, lower), (higher.0, 1.0));
+    assert_eq!(larger((1.0, 0.0), higher), higher);
+}
+
 /// A change of the free pin voltages and of the admittance of one stamp.
 type Change<'a> = (&'a [Complex64], Option<(usize, &'a Dense)>);
 
@@ -985,12 +1068,6 @@ fn loading_terms(
         (Pin::Free(i), Some((dv, _))) => dv.get(i).copied().unwrap_or(zero),
         _ => zero,
     };
-    // The larger loading; between equal ones (a balanced branch) the one that rises faster,
-    // so the derivative is that of the maximum under added consumption.
-    let larger = |a: (f64, f64), b: (f64, f64)| {
-        let tie = (b.0 - a.0).abs() <= 1e-9 * a.0.max(b.0);
-        if (tie && b.1 > a.1) || (!tie && b.0 > a.0) { b } else { a }
-    };
     // Largest conductor current and largest phase-conductor current per side (A), each with
     // its derivative.
     let currents = |k: usize| -> ([Pair; 2], [Pair; 2]) {
@@ -1000,8 +1077,8 @@ fn loading_terms(
         for (j, (row, port)) in s.y.data.chunks(m.max(1)).zip(&s.ports).enumerate() {
             let Port::Conductor { side, terminal, .. } = *port else { continue };
             let i: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * volt(q)).sum();
-            let scale = S_BASE / s.bases[j];
-            let a = math::abs(i) * scale;
+            // Match the order of operations in the conductor table, including rounding.
+            let a = math::abs(i * S_BASE / s.bases[j]);
             let da = if change.is_some() && a > 0.0 {
                 let mut di: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * dvolt(q)).sum();
                 if let Some((_, Some((changed, dy)))) = change {
@@ -1009,7 +1086,7 @@ fn loading_terms(
                         di += (0..m).map(|c| dy.get(j, c) * volt(s.pins[c])).sum::<Complex64>();
                     }
                 }
-                (i.conj() * di).re / math::abs(i) * scale
+                (i.conj() * di).re / math::abs(i) * (S_BASE / s.bases[j])
             } else {
                 0.0
             };

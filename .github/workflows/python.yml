@@ -5,9 +5,9 @@ name: Python
 on:
   push:
     branches: [main]
-    paths: ["python/**", "src/**", "Cargo.toml", "Cargo.lock", "tools/python-*", ".github/workflows/python.yml"]
+    paths: ["examples/**", "README.md", "site/content/_index.md", "python/**", "src/**", "Cargo.toml", "Cargo.lock", "tools/python-*", ".github/workflows/python.yml"]
   pull_request:
-    paths: ["python/**", "src/**", "Cargo.toml", "Cargo.lock", "tools/python-*", ".github/workflows/python.yml"]
+    paths: ["examples/**", "README.md", "site/content/_index.md", "python/**", "src/**", "Cargo.toml", "Cargo.lock", "tools/python-*", ".github/workflows/python.yml"]
   workflow_dispatch:
   workflow_call:
 
@@ -92,6 +92,9 @@ jobs:
           command: sdist
           working-directory: python
           args: --out dist
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Test installation from the source distribution
+        run: tools/python-sdist.sh python/dist/*.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-sdist

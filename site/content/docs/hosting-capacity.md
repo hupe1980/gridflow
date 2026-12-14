@@ -12,7 +12,7 @@ pump, a charging point) that can be connected there before a limit is violated. 
 finds it for every node of a grid from exact power flows:
 - voltages within a band, for example ±10 % in EN 50160;
 - optionally, the voltage change against today's grid, for example 3 % for low-voltage
-  generation in VDE-AR-N 4105;
+  generation in the VDE-AR-N 4105:2018-11 example;
 - every line and transformer within its rating.
 
 Each node is studied on its own, on top of the grid's loads and generators, or every node
@@ -44,7 +44,7 @@ Each row is one node: the capacity `p_w` in W and what stops it.
 | `voltage_low` | node | a phase voltage reaches `u_min_pu` |
 | `voltage_change` | node | the change against the base case reaches `max_change_pu` |
 | `loading` | line or transformer | a loading reaches `max_loading` |
-| `not_converged` | | no power flow beyond: voltage collapse |
+| `not_converged` | | the upper trial failed to solve, which does not establish voltage collapse |
 | `max_power` | | nothing binds up to `max_power_w` |
 | `base_case` | node, line or transformer | the grid violates a limit already; `p_w` is 0 |
 
@@ -54,7 +54,7 @@ including the neutral shift.
 
 ## A whole feeder
 
-With `together`, every candidate node gets the same power at the same time: the uniform
+Hosting reports energized candidates only. With `together`, every such node gets the same power at the same time: the uniform
 penetration a feeder takes, for example the PV per household of a rollout. Every row then
 carries the same `p_w` and the limit that binds first; the feeder total is `p_w` times the
 number of rows.
@@ -81,13 +81,13 @@ them. It takes one power flow per search step.
 | `max_change_pu` | none | largest rise (generation) or drop (load) against the base case |
 | `max_loading` | 1 | largest loading of lines and transformers |
 | `nodes` | all | nodes to study; with `phase`, all nodes that have it |
-| `tolerance` | 1e-3 | relative accuracy of `p_w` |
+| `tolerance` | 1e-3 | relative bracket width with a 1 W floor |
 | `max_power_w` | 1e8 | largest power searched, W (per node) |
 | `together` | false | every candidate node at once, the same power each |
 | `solve` | defaults | power-flow options (Python: `taps`, `threads`), as for [batches](@/docs/batches.md) |
 
-Grid codes set the change limit: VDE-AR-N 4105 allows 3 % for generation in low-voltage
-grids, VDE-AR-N 4110 2 % in medium-voltage grids. Controls of the grid's generators
+Choose the change limit for the applicable study and edition. The examples do not
+certify compliance. Controls of the grid's generators
 (Q(U), cos φ(P), P(U)) and tap regulation act in every power flow; the studied unit
 itself runs at a fixed `cos_phi`.
 
@@ -100,9 +100,10 @@ all limits. It first extrapolates until a limit is crossed, then uses the Illino
 of regula falsi, and bisects where a power flow failed. All nodes still searching are
 solved as one batch per round ([timings](@/docs/verification.md)).
 
-The result is exact to the tolerance:
-- `p_w` is a power at which the power flow converged and every limit holds;
-- a power at most `tolerance` above it (relative, or 1 W) violates the reported limit.
+For a bracketed search, `p_w` is the converged feasible endpoint. The upper endpoint
+violates a reported limit or fails to converge. The gap is at most the greater of 1 W
+and `tolerance` times the upper endpoint. Discrete controls can change the binding
+constraint. This search does not certify a global maximum over disjoint feasible regions.
 
 A search that does not close is an error, never an estimate. The
 [methods](@/docs/methods.md#hosting-capacity) page has the details.

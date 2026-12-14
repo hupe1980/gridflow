@@ -1,10 +1,8 @@
 # gridflow
 
-**Power flow, state estimation, short-circuit currents, hosting capacity, operating
-envelopes, N-1 contingencies, sensitivities and time simulation for distribution grids in
-pure Rust: symmetric and three-phase unbalanced, radial and meshed, three- and four-wire,
-from high to low voltage, with Q(U) and P(U) inverter control, voltage-controlled
-generators, on-load tap changers and batteries.**
+**Power flow for distribution grids in Rust and Python.** Solve balanced or
+unbalanced three-phase networks, including four-wire feeders with an explicit
+neutral. Estimate grid state, calculate fault currents and test hosting capacity.
 
 [![crates.io](https://img.shields.io/crates/v/gridflow)](https://crates.io/crates/gridflow)
 [![PyPI](https://img.shields.io/pypi/v/gridflow)](https://pypi.org/project/gridflow/)
@@ -22,21 +20,27 @@ pip install gridflow    # Python 3.11+
 ```rust
 use gridflow::{Grid, Options, Terminal};
 
-let grid = Grid::from_json(&std::fs::read_to_string("examples/feeder.json")?)?;
+let grid = Grid::from_json(gridflow::examples::FEEDER)?;
 let solution = grid.solve(&Options::default())?;
-println!("{:.4} pu", solution.u_pu(3, Terminal::A).unwrap_or_default()); // 0.9551 pu
+println!("{:.4} pu", solution.u_pu(3, Terminal::A).ok_or("missing phase A at node 3")?); // 0.9551 pu
 ```
 
 ```python
 import gridflow
 
-solution = gridflow.load("examples/feeder.json").solve()
-solution.nodes.to_pandas()
+solution = gridflow.example().solve()
+print(f"{solution.u_pu(3):.4f} pu")  # 0.9551 pu
 ```
 
 ```sh
-gridflow solve examples/feeder.json --table branches   # the command line, from pip install
+gridflow example > feeder.json  # save a copy in a new directory
+gridflow solve feeder.json --table branches
 ```
+
+The three built-in models work offline. Use `gridflow.example("measured")` for
+state estimation and `gridflow.example("substation")` for a tap regulator and
+battery. Rust exposes their JSON as `gridflow::examples::MEASURED` and
+`gridflow::examples::SUBSTATION`.
 
 `gridflow.load` also opens Power Grid Model input, pandapower JSON files and folders of SimBench CSV
 tables; `grid.names` and `grid.id(table, name)` keep the file's names, and `grid.assumptions` lists
@@ -51,9 +55,9 @@ single-phase loads raise the neutral as they do in the street; `solution.u_neutr
 |---|---|
 | [Power flow](https://hupe1980.github.io/gridflow/docs/methods/) | fixed point with Anderson acceleration and Newton-Raphson, chosen automatically; symmetric or unbalanced |
 | [Grid model](https://hupe1980.github.io/gridflow/docs/model/) | explicit neutral and earthing, four-wire build of any low-voltage grid, transformers of every vector group with taps and phase shifts, ZIP loads |
-| [Inverter and voltage control](https://hupe1980.github.io/gridflow/docs/model/#grid-code-control) | cos φ(P), Q(U) and P(U) after EN 50549-1 and VDE-AR-N 4105; PV nodes with reactive limits |
+| [Inverter and voltage control](https://hupe1980.github.io/gridflow/docs/model/#grid-code-control) | cos φ(P), Q(U) and P(U), including the VDE-AR-N 4105:2026-03 static Q(U) curve and optional active-power priority (`watt_priority`); PV nodes with reactive limits |
 | [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/) | on-load tap changers with line-drop compensation and cascades |
-| [Batches](https://hupe1980.github.io/gridflow/docs/batches/) | a year of profiles, switching states or cable types on all cores |
+| [Batches](https://hupe1980.github.io/gridflow/docs/batches/) | a year of profiles, switching states or cable types, all at once or in bounded chunks |
 | [Simulation over time](https://hupe1980.github.io/gridflow/docs/simulation/) | your own control between steps; tap delays, batteries, transformer ageing after IEC 60076-7 |
 | [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/) | weighted least squares from smart-meter and feeder measurements, with bad-data detection |
 | [Short circuit](https://hupe1980.github.io/gridflow/docs/short-circuit/) | IEC 60909 currents at every node for every fault type, with inverters and machines |
@@ -64,17 +68,41 @@ single-phase loads raise the neutral as they do in the street; `solution.u_neutr
 | [pandapower](https://hupe1980.github.io/gridflow/docs/pandapower/) | drop-in `runpp`, `run_timeseries` and `calc_sc` |
 | [Command line](https://hupe1980.github.io/gridflow/docs/cli/) | every study on a grid file, as a table, CSV or JSON |
 
-**Fast.** A year of hourly scenarios (8760 power flows) of a 1000-node feeder takes 0.57 s on one core and 0.11 s on fourteen, 4.2 and 2.5 times as fast as Power Grid Model.
-[Benchmarks](https://hupe1980.github.io/gridflow/docs/verification/#performance) come with the script to
-reproduce them.
+## Read scenarios in chunks
 
-**Checked.** Results are compared with Power Grid Model, pandapower and OpenDSS on the same grids
-([verification](https://hupe1980.github.io/gridflow/docs/verification/)). A solve converges within its
-tolerance or says why not, and every problem of a grid is reported at once with its fix.
+Read one part at a time with `Grid::solve_batch_chunks` in Rust or `grid.solve_batch_chunks` in Python.
+Each part retains the normal tables and errors. Add its starting offset to local indices to find
+the original scenario. The input profiles stay in memory. For voltage studies,
+`part.voltages()` in both languages reads just the node and terminal keys,
+phase-to-neutral magnitudes and supply flags. For thermal studies,
+`part.loadings()` reads branch IDs, kinds and fractions of rating without building
+the full flow tables. Check `part.ok` for failures and skip missing ratings.
 
-Pure Rust, `unsafe` forbidden, no C or C++ toolchain, own linear algebra, MIT OR Apache-2.0
-with permissive dependencies only. The same bits on Linux, macOS, Windows and in the browser
-(WebAssembly).
+For a series of meter readings, use `Grid::estimate_batch_chunks` or
+`grid.estimate_batch_chunks`. Each part has an objective per successful estimate.
+The [time-series guide](https://hupe1980.github.io/gridflow/docs/estimation/#time-series)
+shows how to find the step with the largest mismatch.
+
+```python
+import gridflow
+
+grid = gridflow.example()
+updates = {"branches": {"id": [30], "status": [[1], [0], [1]]}}
+for start, part in grid.solve_batch_chunks(updates, chunk_size=2):
+    print(start, part.ok, part.voltages()["energized"])
+
+limits = grid.envelopes(updates, nodes=[3])
+assert limits["import_limit"][1] == "unsupplied"
+```
+
+A disconnected selection gets zero common import and export. A failed base solve reports
+`not_converged`. The two directions test equal simultaneous dispatch at every selected connection.
+
+## Verification
+
+The [verification guide](https://hupe1980.github.io/gridflow/docs/verification/)
+covers comparisons with Power Grid Model, pandapower and OpenDSS, numerical
+tolerances and reproducible benchmarks. The Rust core forbids unsafe code.
 
 ## License
 

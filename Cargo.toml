@@ -3,7 +3,7 @@ name = "gridflow"
 version.workspace = true
 edition = "2024"
 rust-version = "1.85"
-description = "Power flow, state estimation, IEC 60909 short circuit, hosting capacity, operating envelopes, N-1, sensitivities and time simulation for unbalanced three- and four-wire distribution grids"
+description = "Distribution grid power flow, state estimation and hosting capacity for unbalanced three-phase and four-wire networks"
 documentation = "https://docs.rs/gridflow"
 homepage = "https://hupe1980.github.io/gridflow/"
 repository = "https://github.com/hupe1980/gridflow"
@@ -11,7 +11,11 @@ readme = "README.md"
 license = "MIT OR Apache-2.0"
 keywords = ["power-flow", "load-flow", "state-estimation", "short-circuit", "distribution-grid"]
 categories = ["science", "mathematics", "simulation"]
-include = ["/src", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+include = [
+    "/src", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE",
+    # Seeded inputs used by the crate's own unit tests.
+    "/tests/data/oracle/mv_mesh.input.json", "/tests/data/oracle/mv_lv_unbalanced.input.json",
+]
 
 [dependencies]
 libm = "0.2"
@@ -51,4 +55,4 @@ must_use_candidate = "allow"
 members = ["python"]
 
 [workspace.package]
-version = "0.16.0"
+version = "0.17.0"

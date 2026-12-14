@@ -12,6 +12,7 @@ and prints the result table, so a quick check, a shell script or a CI job needs 
 
 ```bash
 pip install gridflow           # or: uvx gridflow solve grid.json
+gridflow example > grid.json   # save in a new directory
 gridflow solve grid.json       # node voltages
 ```
 
@@ -31,8 +32,9 @@ The grid is a file of gridflow JSON, [Power Grid Model](@/docs/power-grid-model.
 
 | Command | Prints | Main options |
 |---|---|---|
+| `example [NAME]` | built-in grid as JSON | `feeder` (default), `measured` or `substation` |
 | `check GRID` | whether the grid is valid, or every problem with its fix | |
-| `solve GRID` | a result table of the power flow | `--table nodes\|branches\|conductors\|appliances\|connections\|regulators`, `--batch UPDATE`, `--symmetry`, `--method`, `--taps`, `--tolerance`, `--threads` |
+| `solve GRID` | a result table of the power flow | `--table nodes\|voltages\|loadings\|branches\|conductors\|appliances\|connections\|regulators`, `--batch UPDATE`, `--symmetry`, `--method`, `--taps`, `--tolerance`, `--threads` |
 | `estimate GRID` | the measurements with their residuals, or a table of the estimated state | `--table`, `--pseudo-sigma`, `--symmetry`, `--tolerance` |
 | `short-circuit GRID` | `I_k''`, `i_p`, `I_th` and the limiting impedance per node and fault type | `--case max\|min`, `--lv-tolerance 10\|6`, `--nodes` |
 | `hosting-capacity GRID` | the capacity per node and what limits it | `--direction`, `--phase`, `--cos-phi`, `--u-min`, `--u-max`, `--max-change`, `--max-loading`, `--nodes`, `--together`, `--taps` |
@@ -48,12 +50,26 @@ guides. Lists of ids are comma-separated: `--nodes 3,4,7`.
 ## Batches
 
 `solve --batch` takes a [Power Grid Model batch update](@/docs/power-grid-model.md) and
-solves every scenario. The table is in long form, one row per scenario and element, with a
+solves every scenario. Each batch row has an `ok` column. A false value means the
+scenario failed. On successful node rows, `energized` shows whether the switched
+network supplies that terminal. The table is in long form, one row per scenario and element, with a
 `scenario` column first:
 
 ```bash
-gridflow solve grid.json --batch year.json --table branches -o loading.csv
+gridflow solve grid.json --batch year.json --table voltages -o voltages.csv
+gridflow solve grid.json --batch year.json --table loadings -o loading.csv
 ```
+
+The batch-only `voltages` table contains node, terminal, `u_neutral_pu` and
+`energized` alongside `scenario` and `ok`. Use `nodes` for phasors and voltages
+against earth. The batch-only `loadings` table gives `id`, `kind` and `loading`
+alongside `scenario` and `ok`. A loading of 1 means 100% of rating. Links and
+unrated lines have no loading even when the solve succeeds. Use `branches` for
+currents and powers.
+
+CSV and JSON write records one scenario at a time from the solved
+table. Aligned text needs the formatted rows to calculate column widths. To keep memory bounded on long studies, use the
+[Python or Rust chunk iterator](@/docs/batches.md#read-a-year-in-chunks).
 
 A scenario that fails keeps its rows with empty values (NaN), and a warning on stderr names
 the first failed scenario and why.

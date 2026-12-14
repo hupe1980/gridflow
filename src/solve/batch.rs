@@ -430,9 +430,8 @@ impl Batch {
         &self.lines
     }
 
-    /// Scenario `k` alone, as a batch of one: a step of a [`crate::Simulation`]. Measurement
-    /// profiles are left out; past the end it is a batch without scenarios. Values that do not fit the
-    /// batch's scenarios are refused by the step.
+    /// Scenario `k` alone, including measurement profiles. Past the end it is
+    /// an empty batch. Invalid profile lengths are checked when the result is used.
     #[must_use]
     pub fn scenario(&self, k: usize) -> Batch {
         if k < self.scenarios { self.select(&[k]) } else { Batch::new(0) }
@@ -448,8 +447,8 @@ impl Batch {
         self
     }
 
-    /// A batch of the given scenarios of this one, in that order (repeats allowed), without
-    /// measurement profiles. Values whose number does not fit the scenario count become none,
+    /// A batch of the given scenarios of this one, in that order (repeats allowed).
+    /// Values whose number does not fit the scenario count become none,
     /// which validation refuses: kept, they could fit the new count by chance.
     pub(crate) fn select(&self, scenarios: &[usize]) -> Batch {
         let n = self.scenarios;
@@ -507,7 +506,16 @@ impl Batch {
                     i_rated_a: p.i_rated_a.as_deref().map(pick),
                 })
                 .collect(),
-            measurements: Vec::new(),
+            measurements: self
+                .measurements
+                .iter()
+                .map(|p| MeasurementProfile {
+                    id: p.id,
+                    terminal: p.terminal,
+                    value: pick(&p.value),
+                    q_var: p.q_var.as_deref().map(pick),
+                })
+                .collect(),
         }
     }
 }
@@ -615,14 +623,9 @@ struct SourceSlot {
 /// A batch checked and resolved against a prepared network: builds the case of any scenario.
 pub(crate) struct Plan {
     batch: Arc<Batch>,
-    slots: Vec<Slot>,
-    sources: Vec<SourceSlot>,
-    /// Measurement index → its profile.
-    measured: IdMap<usize, usize>,
+    profiles: Arc<Profiles>,
     base: Case,
     symmetric: bool,
-    /// Per line profile of the batch: the index of its line.
-    lines: Vec<usize>,
     /// Distinct states, the grid as given first.
     states: Vec<NetState>,
     /// Per scenario: its state (empty: all the grid's).
@@ -639,9 +642,19 @@ fn phase_count(l: &Load, model: &Model, nodes: &IdMap<Id, usize>) -> usize {
     appliance::connections(l, &node_phases).len()
 }
 
-impl Plan {
-    /// Check every profile (all problems at once, at most 100 listed) and resolve it.
-    pub fn new(prep: &Prepared, model: &Model, batch: Arc<Batch>) -> Result<Plan, Error> {
+/// Profile indices and defaults are shared by all contiguous parts of a batch.
+pub(crate) struct Profiles {
+    slots: Vec<Slot>,
+    sources: Vec<SourceSlot>,
+    /// Measurement index → its profile.
+    measured: IdMap<usize, usize>,
+    /// Per line profile of the batch: the index of its line.
+    lines: Vec<usize>,
+    branches: Vec<(BranchRef, (bool, bool))>,
+}
+
+impl Profiles {
+    pub(crate) fn resolve(prep: &Prepared, model: &Model, batch: &Batch) -> Result<Self, Error> {
         let net = &prep.network;
         let n = batch.scenarios;
         let mut where_: [IdMap<Id, usize>; 3] = Default::default();
@@ -694,6 +707,7 @@ impl Plan {
                         Control::CosPhi { .. }
                             | Control::CosPhiP { .. }
                             | Control::QU { .. }
+                            | Control::Vde4105Qu { .. }
                             | Control::Voltage { .. }
                     )
                 );
@@ -882,6 +896,16 @@ impl Plan {
                     "give one profile per measurement and terminal",
                 ));
             }
+            if !matches!(model.measurements[i], crate::model::Measurement::Power { .. })
+                && profile.value.iter().any(|&v| v < 0.0 && v.is_finite())
+            {
+                problems.push(problem(
+                    "value",
+                    "negative",
+                    "a measured magnitude is negative".into(),
+                    "give non-negative voltage or current magnitudes; NaN keeps the grid's value",
+                ));
+            }
             let has_q = matches!(
                 model.measurements.get(i),
                 Some(crate::model::Measurement::Power { q: Some(_), .. })
@@ -917,8 +941,8 @@ impl Plan {
                 }
             }
         }
-        let branches = resolved_branches(model, &batch, &mut problems);
-        let lines = resolved_lines(model, &batch, &mut problems);
+        let branches = resolved_branches(model, batch, &mut problems);
+        let lines = resolved_lines(model, batch, &mut problems);
         if problems.len() > 100 {
             problems.truncate(100);
             problems.push(Problem::new(
@@ -933,18 +957,26 @@ impl Plan {
         if !problems.is_empty() {
             return Err(Error::Invalid(problems));
         }
-        let (states, state_of) = states(model, &batch, &branches, &lines);
-        Ok(Plan {
-            batch,
-            slots,
-            sources,
-            measured,
-            base: Case::base(net, model),
-            symmetric: net.symmetric,
-            lines,
-            states,
-            state_of,
-        })
+        Ok(Self { slots, sources, measured, lines, branches })
+    }
+}
+
+impl Plan {
+    /// Resolve every profile before grouping switching states.
+    pub fn new(prep: &Prepared, model: &Model, batch: Arc<Batch>) -> Result<Self, Error> {
+        let profiles = Arc::new(Profiles::resolve(prep, model, &batch)?);
+        Ok(Self::resolved(prep, model, batch, profiles))
+    }
+
+    pub(crate) fn resolved(
+        prep: &Prepared,
+        model: &Model,
+        batch: Arc<Batch>,
+        profiles: Arc<Profiles>,
+    ) -> Self {
+        let net = &prep.network;
+        let (states, state_of) = states(model, &batch, &profiles.branches, &profiles.lines);
+        Self { batch, profiles, base: Case::base(net, model), symmetric: net.symmetric, states, state_of }
     }
 
     /// Replace the states: `state_of[k]` indexes `states`, whose first entry is the
@@ -983,7 +1015,7 @@ impl Plan {
     pub fn model(&self, model: &Model, state: &NetState) -> Model {
         let mut out = switched(model, &state.switching);
         if let Some(k) = state.lines {
-            for (profile, &i) in self.batch.lines.iter().zip(&self.lines) {
+            for (profile, &i) in self.batch.lines.iter().zip(&self.profiles.lines) {
                 if let Some(line) = out.lines.get_mut(i) {
                     profile.apply(line, k);
                 }
@@ -1009,7 +1041,7 @@ impl Plan {
 
     /// Whether any scenario changes a source voltage.
     pub fn changes_sources(&self) -> bool {
-        !self.sources.is_empty()
+        !self.profiles.sources.is_empty()
     }
 
     /// The cases of the scenarios in `range` on the grid's network (or one at other tap
@@ -1038,7 +1070,7 @@ impl Plan {
     /// read contiguously.
     fn cases_on(&self, prep: &Prepared, base: &Case, range: core::ops::Range<usize>) -> Vec<Case> {
         let mut cases: Vec<Case> = range.clone().map(|_| base.clone()).collect();
-        for slot in &self.slots {
+        for slot in &self.profiles.slots {
             let injections =
                 prep.network.appliances.get(slot.appliance).map_or(0..0, |a| a.injections.clone());
             for (k, case) in range.clone().zip(cases.iter_mut()) {
@@ -1047,7 +1079,7 @@ impl Plan {
             self.apply_set_points(slot, prep, range.clone(), &mut cases);
         }
         for (k, case) in range.zip(cases.iter_mut()) {
-            if !self.slots.is_empty() {
+            if !self.profiles.slots.is_empty() {
                 crate::network::control::apply_p_controls(&prep.network, &mut case.s);
             }
             if self.apply_sources(k, &mut case.fixed) {
@@ -1060,7 +1092,7 @@ impl Plan {
     /// The measured value and reactive power of measurement `index` in scenario `k`; NaN
     /// keeps the grid's.
     pub fn measured(&self, k: usize, index: usize) -> (f64, f64) {
-        let Some(p) = self.measured.get(&index).and_then(|&j| self.batch.measurements.get(j)) else {
+        let Some(p) = self.profiles.measured.get(&index).and_then(|&j| self.batch.measurements.get(j)) else {
             return (f64::NAN, f64::NAN);
         };
         let q = p.q_var.as_ref().and_then(|q| q.get(k)).copied().unwrap_or(f64::NAN);
@@ -1079,7 +1111,7 @@ impl Plan {
             values.as_ref().and_then(|v| v.get(k)).copied().filter(|x| !x.is_nan()).unwrap_or(grid)
         };
         let mut changed = false;
-        for slot in &self.sources {
+        for slot in &self.profiles.sources {
             let Some(profile) = self.batch.sources.get(slot.profile) else { continue };
             let values = appliance::source_voltages(
                 pick(&profile.u_ref_pu, slot.u_ref_pu),

@@ -7,37 +7,17 @@ weight = 10
 head_title = "Get started with power flow in Rust and Python"
 +++
 
-gridflow computes the steady state of a distribution grid: node voltages per conductor,
-branch currents and flows, appliance powers and losses. A grid is loaded once, validated
-once, and then solved as often as needed.
+The built-in feeder connects a 90 kW load to a 10 kV source through a
+400 kVA transformer and a cable. Solve it without a grid file. The voltage
+at node 3 is **0.9551 pu**.
 
 ## A first grid
 
-A 10 kV source feeds a 400 kVA Dyn5 transformer, a cable runs to a load of 90 kW and
-20 kvar. Save it as `feeder.json`:
-
-```json
-{
-  "nodes": [
-    {"id": 1, "u_rated_v": 10000},
-    {"id": 2, "u_rated_v": 400},
-    {"id": 3, "u_rated_v": 400}
-  ],
-  "sources": [{"id": 10, "node": 1}],
-  "transformers": [
-    {"id": 20, "from": 1, "to": 2, "u1_v": 10000, "u2_v": 400, "sn_va": 400000,
-     "uk": 0.04, "pk_w": 4600, "winding_from": "d", "winding_to": "yn", "clock": 5}
-  ],
-  "lines": [
-    {"id": 30, "from": 2, "to": 3, "i_rated_a": 270,
-     "sequence": {"r1_ohm": 0.0627, "x1_ohm": 0.0242, "r0_ohm": 0.25, "x0_ohm": 0.097}}
-  ],
-  "loads": [{"id": 40, "node": 3, "p_w": 90000, "q_var": 20000}]
-}
-```
-
-Every field carries its unit in its name (`u_rated_v`, `p_w`, `r1_ohm`). The
-[grid model](@/docs/model.md) lists every element and field.
+| Model | Rust JSON constant | Python | Use |
+|---|---|---|---|
+| Feeder | `examples::FEEDER` | `gridflow.example()` | Power flow |
+| Measured feeder | `examples::MEASURED` | `gridflow.example("measured")` | State estimation |
+| Substation | `examples::SUBSTATION` | `gridflow.example("substation")` | Tap control and storage |
 
 ## Rust
 
@@ -48,12 +28,12 @@ cargo add gridflow
 ```rust
 use gridflow::{Grid, Options, Terminal};
 
-let grid = Grid::from_json(&std::fs::read_to_string("feeder.json")?)?;
+let grid = Grid::from_json(gridflow::examples::FEEDER)?;
 let solution = grid.solve(&Options::default())?;
-println!("{:.4} pu", solution.u_pu(3, Terminal::A).unwrap_or_default()); // 0.9551 pu
+println!("{:.4} pu", solution.u_pu(3, Terminal::A).ok_or("missing phase A at node 3")?); // 0.9551 pu
 ```
 
-`Options::default()` picks the symmetry and the method itself; set them when you need to:
+`Options::default()` selects the symmetry and solver. To choose both explicitly, use the following options.
 
 ```rust
 use gridflow::{Method, Options, Symmetry};
@@ -92,21 +72,23 @@ pip install gridflow
 ```python
 import gridflow
 
-grid = gridflow.load("feeder.json")      # or Power Grid Model, pandapower, SimBench
+grid = gridflow.example()
 solution = grid.solve()
 print(solution)                          # Solution(symmetric, fixed_point, 5 iterations, losses 3919.5 W)
 print(solution.u_pu(3))                  # 0.9551…
-solution.nodes.to_pandas()               # node, terminal, voltage, u, u_pu, u_neutral_pu, angle, base, energized
+print(solution.nodes["u_pu"])
 ```
 
-Result tables are mappings of column name to NumPy array; `to_pandas()` and `to_polars()`
-convert them.
+Tables map column names to NumPy arrays. Install pandas or polars to use
+`to_pandas()` or `to_polars()`. Load your own [grid model](@/docs/model.md)
+with `gridflow.load(path)`.
 
 ## Command line
 
 The Python package also installs a `gridflow` command:
 
 ```sh
+gridflow example > feeder.json                # save in a new directory
 gridflow solve feeder.json                     # node voltages as an aligned table
 gridflow solve feeder.json --table branches -f csv > branches.csv
 ```
@@ -120,7 +102,7 @@ The [command line](@/docs/cli.md) guide lists every command and option.
 | nodes | one per node terminal (one per node in a symmetric solve) | node, terminal, voltage (complex V to earth), u (V), u_pu, u_neutral_pu, angle (rad), base (V), energized |
 | branches | lines, links, transformers | id, kind, from, to, p/q at each side (W, var, into the branch), i_from, i_to (A), loading, energized |
 | conductors | one per branch conductor and side | id, side, terminal, current (complex A into the branch), loading |
-| appliances | sources, loads, generators, shunts | id, kind, node, p, q (W, var; consumed by loads and shunts, produced by generators and sources), energized, curtailed (W a P(U) control holds back), limited (a control at the end of its characteristic or reducing P) |
+| appliances | sources, loads, generators, shunts | id, kind, node, p, q (W, var; consumed by loads and shunts, produced by generators and sources), energized, curtailed (active magnitude withheld in W), limited (curve endpoint, active reduction or capability limit) |
 | connections | one per phase connection of an appliance (a third per phase in a symmetric solve) | id, kind, node, terminal, to (a terminal or earth), p, q |
 
 `u_pu` is the voltage magnitude over the node's phase-to-earth base `U_n/√3`. `u_neutral_pu` is the

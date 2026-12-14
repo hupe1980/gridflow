@@ -24,7 +24,7 @@ NaN in a single scenario. To estimate many time steps from measurements, see
 ```rust
 use gridflow::{Batch, BranchProfile, Grid, Options, Profile, SourceProfile, Terminal};
 
-let grid = Grid::from_json(include_str!("../examples/feeder.json"))?;
+let grid = Grid::from_json(gridflow::examples::FEEDER)?;
 let batch = Batch::new(3)
     .load(Profile::new(40).p_w(vec![60e3, 90e3, 120e3]).q_var(vec![10e3, 20e3, 30e3]))
     .source(SourceProfile::new(10).u_ref_pu(vec![1.0, 1.02, f64::NAN]))
@@ -58,13 +58,15 @@ builds on this. State estimation keeps the grid's topology and refuses branch pr
 `BatchSolution` gives per scenario `ok(k)`, `error(k)`, `iterations(k)` and the full
 `solution(k)`. For every scenario at once, scenario-major (entry `k * rows + r`):
 
+- `loadings()` returns `id`, `kind` and `loading` in the same branch order as `flows()`.
+- `voltages()` returns just the keys, `u_neutral_pu` and `energized`, in the same row order as `nodes()`.
 - `nodes()`: node voltages, with the node and terminal of each row as keys;
 - `flows()`: branch powers, currents and loading, appliance powers, and losses per
   scenario, with the branch and appliance ids as row keys. Computed on first use over the
   batch's threads;
 - `taps(k)`: the tap position of every regulator in scenario `k`.
 
-A scenario that failed is NaN throughout. Results are bitwise identical for any
+Failed scenarios have NaN numerical results and false supply flags. Check `ok` first. Results are bitwise identical for any
 `Options::threads` and on every platform, WebAssembly included ([reproducible
 results](@/docs/methods.md#reproducible-results)).
 
@@ -79,12 +81,12 @@ Branch statuses are 1 (closed), 0 (open) or NaN (the grid's):
 import numpy as np
 import gridflow
 
-grid = gridflow.load("feeder.json")
+grid = gridflow.example()
 p = np.array([[60e3], [90e3], [120e3]])
 result = grid.solve_batch({"loads": {"id": [40], "p_w": p, "q_var": p * 0.2}})
 
 result.ok                    # array([ True,  True,  True])
-result.nodes["u_pu"]         # shape (3, 3): scenarios × node rows; also u_neutral_pu, voltage
+result.nodes["u_pu"]         # shape (3, 3): scenarios × node rows; also u_neutral_pu, voltage, energized
 n = result.nodes["terminal"] == "n"
 (result.nodes["u_pu"][:, n] * result.nodes["base"][n]).max(axis=1)   # neutral rise per scenario, V
 result.branches["loading"]   # shape (3, 2): scenarios × branches, NaN where a scenario failed
@@ -102,6 +104,98 @@ scenario and row, ready to group or pivot:
 df = result.branches.to_pandas()          # scenario, id, kind, p_from, …, loading
 df.groupby("id")["loading"].max()         # the highest loading of each branch over the year
 ```
+
+## Read just the voltage columns
+
+Use `result.voltages()` in Rust or Python if you need customer voltage magnitudes.
+It skips the full batch of complex voltages and the branch and appliance flows.
+A phase is measured against its own node's neutral where present, otherwise against
+earth. The neutral row itself has a NaN magnitude. Each row keeps its original index.
+
+In Python, retain the returned table when reusing it. The two value columns take
+9 bytes per scenario and terminal in NumPy, compared with 33 for `result.nodes`.
+Both tables also hold row keys. These sizes exclude the solved states and temporary
+buffers. If you have already read `result.nodes`, the projection shares those arrays.
+
+## Read a year in chunks
+
+`solve_batch_chunks` checks the entire forecast before returning an iterator. Pulling
+one item solves up to the requested number of scenarios. Stopping skips later solves.
+Each pair holds a zero-based global offset and an ordinary batch result. An empty
+batch yields nothing. The chunk size must be positive.
+
+```rust
+for (start, part) in grid.solve_batch_chunks(batch, &Options::default(), 512)? {
+    for k in 0..part.len() {
+        if let Some(error) = part.error(k) {
+            eprintln!("scenario {} failed: {error}", start + k);
+        }
+    }
+}
+```
+
+In Python the default is 512 scenarios. Find the lowest supplied phase-to-neutral
+voltage, keeping the earliest input scenario on ties. The `energized` column comes
+from the switched network. A failed solve also has false flags, so report errors
+separately. An empty study or a study without supplied phases leaves `worst` as `None`.
+
+```python
+import gridflow
+import numpy as np
+
+grid = gridflow.example().four_wire(10.0)
+power = np.linspace(60e3, 120e3, 35040)[:, None]
+updates = {"loads": {"id": [40], "p_w": power}}
+worst = None
+for start, part in grid.solve_batch_chunks(updates):
+    for k in np.flatnonzero(~part.ok):
+        print("Failed", start + k, part.error(int(k)))
+    nodes = part.voltages()
+    supplied = nodes["energized"] & (nodes["terminal"] != "n")
+    if supplied.any():
+        u = np.where(supplied, nodes["u_neutral_pu"], np.inf)
+        k, r = np.unravel_index(u.argmin(), u.shape)
+        point = (u[k, r], start + k, r, nodes["node"][r], nodes["terminal"][r])
+        worst = point if worst is None else min(worst, point)
+print(worst)  # pu, scenario, row, node ID, terminal
+```
+
+The iterator snapshots input profiles and releases each result to the caller.
+Input memory grows with the forecast. Retaining parts or arrays also uses memory.
+A larger chunk can improve thread utilization and reduce repeated network builds.
+Use [simulation](@/docs/simulation.md) when one step depends on the previous one.
+
+## Find the highest branch loading
+
+Use `part.loadings()` when you only need the fraction of rating. A value of 1
+means 100%. Zero can mean an open branch or no current. Links, unrated lines
+and failed scenarios have NaN values. Check scenario errors separately.
+Use the full branch table if you also need powers or currents.
+
+```python
+import gridflow
+import numpy as np
+
+grid = gridflow.example()
+updates = {"loads": {"id": [40], "p_w": [[60000], [120000], [120000]]}}
+peak = None
+for start, part in grid.solve_batch_chunks(updates, chunk_size=2):
+    for k in np.flatnonzero(~part.ok):
+        print("Failed", start + k, part.error(int(k)))
+    branches = part.loadings()
+    loading = branches["loading"]
+    if not np.isfinite(loading).any():
+        continue
+    k, r = np.unravel_index(np.nanargmax(loading), loading.shape)
+    value = loading[k, r]
+    if peak is None or value > peak[0]:
+        peak = (value, start + k, branches["kind"][r], branches["id"][r])
+print(peak)  # fraction, scenario, branch kind, branch ID
+```
+
+The first row in the earliest matching scenario wins a tie. If no rated
+branch has a result, `peak` stays `None`. Each chunk needs one real value per
+branch per scenario plus the row keys for this table.
 
 ## Comparing cable types
 

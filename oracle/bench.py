@@ -2,8 +2,8 @@
 pandapower on a public feeder, a transmission test case and a SimBench network.
 
 Run: uv run --project oracle python oracle/bench.py [--quick | --pandapower]
-Prints a table and writes site/data/bench.json (--pandapower: only the sections
-against pandapower). Power Grid Model and gridflow solve the same input (power flow, state
+These solve-only and specialized timings are exploratory. Use just bench for
+validated comparisons that consume equivalent output. Power Grid Model and gridflow solve the same input (power flow, state
 estimation, short circuit, N-1); times are the median of repeated runs, construction of the
 model excluded. pandapower and gridflow's drop-in `runpp` solve the Kerber Vorstadtnetz,
 conversion included, and the IEEE 118-bus case with generators holding voltages; both
@@ -17,8 +17,10 @@ import os
 import platform
 import statistics
 import sys
+import tempfile
 import time
 from pathlib import Path
+from importlib.metadata import version
 
 import numpy as np
 from power_grid_model import (
@@ -63,6 +65,20 @@ def radial(nodes: int, seed: int = 1) -> dict:
     loads["p_specified"] = rng.uniform(2e3, 12e3, nodes - 1)
     loads["q_specified"] = 0.3 * loads["p_specified"]
     return {C.node: n, C.line: lines, C.source: source, C.sym_load: loads}
+
+
+def measured_feeder(data, stride=1):
+    """Meter the feeder head and one load in every stride."""
+    nodes = len(data[C.node])
+    loads = data[C.sym_load][::stride]
+    vs = initialize_array(DatasetType.input, C.sym_voltage_sensor, 1)
+    vs["id"], vs["measured_object"], vs["u_sigma"], vs["u_measured"] = 4 * nodes, 0, 20.0, 10.3e3
+    ps = initialize_array(DatasetType.input, C.sym_power_sensor, len(loads))
+    ps["id"] = 4 * nodes + 1 + np.arange(len(loads))
+    ps["measured_object"], ps["measured_terminal_type"], ps["power_sigma"] = loads["id"], 4, 200.0
+    ps["p_measured"], ps["q_measured"] = loads["p_specified"], loads["q_specified"]
+    se_data = {**data, C.sym_voltage_sensor: vs, C.sym_power_sensor: ps}
+    return se_data
 
 
 def profiles(data: dict, scenarios: int, seed: int = 2) -> np.ndarray:
@@ -243,15 +259,20 @@ def simbench_section(week: int = 672) -> dict:
 
 
 def main() -> None:
+    if "--study" in sys.argv:
+        from study_bench import main as study
+        sys.argv.remove("--study")
+        study()
+        return
     quick = "--quick" in sys.argv
     if "--pandapower" in sys.argv:
-        target = ROOT / "site" / "data" / "bench.json"
-        out = json.loads(target.read_text())
+        if quick:
+            raise SystemExit("--quick and --pandapower are separate modes")
+        out = {}
         out["pandapower"] = pandapower_section(8760)
         out["generators"] = generator_section(8760, 876)
         out["simbench"] = simbench_section()
         print(json.dumps({k: out[k] for k in ("pandapower", "generators", "simbench")}, indent=2))
-        target.write_text(json.dumps(out, indent=2) + "\n")
         return
     nodes, scenarios = 1000, (876 if quick else 8760)
     data = radial(nodes)
@@ -333,13 +354,8 @@ def main() -> None:
     # State estimation: the source node's voltage and every load's power measured (Power Grid
     # Model needs every injection measured), single and over the same scenarios.
     loads = data[C.sym_load]
-    vs = initialize_array(DatasetType.input, C.sym_voltage_sensor, 1)
-    vs["id"], vs["measured_object"], vs["u_sigma"], vs["u_measured"] = 4 * nodes, 0, 20.0, 10.3e3
-    ps = initialize_array(DatasetType.input, C.sym_power_sensor, len(loads))
-    ps["id"] = 4 * nodes + 1 + np.arange(len(loads))
-    ps["measured_object"], ps["measured_terminal_type"], ps["power_sigma"] = loads["id"], 4, 200.0
-    ps["p_measured"], ps["q_measured"] = loads["p_specified"], loads["q_specified"]
-    se_data = {**data, C.sym_voltage_sensor: vs, C.sym_power_sensor: ps}
+    se_data = measured_feeder(data)
+    ps = se_data[C.sym_power_sensor]
     se_text = json_serialize(se_data, dataset_type=DatasetType.input)
 
     def pgm_estimate(method, update=None, threading=-1, runs=1):
@@ -421,14 +437,14 @@ def main() -> None:
     simbench = simbench_section(96 if quick else 672)
 
     machine = {"system": platform.system(), "machine": platform.machine(), "processor": platform.processor(), "cpus": os.cpu_count(), "python": platform.python_version()}
-    out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": __import__("power_grid_model").__version__ if hasattr(__import__("power_grid_model"), "__version__") else "1.13.253", "machine": machine, "seconds": results, "pandapower": pandapower, "generators": generators, "simbench": simbench}
+    out = {"nodes": nodes, "scenarios": scenarios, "gridflow": gridflow.__version__, "power_grid_model": version("power-grid-model"), "machine": machine, "seconds": results, "pandapower": pandapower, "generators": generators, "simbench": simbench}
     print(f"{nodes} nodes, {scenarios} scenarios, {machine['machine']} ({machine['cpus']} cpus)")
     for label, row in results.items():
         cells = "  ".join(f"{k} {v * 1e3:9.2f} ms" for k, v in row.items())
         print(f"{label:18} {cells}")
     if not quick:
-        target = ROOT / "site" / "data" / "bench.json"
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target = Path(tempfile.mkdtemp()) / "bench.json"
+        print(target)
         target.write_text(json.dumps(out, indent=2) + "\n")
 
 

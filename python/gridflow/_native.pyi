@@ -1,6 +1,7 @@
 from typing import Any, final
 
 __all__ = [
+    "BatchChunks",
     "BatchSolution",
     "Error",
     "Estimate",
@@ -11,6 +12,7 @@ __all__ = [
     "Solution",
     "Step",
     "__version__",
+    "example_json",
     "pandapower_column",
     "pandapower_offsets",
     "pandapower_tables",
@@ -19,6 +21,8 @@ __all__ = [
 ]
 
 __version__: str
+
+def example_json(name: str) -> str: ...
 
 class Error(ValueError):
     kind: str
@@ -175,6 +179,17 @@ class Grid:
         pseudo_sigma: float,
         threads: int | None,
     ) -> BatchSolution: ...
+    def estimate_batch_chunks(
+        self,
+        count: int,
+        updates: list[_Update],
+        symmetry: str,
+        tolerance: float,
+        max_iterations: int | None,
+        pseudo_sigma: float,
+        threads: int | None,
+        chunk_size: int,
+    ) -> BatchChunks: ...
     def solve_batch_pgm(
         self,
         text: str,
@@ -198,6 +213,20 @@ class Grid:
         threads: int | None,
         taps: str,
     ) -> BatchSolution: ...
+    def solve_batch_chunks(
+        self,
+        text: str | None,
+        count: int,
+        updates: list[_Update],
+        chunk_size: int,
+        symmetry: str,
+        method: str,
+        tolerance: float,
+        max_iterations: int | None,
+        acceleration: bool,
+        threads: int | None,
+        taps: str,
+    ) -> BatchChunks: ...
 
 def transformer_temperature(
     loading: bytes,
@@ -287,6 +316,10 @@ class Solution:
     def loading(self, branch: int, side: str, terminal: str) -> float | None: ...
 
 @final
+class BatchChunks:
+    def pull(self) -> tuple[int, BatchSolution] | None: ...
+
+@final
 class BatchSolution:
     def __len__(self) -> int: ...
     @property
@@ -296,8 +329,10 @@ class BatchSolution:
     def objective(self) -> bytes: ...
     def error(self, k: int) -> Error | None: ...
     def solution(self, k: int) -> Solution: ...
+    def voltages(self) -> _Columns: ...
     def nodes(self) -> _Columns: ...
     def regulators(self) -> _Columns: ...
+    def loadings(self) -> _Columns: ...
     def flows(self) -> _Columns: ...
 
 def pandapower_column(column: str) -> str | None: ...

@@ -44,7 +44,7 @@ sources, into a branch at its side.
 ## Estimate
 
 ```rust
-let grid = gridflow::Grid::from_json(&std::fs::read_to_string("examples/measured.json")?)?;
+let grid = gridflow::Grid::from_json(gridflow::examples::MEASURED)?;
 let estimate = grid.estimate(&gridflow::Options::default())?;
 let solution = estimate.solution();          // voltages, flows, appliance powers
 let m = estimate.measurements();             // measured, estimated, residual, normalized
@@ -52,7 +52,7 @@ println!("J = {:.2} with {} degrees of freedom", estimate.objective(), estimate.
 ```
 
 ```python
-estimate = gridflow.load("examples/measured.json").estimate()
+estimate = gridflow.example("measured").estimate()
 estimate.solution.u_pu(3)               # 0.9554
 estimate.measurements.to_pandas()       # one row per measured quantity
 ```
@@ -96,8 +96,42 @@ result.nodes["u_pu"]       # steps × node rows
 result.objective           # J per step: flags steps with bad data
 ```
 
-For a phase-resolved sensor, `value` has a third axis, one column per phase. In Rust,
-`Batch::measurement(MeasurementProfile::new(id, values))` does the same.
+For a phase-resolved sensor, use a third axis in model phase order. Give `value`
+and `q_var` the same number of phases. Voltage and current magnitudes must be
+nonnegative. Powers can have either sign. NaN keeps the grid's reading.
+Rust uses `Batch::measurement(MeasurementProfile::new(id, values))` with
+`.terminal(t)` on the profile to address one phase.
+
+### Find the largest mismatch
+
+Use `Grid::estimate_batch_chunks` in Rust or `grid.estimate_batch_chunks` in
+Python for independent snapshots. Both validate the entire input before the
+first result and reuse the prepared estimator. The input stays in memory.
+Release processed parts to limit result memory. Source, branch and line changes
+are unsupported because the estimator uses a fixed network and estimates
+the source voltage.
+
+```python
+import gridflow
+
+grid = gridflow.example("measured")
+readings = {"measurements": {"id": [51], "value": [[220], [221], [219]]}}
+worst = None
+for start, part in grid.estimate_batch_chunks(readings, chunk_size=2):
+    ok = part.ok
+    for k, objective in enumerate(part.objective):
+        if not ok[k]:
+            print("Failed", start + k, part.error(k))
+        elif worst is None or objective > worst[0]:
+            worst = (objective, start + k)
+print(worst)  # objective, global step
+```
+
+With the same sensors and weights, a larger objective indicates a poorer fit.
+The example keeps the earliest tie and returns `None` if no step succeeds.
+Inspect individual residuals with a single estimate to investigate the cause.
+Rust callers can extract the original inputs with `batch.scenario(k)`, including
+the measurement profiles.
 
 ## Accuracy
 

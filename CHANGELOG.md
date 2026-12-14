@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.17.0 (2026-12-14)
+
+### Added
+
+- Built-in feeder, measured grid and substation in Rust `gridflow::examples`,
+  Python `gridflow.example()` and the `gridflow example` command.
+- `solve_batch_chunks` and `estimate_batch_chunks` in Rust and Python.
+  Each result includes its starting scenario index.
+- `voltages()` and `loadings()` read selected batch columns without building
+  full tables. Both are available through CLI `solve --batch ... --table`.
+- Static Q(U) preset `vde_4105_2026_q_u` for VDE-AR-N 4105:2026-03, Figure 7.
+  Set `q_max_var` explicitly. Optional `watt_priority` enforces the inverter
+  rating per connection. `limited` includes capability limits and `curtailed`
+  includes withheld charging power.
+
+### Breaking changes
+
+- Update exhaustive Rust matches for `Control::Vde4105Qu` and `Limit::Unsupplied`.
+  Add `watt_priority` to `Control::QU` literals. JSON defaults to false.
+- `BatchNodes` includes `energized`. CLI batch rows include `ok`.
+  CSV and JSON stream rows and JSON whitespace has changed.
+- Python batch IDs must be one-dimensional. Measured P and Q need matching
+  phase counts. Negative voltage and current magnitudes are rejected.
+  Native string columns are read-only.
+
+### Fixed
+
+- A disconnected selection yields zero common import and export with the
+  lowest affected node ID. Forecast validation precedes probe insertion.
+  Capacity searches reject probe ID overflow and use explicit supply flags.
+- Loading checks preserve the larger of nearly equal currents.
+- `Batch::scenario` retains measurement profiles. Empty Python batch tables
+  preserve their shape. CLI output errors return a diagnostic.
+- Packaged Rust tests include their generated grid inputs.
+
 ## 0.16.0 (2026-12-14)
 
 One conductor's current and loading, one node's phase-to-neutral voltage.

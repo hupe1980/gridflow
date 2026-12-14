@@ -119,6 +119,19 @@ fn equals_single_solves(grid: &Grid, options: &Options) {
     let count = 1 + 4 * n;
     let batch = batch(grid, count);
     let one = grid.solve_batch(batch.clone(), &Options { threads: Some(1), ..*options }).unwrap();
+    let eager = one.nodes();
+    for (start, part) in grid.solve_batch_chunks(batch.clone(), options, 31).unwrap() {
+        let span = start * eager.rows()..(start + part.len()) * eager.rows();
+        let loadings = part.loadings();
+        let range = start * loadings.rows()..(start + part.len()) * loadings.rows();
+        assert_eq!(loadings.id, one.flows().branch_id);
+        for (a, b) in loadings.loading.iter().zip(&one.flows().loading[range]) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        let nodes = part.nodes();
+        assert_eq!(nodes.energized, eager.energized[span.clone()]);
+        assert_eq!(nodes.voltage, eager.voltage[span]);
+    }
     let four = grid.solve_batch(batch, &Options { threads: Some(4), ..*options }).unwrap();
     assert_eq!(one.nodes(), four.nodes(), "nodes bitwise identical for 1 and 4 threads");
     assert_eq!(bits(one.flows()), bits(four.flows()), "flows bitwise identical for 1 and 4 threads");
