@@ -436,7 +436,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     try:
         if args.command == "example":
-            sys.stdout.write(_native.example_json(args.name))
+            # A Windows checkout may already contain CRLF. Let stdout translate once.
+            sys.stdout.write(_native.example_json(args.name).replace("\r\n", "\n"))
             return 0
         table = _run(args)
         if table is None:

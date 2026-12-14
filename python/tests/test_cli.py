@@ -322,3 +322,10 @@ def test_output_error(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> Non
     assert main(["solve", FEEDER, "-o", str(tmp_path / "missing" / "out.csv")]) == 1
     output = capsys.readouterr()
     assert "out.csv" in output.err and not output.out
+
+
+def test_example_normalizes_windows_checkout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("gridflow._native.example_json", lambda name: "{\r\n}\r\n")
+    assert run(capsys, "example") == "{\n}\n"
