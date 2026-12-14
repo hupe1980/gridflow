@@ -1,14 +1,14 @@
 +++
 title = "Command line"
-description = "The gridflow command runs every calculation on a grid file from the shell and prints a table, CSV or JSON."
+description = "Run power flow from the command line with gridflow. Supply a grid and optional batch profiles, then export voltages, currents or loading to CSV or JSON."
 weight = 15
 
 [extra]
 head_title = "Power flow from the command line"
 +++
 
-The Python package installs a `gridflow` command. It runs every calculation on a grid file
-and prints the result table, so a quick check, a shell script or a CI job needs no code.
+The Python package installs the `gridflow` command. It reads a grid file and
+prints results as a table, CSV or JSON.
 
 ```bash
 pip install gridflow           # or: uvx gridflow solve grid.json
@@ -34,7 +34,7 @@ The grid is a file of gridflow JSON, [Power Grid Model](@/docs/power-grid-model.
 |---|---|---|
 | `example [NAME]` | built-in grid as JSON | `feeder` (default), `measured` or `substation` |
 | `check GRID` | whether the grid is valid, or every problem with its fix | |
-| `solve GRID` | a result table of the power flow | `--table nodes\|voltages\|loadings\|branches\|conductors\|appliances\|connections\|regulators`, `--batch UPDATE`, `--symmetry`, `--method`, `--taps`, `--tolerance`, `--threads` |
+| `solve GRID` | a result table of the power flow | `--table nodes\|voltages\|loadings\|branches\|conductors\|appliances\|connections\|regulators`, `--batch UPDATE` or `--profiles JSON`, `--symmetry`, `--method`, `--taps`, `--tolerance`, `--threads` |
 | `estimate GRID` | the measurements with their residuals, or a table of the estimated state | `--table`, `--pseudo-sigma`, `--symmetry`, `--tolerance` |
 | `short-circuit GRID` | `I_k''`, `i_p`, `I_th` and the limiting impedance per node and fault type | `--case max\|min`, `--lv-tolerance 10\|6`, `--nodes` |
 | `hosting-capacity GRID` | the capacity per node and what limits it | `--direction`, `--phase`, `--cos-phi`, `--u-min`, `--u-max`, `--max-change`, `--max-loading`, `--nodes`, `--together`, `--taps` |
@@ -48,6 +48,11 @@ in the [hosting capacity](@/docs/hosting-capacity.md), [operating envelopes](@/d
 guides. Lists of ids are comma-separated: `--nodes 3,4,7`.
 
 ## Batches
+
+`solve --profiles profiles.json` reads [native batch profiles](@/docs/batches.md#vary-inverter-ratings).
+Each component has an `id` array and fields with one row per scenario and one
+column per id. Use `null` to keep a grid value. For example,
+`{"generators":{"id":[50],"sn_va":[[4000],[null],[10000]]}}` sets three inverter ratings.
 
 `solve --batch` takes a [Power Grid Model batch update](@/docs/power-grid-model.md) and
 solves every scenario. Each batch row has an `ok` column. A false value means the

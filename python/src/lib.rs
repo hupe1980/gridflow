@@ -397,7 +397,7 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
     for (component, ids, columns) in updates {
         let known: &[&str] = match component.as_str() {
             "loads" => &["status", "p_w", "q_var"],
-            "generators" => &["status", "p_w", "q_var", "u_pu"],
+            "generators" => &["status", "p_w", "q_var", "u_pu", "sn_va", "q_max_var"],
             "sources" => &["u_ref_pu", "angle_rad"],
             "measurements" => &["value", "q_var"],
             "branches" => &["status", "from_status", "to_status"],
@@ -416,6 +416,11 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
                 return Err(PyValueError::new_err(format!(
                     "{component} has no field {name:?}: use {}",
                     known.join(", ")
+                )));
+            }
+            if matches!(name.as_str(), "sn_va" | "q_max_var" | "u_pu") && *width != 1 {
+                return Err(PyValueError::new_err(format!(
+                    "{component}.{name} requires one value per scenario and id"
                 )));
             }
             let bytes = bytes.as_bytes();
@@ -481,10 +486,17 @@ fn batch(model: &Model, count: usize, updates: &[Update<'_>]) -> PyResult<Batch>
                     let grid_status = status.get(&id).copied().unwrap_or(true);
                     let status =
                         column("status").map(|v| statuses(&v, grid_status, "status", id)).transpose()?;
-                    // An all-NaN set point (an id without voltage control in a shared array) is no
-                    // profile.
-                    let u_pu = column("u_pu").filter(|u| !u.iter().all(|x| x.is_nan()));
-                    let profile = Profile { id, status, p_w: column("p_w"), q_var: column("q_var"), u_pu };
+                    // An all-NaN column allows mixing controls in a single array.
+                    let optional = |name| column(name).filter(|v| v.iter().any(|x| !x.is_nan()));
+                    let profile = Profile {
+                        id,
+                        status,
+                        p_w: column("p_w"),
+                        q_var: column("q_var"),
+                        u_pu: optional("u_pu"),
+                        sn_va: optional("sn_va"),
+                        q_max_var: optional("q_max_var"),
+                    };
                     batch = if component == "loads" { batch.load(profile) } else { batch.generator(profile) };
                 }
                 "branches" => {

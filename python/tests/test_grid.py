@@ -1150,3 +1150,59 @@ def test_phase_measurements_require_matching_widths() -> None:
     assert ref.ok.all()
     for start, part in grid.estimate_batch_chunks(updates, chunk_size=1):
         np.testing.assert_array_equal(part.nodes["voltage"][0], ref.nodes["voltage"][start])
+
+
+def test_scenario_ratings() -> None:
+    grid = gridflow.Grid.from_json("""{
+        "nodes":[{"id":1,"u_rated_v":400}],
+        "sources":[{"id":2,"node":1,"u_ref_pu":1.08}],
+        "generators":[{"id":3,"node":1,"sn_va":6000,
+            "control":{"mode":"vde_4105_2026_q_u","q_max_var":1800}},
+            {"id":4,"node":1,"p_w":100}]}""")
+    for bad_id in [3.5, 2**63, True]:
+        with pytest.raises(ValueError, match=r"generators\.id"):
+            grid.solve_batch({"generators": {"id": [bad_id], "sn_va": [[4000]]}})
+    ratings = np.full((67, 2), np.nan)
+    ratings[::3, 0] = 4000
+    ratings[2::3, 0] = 10000
+    updates = {"generators": {"id": [3, 4], "sn_va": ratings}}
+    batch = grid.solve_batch(updates, threads=2)
+    q = batch.appliances["q"][:, batch.appliances["id"] == 3].ravel()
+    np.testing.assert_allclose(q, -0.3 * np.nan_to_num(ratings[:, 0], nan=6000))
+    for start, part in grid.solve_batch_chunks(updates, chunk_size=17):
+        np.testing.assert_array_equal(
+            part.appliances["q"], batch.appliances["q"][start : start + 17]
+        )
+    ratings[-1, 0] = 0
+    with pytest.raises(gridflow.Error, match="sn_va"):
+        grid.solve_batch_chunks(updates, chunk_size=1)
+    with pytest.raises(ValueError, match="sn_va"):
+        grid.solve_batch({"generators": {"id": [3], "sn_va": [[[4000, 4000, 4000]]]}})
+
+
+def test_reactive_limits_with_mixed_controls() -> None:
+    grid = gridflow.Grid.from_json("""{
+        "nodes":[{"id":1,"u_rated_v":400}],
+        "sources":[{"id":2,"node":1,"u_ref_pu":1.08}],
+        "generators":[{"id":3,"node":1,"sn_va":6000,
+            "control":{"mode":"vde_4105_2026_q_u","q_max_var":1800}},
+            {"id":4,"node":1,"p_w":100}]}""")
+    limits = np.array([[np.nan, 900], [np.nan, np.nan], [np.nan, 2500], [np.nan, np.nan]])
+    updates = {
+        "generators": {
+            "id": [4, 3],
+            "sn_va": [[None, 4000], [None, None], [None, 10000], [None, 4000]],
+            "q_max_var": limits,
+            "q_var": [[100, None]] * 4,
+        }
+    }
+    for start, part in grid.solve_batch_chunks(updates, chunk_size=3):
+        q = part.appliances["q"]
+        expected = [-900, -1800, -2500, -1200][start : start + len(part)]
+        np.testing.assert_allclose(q[:, part.appliances["id"] == 3].ravel(), expected)
+        np.testing.assert_allclose(q[:, part.appliances["id"] == 4], 100)
+    limits[-1, 1] = 4001
+    with pytest.raises(gridflow.Error, match="q_max_var"):
+        grid.solve_batch_chunks(updates, chunk_size=1)
+    with pytest.raises(ValueError, match="q_max_var"):
+        grid.solve_batch({"generators": {"id": [3], "q_max_var": [[[None, None, None]]]}})

@@ -15,6 +15,7 @@
 use super::{Injection, Network, Pin, S_BASE, hold};
 use crate::math;
 use crate::model::{Control as ModelControl, Excitation};
+use crate::solve::Case;
 use num_complex::Complex64 as C;
 
 /// Threshold in VA for the simplified cos φ(P) curve.
@@ -26,7 +27,7 @@ pub(crate) enum Kind {
     /// `Q = sign·P·tan φ`.
     CosPhi { tan: f64 },
     /// cos φ from `P/sn`, then `Q = sign·P·tan φ`.
-    CosPhiP { points: Vec<[f64; 2]>, sign: f64 },
+    CosPhiP { points: Option<Vec<[f64; 2]>>, sign: f64 },
     /// `Q/sn` from `U`.
     QU { points: Vec<[f64; 2]>, watt_priority: bool },
     /// `P = P_available·factor(U)` while feeding in.
@@ -41,15 +42,60 @@ pub(crate) struct Control {
     pub injections: core::ops::Range<usize>,
     /// Its appliance index.
     pub appliance: usize,
-    /// Rated power per injection (per unit), `sn/S_BASE/m` (`sn/S_BASE/3` symmetric).
-    pub share: f64,
+    /// Prepared per-unit rating per connection.
+    base_share: f64,
+    /// Grid rating in VA.
+    sn: f64,
+    /// Model generator index, including disconnected generators.
+    generator: usize,
+    /// Connections sharing the rating (three for a symmetric solve).
+    count: f64,
+}
+
+/// VDE-AR-N 4105:2026-03 §5.7.2.4, Fig. 7, with the reactive limit relative to VA.
+fn vde_points(q: f64) -> [[f64; 2]; 4] {
+    [[0.93, q], [0.97, 0.0], [1.03, 0.0], [1.07, -q]]
 }
 
 impl Control {
+    /// An absolute limit replaces the normalized VDE curve for this scenario only.
+    /// The VA limit for watt priority remains independent (IEEE 1459-2010 §3.1.1.4).
+    fn reactive(&self, case: &Case, points: &[[f64; 2]], priority: bool, u: f64, own: &[C]) -> Dispatch {
+        let custom;
+        let points = if let Some(&q) = case.q_max_var.get(self.generator).filter(|q| **q > 0.0) {
+            custom = vde_points(q / self.override_va(case).unwrap_or(self.sn));
+            &custom[..]
+        } else {
+            points
+        };
+        dispatch(points, priority, u, self.share(case), own)
+    }
+
+    fn override_va(&self, case: &Case) -> Option<f64> {
+        case.sn_va.get(self.generator).copied().filter(|x| *x > 0.0)
+    }
+
+    /// Per-unit rating per connection (IEEE 1459-2010 §3.1.1.4).
+    fn share(&self, case: &Case) -> f64 {
+        self.override_va(case).map_or(self.base_share, |sn| sn / S_BASE / self.count)
+    }
+
+    /// Simplified cos φ(P) example from VDE-AR-N 4105:2018-11 §5.7.2.
+    fn power_curve<'a>(&self, case: &Case, points: Option<&'a [[f64; 2]]>) -> &'a [[f64; 2]] {
+        points.unwrap_or_else(|| {
+            if self.override_va(case).unwrap_or(self.sn) <= SMALL_UNIT_VA {
+                &[[0.0, 1.0], [0.5, 1.0], [1.0, 0.95]]
+            } else {
+                &[[0.0, 1.0], [0.5, 1.0], [1.0, 0.90]]
+            }
+        })
+    }
+
     /// The network form of a model control; `sn` in VA (validated to exist where needed).
     pub fn new(
         control: &ModelControl,
         sn: Option<f64>,
+        generator: usize,
         injections: core::ops::Range<usize>,
         appliance: usize,
         per_phase: bool,
@@ -61,19 +107,12 @@ impl Control {
             ModelControl::CosPhi { cos_phi, excitation } => {
                 Kind::CosPhi { tan: sign(*excitation) * tan(*cos_phi) }
             }
-            ModelControl::CosPhiP { points, excitation } => Kind::CosPhiP {
-                points: points.clone().unwrap_or_else(|| {
-                    let end = if sn <= SMALL_UNIT_VA { 0.95 } else { 0.90 };
-                    vec![[0.0, 1.0], [0.5, 1.0], [1.0, end]]
-                }),
-                sign: sign(*excitation),
-            },
+            ModelControl::CosPhiP { points, excitation } => {
+                Kind::CosPhiP { points: points.clone(), sign: sign(*excitation) }
+            }
             ModelControl::Vde4105Qu { q_max_var, watt_priority } => {
                 let q = q_max_var / sn;
-                Kind::QU {
-                    watt_priority: *watt_priority,
-                    points: vec![[0.93, q], [0.97, 0.0], [1.03, 0.0], [1.07, -q]],
-                }
+                Kind::QU { watt_priority: *watt_priority, points: vde_points(q).to_vec() }
             }
             ModelControl::QU { points, watt_priority } => {
                 Kind::QU { points: points.clone(), watt_priority: *watt_priority }
@@ -82,7 +121,15 @@ impl Control {
             // Held by the solver, see `network::hold`.
             ModelControl::Voltage { .. } => return None,
         };
-        Some(Control { kind, injections, appliance, share: sn / S_BASE / count as f64 })
+        Some(Control {
+            kind,
+            injections,
+            appliance,
+            base_share: sn / S_BASE / count as f64,
+            sn,
+            generator,
+            count: count as f64,
+        })
     }
 
     /// Whether the control depends on the voltage.
@@ -142,20 +189,22 @@ fn voltage(net: &Network, c: &Control, v: &[C], fixed: &[C]) -> f64 {
 }
 
 /// Set the reactive power of fixed cos φ and cos φ(P) generators from their active power in
-/// `s` (one scenario's injection powers).
-pub(crate) fn apply_p_controls(net: &Network, s: &mut [C]) {
+/// the scenario.
+pub(crate) fn apply_p_controls(net: &Network, case: &mut Case) {
     for c in net.controls.iter().filter(|c| !c.dynamic()) {
-        let Some(own) = s.get_mut(c.injections.clone()) else { continue };
+        let Some(own) = case.s.get(c.injections.clone()) else { continue };
         let tan = match &c.kind {
             Kind::CosPhi { tan } => *tan,
             Kind::CosPhiP { points, sign } => {
+                let points = c.power_curve(case, points.as_deref());
                 let produced: f64 = own.iter().map(|x| -x.re).sum();
-                let rated = c.share * own.len() as f64;
+                let rated = c.share(case) * own.len() as f64;
                 let x = if rated > 0.0 { produced / rated } else { 0.0 };
                 sign * tan(curve(points, x).0)
             }
             Kind::QU { .. } | Kind::PU { .. } => continue,
         };
+        let Some(own) = case.s.get_mut(c.injections.clone()) else { continue };
         for x in own {
             // Produced Q = tan·P; consumed form s = −P − jQ.
             x.im = x.re * tan;
@@ -205,9 +254,10 @@ fn dispatch(points: &[[f64; 2]], priority: bool, u: f64, share: f64, own: &[C]) 
     op
 }
 
-/// The injection powers at the state `v`: `s` with Q(U), P(U) and the reactive powers of
-/// held voltages applied. `on` is the generator's switching state per appliance.
-pub(crate) fn effective(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], out: &mut Vec<C>) {
+/// The injection powers at the state `v`: the scenario with Q(U), P(U) and the reactive powers of
+/// held voltages applied.
+pub(crate) fn effective(net: &Network, case: &Case, v: &[C], out: &mut Vec<C>) {
+    let (s, on, fixed) = (&case.s, &case.status, &case.fixed);
     out.clear();
     out.extend_from_slice(s);
     hold::apply(net, on, v, out, |_, _| {});
@@ -219,7 +269,7 @@ pub(crate) fn effective(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C
         let Some(own) = out.get_mut(c.injections.clone()) else { continue };
         match &c.kind {
             Kind::QU { points, watt_priority } => {
-                let op = dispatch(points, *watt_priority, u, c.share, own);
+                let op = c.reactive(case, points, *watt_priority, u, own);
                 for x in own {
                     x.re *= op.factor;
                     x.im = -op.q;
@@ -270,7 +320,8 @@ pub(crate) fn pattern(net: &Network, out: &mut Vec<(usize, usize)>) {
 /// Kreutz-Delgado 2009, arXiv:0906.4835, §4). The own term with `S_j` held is the ordinary
 /// constant-power derivative of the effective power. At a kink the slope of the segment the
 /// iterate lies on is used.
-pub(crate) fn values(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], out: &mut Vec<f64>) {
+pub(crate) fn values(net: &Network, case: &Case, v: &[C], out: &mut Vec<f64>) {
+    let (s, on, fixed) = (&case.s, &case.status, &case.fixed);
     for c in net.controls.iter().filter(|c| c.dynamic()) {
         let own = net.injections.get(c.injections.clone()).unwrap_or_default();
         let m = own.len().max(1) as f64;
@@ -280,7 +331,7 @@ pub(crate) fn values(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], 
         let feeds = feeds_in(powers);
         let q_slope = match &c.kind {
             Kind::QU { points, watt_priority } if active => {
-                dispatch(points, *watt_priority, u, c.share, powers).slope
+                c.reactive(case, points, *watt_priority, u, powers).slope
             }
             _ => 0.0,
         };
@@ -322,17 +373,11 @@ pub(crate) fn values(net: &Network, s: &[C], on: &[bool], v: &[C], fixed: &[C], 
 
 /// Per appliance at the solved state: curtailed active power (W) and whether the control is
 /// at a reactive limit or an end of its characteristic, or reduces P. `scale` turns per-phase into total power.
-pub(crate) fn state(
-    net: &Network,
-    s: &[C],
-    on: &[bool],
-    v: &[C],
-    fixed: &[C],
-    scale: f64,
-) -> Vec<(f64, bool)> {
+pub(crate) fn state(net: &Network, case: &Case, v: &[C], scale: f64) -> Vec<(f64, bool)> {
+    let (s, on, fixed) = (&case.s, &case.status, &case.fixed);
     let mut out = vec![(0.0, false); net.appliances.len()];
     if !net.holds.is_empty() {
-        hold::apply(net, on, v, &mut s.to_vec(), |appliance, limited| {
+        hold::apply(net, on, v, &mut s.clone(), |appliance, limited| {
             if let Some(slot) = out.get_mut(appliance) {
                 slot.1 = limited;
             }
@@ -349,14 +394,15 @@ pub(crate) fn state(
             Kind::CosPhi { .. } => (0.0, false),
             Kind::PU { .. } if !feeds_in(own) => (0.0, false),
             Kind::CosPhiP { points, .. } => {
+                let points = c.power_curve(case, points.as_deref());
                 let produced: f64 = own.iter().map(|x| -x.re).sum();
-                let rated = c.share * own.len() as f64;
+                let rated = c.share(case) * own.len() as f64;
                 let x = if rated > 0.0 { produced / rated } else { 0.0 };
                 let at_end = points.last().is_some_and(|p| x >= p[0]);
                 (0.0, at_end)
             }
             Kind::QU { points, watt_priority } => {
-                let op = dispatch(points, *watt_priority, voltage(net, c, v, fixed), c.share, own);
+                let op = c.reactive(case, points, *watt_priority, voltage(net, c, v, fixed), own);
                 let cut = if op.factor < 1.0 {
                     own.iter().map(|x| x.re.abs() * (1.0 - op.factor)).sum::<f64>() * S_BASE * scale
                 } else {

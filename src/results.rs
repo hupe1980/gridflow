@@ -715,8 +715,8 @@ pub(crate) fn tables(
     let volt = |pin: Pin| pin_voltage(pin, v, &case.fixed);
     // Injection powers with the voltage-dependent controls at the solved state.
     let mut powers = Vec::new();
-    control::effective(net, &case.s, &case.status, v, &case.fixed, &mut powers);
-    let control_state = control::state(net, &case.s, &case.status, v, &case.fixed, scale);
+    control::effective(net, case, v, &mut powers);
+    let control_state = control::state(net, case, v, scale);
     let mut nodes = NodeTable::default();
     for r in &net.rows {
         nodes.node.push(r.node);

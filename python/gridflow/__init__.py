@@ -722,14 +722,22 @@ def _arrays(
     count: int | None = None
     native: list[tuple[str, bytes, list[tuple[str, bytes, int]]]] = []
     for component, spec in updates.items():
-        ids = np.asarray(spec["id"], dtype="<i8")
+        ids = np.asarray(spec["id"])
         if ids.ndim != 1:
             raise ValueError(f"{component}.id must be one-dimensional")
+        if ids.size and (
+            ids.dtype.kind not in "iu"
+            or (ids.dtype.kind == "u" and int(ids.max()) > np.iinfo(np.int64).max)
+        ):
+            raise ValueError(f"{component}.id must contain signed 64-bit integer ids")
+        ids = ids.astype("<i8", copy=False)
         columns = []
         for field, values in spec.items():
             if field == "id":
                 continue
             array = np.ascontiguousarray(values, dtype="<f8")
+            if field in ("sn_va", "q_max_var", "u_pu") and array.ndim != 2:
+                raise ValueError(f"{component}.{field} must be shaped (scenarios, {len(ids)})")
             if array.ndim not in (2, 3) or array.shape[1] != len(ids):
                 raise ValueError(
                     f"{component}.{field} must be shaped (scenarios, {len(ids)}[, phases]), "
@@ -930,7 +938,10 @@ class Grid:
         ``{"id": ids, field: array}``, where each array has one row per scenario and one
         column per id (and a third axis of three values for per-phase powers); NaN keeps the
         grid's value. Fields: ``p_w``, ``q_var``, ``status`` (loads, generators), ``u_pu``
-        (generators that hold a voltage), ``u_ref_pu``, ``angle_rad`` (sources), ``status``,
+        (generators that hold a voltage), ``sn_va`` (Q(U) or cos φ(P) generator rating
+        in VA), ``q_max_var`` (absolute VDE Q(U) limit in var, NaN scales the grid
+        limit with the scenario rating),
+        ``u_ref_pu``, ``angle_rad`` (sources), ``status``,
         ``from_status``, ``to_status`` (``branches``: lines, links, transformers; 0 open,
         1 closed), and ``r1_ohm``, ``x1_ohm``, ``c1_f``, ``r0_ohm``, ``x0_ohm``, ``c0_f``,
         ``i_rated_a`` (``lines``: values of the whole line, as in the grid). A scenario that

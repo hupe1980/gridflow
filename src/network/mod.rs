@@ -520,7 +520,7 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
     let mut controls = Vec::new();
     let mut holds = hold::Collector::default();
     for (kind, list) in [(ElementKind::Load, &model.loads), (ElementKind::Generator, &model.generators)] {
-        for l in list {
+        for (element, l) in list.iter().enumerate() {
             let live = pins.energized(l.node);
             let start = injections.len();
             if live {
@@ -532,6 +532,7 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
                     controls.extend(control::Control::new(
                         c,
                         l.sn.map(|x| x.0),
+                        element,
                         start..injections.len(),
                         appliances.len(),
                         mode == Mode::Symmetric,

@@ -277,6 +277,9 @@ operator settings. The 4.6 kVA threshold alone cannot determine this limit. At a
 operating point with power factor 0.95, the magnitude is 0.31225 times apparent power
 or 0.32868 times active power.
 
+In a [batch](@/docs/batches.md#vary-inverter-ratings), the limit scales with
+`sn_va` unless the scenario supplies an absolute `q_max_var`.
+
 This preset models the static voltage curve only. Check the P–Q capability separately,
 including low output. The solver applies no automatic low-power cutoff or PT1 delay.
 Apparent-power limits are optional. For combined DC-coupled generation and storage under a

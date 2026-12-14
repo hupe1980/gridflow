@@ -1132,8 +1132,16 @@ impl Estimator {
                 }
             })
             .collect();
-        let mut estimated =
-            Case { s, fixed, b: Vec::new(), status: case.status.clone(), set: Vec::new(), drawn: None };
+        let mut estimated = Case {
+            s,
+            fixed,
+            sn_va: Vec::new(),
+            q_max_var: Vec::new(),
+            b: Vec::new(),
+            status: case.status.clone(),
+            set: Vec::new(),
+            drawn: None,
+        };
         estimated.update_b(net);
 
         let mut table = MeasurementTable::default();

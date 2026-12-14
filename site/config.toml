@@ -1,6 +1,6 @@
 base_url = "https://hupe1980.github.io/gridflow"
 title = "gridflow"
-description = "Unbalanced four-wire power flow for distribution grids in Rust and Python: state estimation, IEC 60909 short circuit, hosting capacity, N-1 and time series."
+description = "Solve unbalanced three-phase and four-wire distribution grids in Rust and Python. Study solar inverters, hosting capacity, state estimation and fault currents."
 default_language = "en"
 author = "hupe1980"
 
@@ -25,7 +25,7 @@ dark_theme = "ayu-dark"
 [extra]
 repository = "https://github.com/hupe1980/gridflow"
 crate_name = "gridflow"
-version = "0.17.0"
+version = "0.18.0"
 crates_io = "https://crates.io/crates/gridflow"
 docs_rs = "https://docs.rs/gridflow"
 pypi = "https://pypi.org/project/gridflow/"

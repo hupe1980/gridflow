@@ -432,3 +432,157 @@ fn watt_priority_respects_the_most_loaded_connection() {
         "{p} {q} {cut}"
     );
 }
+
+#[test]
+fn scenario_ratings_match_independent_grids() {
+    for control in [
+        r#"{"mode":"vde_4105_2026_q_u","q_max_var":1800}"#,
+        r#"{"mode":"vde_4105_2026_q_u","q_max_var":1800,"watt_priority":true}"#,
+        Q_U,
+        r#"{"mode":"q_u","points":[[0.9,0.8],[1.1,0.8]],"watt_priority":true}"#,
+        r#"{"mode":"cos_phi_p"}"#,
+        r#"{"mode":"cos_phi_p","points":[[0,1],[1,0.92]]}"#,
+    ] {
+        let mut model =
+            feeder(&format!(r#"{{"id":50,"node":6,"p_w":4500,"sn_va":6000,"control":{control}}}"#));
+        model.loads.clear();
+        model.sources[0].u_ref_pu = 1.05;
+        let grid = Grid::new(model.clone()).unwrap();
+        let ratings = vec![4000., f64::NAN, 10000., 4600., 4601.];
+        let limits = [900., 1300., f64::NAN, 4600., 500.];
+        let mut profile = Profile::new(50).sn_va(ratings.clone());
+        let explicit =
+            matches!(model.generators[0].control, Some(Control::Vde4105Qu { watt_priority: true, .. }));
+        if explicit {
+            profile = profile.q_max_var(limits.to_vec());
+        }
+        let batch = Batch::new(ratings.len()).generator(profile);
+        for symmetry in [Symmetry::Symmetric, Symmetry::Asymmetric] {
+            for method in [Method::Newton, Method::FixedPoint] {
+                let opts = Options::default().symmetry(symmetry).method(method);
+                let result = grid.solve_batch(batch.clone(), &opts).unwrap();
+                for (k, &sn) in ratings.iter().enumerate() {
+                    let mut single = model.clone();
+                    if !sn.is_nan() {
+                        let g = &mut single.generators[0];
+                        g.sn = Some(gridflow::units::VoltAmperes(sn));
+                        if let Some(Control::Vde4105Qu { q_max_var, .. }) = &mut g.control {
+                            *q_max_var = 0.3 * sn;
+                        }
+                    }
+                    if explicit && !limits[k].is_nan() {
+                        single.generators[0].control =
+                            Some(Control::Vde4105Qu { q_max_var: limits[k], watt_priority: true });
+                    }
+                    let expected = Grid::new(single).unwrap().solve(&opts).unwrap();
+                    let actual = result.solution(k).unwrap();
+                    let (p, q, cut, limited) = generator(&actual, 50);
+                    let (ep, eq, ec, el) = generator(&expected, 50);
+                    assert!(
+                        (p - ep).abs() < 1e-5
+                            && (q - eq).abs() < 1e-5
+                            && (cut - ec).abs() < 1e-5
+                            && limited == el,
+                        "{control} {k} {q} {eq}"
+                    );
+                    if control.contains("vde") && !explicit {
+                        assert!(q < -100.);
+                    }
+                    for (v, w) in actual.nodes().voltage.iter().zip(&expected.nodes().voltage) {
+                        assert!((v - w).norm() < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scenario_ratings_survive_switching() {
+    let grid = Grid::new(feeder(
+        r#"{"id":50,"node":7,"sn_va":5000,"control":{"mode":"cos_phi_p"}},
+        {"id":51,"node":5,"sn_va":6000,"control":{"mode":"q_u","points":[[0.9,0.3],[1.1,0.3]]}}"#,
+    ))
+    .unwrap();
+    let batch = Batch::new(4)
+        .generator(Profile::new(50).sn_va(vec![2000.; 4]))
+        .generator(
+            Profile::new(51)
+                .sn_va(vec![4000., 10000., f64::NAN, 4000.])
+                .status(vec![true, true, true, false]),
+        )
+        .branch(gridflow::BranchProfile::new(34).status(vec![true, false, true, false]));
+    let result = grid.solve_batch(batch, &Options::default()).unwrap();
+    for (k, q) in [1200., 3000., 1800., 0.].into_iter().enumerate() {
+        assert!((generator(&result.solution(k).unwrap(), 51).1 - q).abs() < 1e-5);
+    }
+    assert!((generator(&grid.solve(&Options::default()).unwrap(), 51).1 - 1800.).abs() < 1e-5);
+}
+
+#[test]
+fn scenario_ratings_reject_bad_profiles() {
+    let grid = Grid::new(feeder(
+        r#"{"id":50,"node":6,"sn_va":6000,"control":{"mode":"cos_phi_p"}},{"id":51,"node":5}"#,
+    ))
+    .unwrap();
+    for (id, values, rule) in [
+        (50, vec![0.], "not_positive"),
+        (50, vec![-1.], "not_positive"),
+        (50, vec![f64::INFINITY], "not_positive"),
+        (50, vec![f64::NEG_INFINITY], "not_positive"),
+        (50, vec![1.; 3], "wrong_length"),
+        (51, vec![1.], "unused"),
+        (40, vec![1.], "unused"),
+    ] {
+        let p = Profile::new(id).sn_va(values);
+        let batch = if id == 40 { Batch::new(1).load(p) } else { Batch::new(1).generator(p) };
+        let err = grid.solve_batch(batch, &Options::default()).unwrap_err();
+        let issue = &err.problems()[0];
+        assert_eq!((issue.id, issue.field, issue.rule), (Some(id), Some("sn_va"), rule));
+    }
+}
+
+#[test]
+fn scenario_ratings_preserve_a_one_var_reference_limit() {
+    // At the upper plateau the generator absorbs the full scaled limit
+    // (VDE-AR-N 4105:2026-03 §5.7.2.4, Fig. 7).
+    let mut model = feeder(
+        r#"{"id":50,"node":6,"phases":["a"],"sn_va":2,
+        "control":{"mode":"vde_4105_2026_q_u","q_max_var":1}}"#,
+    );
+    model.sources[0].u_ref_pu = 1.09;
+    let grid = Grid::new(model).unwrap();
+    let profile = Profile::new(50).sn_va(vec![4000., f64::NAN, 10000.]);
+    let batch = Batch::new(3).generator(profile);
+    let result = grid.solve_batch(batch.clone(), &Options::default()).unwrap();
+    for (k, expected) in [-2000., -1., -5000.].into_iter().enumerate() {
+        let sol = result.solution(k).unwrap();
+        assert!((generator(&sol, 50).1 - expected).abs() < 1e-5);
+    }
+    let error = grid.estimate_batch(batch, &Options::default()).unwrap_err();
+    assert!(error.to_string().contains("sn_va"));
+}
+
+#[test]
+fn scenario_limits_validate_the_effective_rating() {
+    let grid = Grid::new(feeder(
+        r#"{"id":50,"node":6,"sn_va":6000,
+        "control":{"mode":"vde_4105_2026_q_u","q_max_var":1800}},
+        {"id":51,"node":5,"sn_va":6000,"control":{"mode":"cos_phi_p"}}"#,
+    ))
+    .unwrap();
+    for (id, limits, rule) in [
+        (50, vec![1.], "wrong_length"),
+        (50, vec![0., 1.], "out_of_range"),
+        (50, vec![-1., 1.], "out_of_range"),
+        (50, vec![f64::INFINITY, 1.], "out_of_range"),
+        (50, vec![6001., 1.], "out_of_range"),
+        (50, vec![f64::NAN, 4001.], "out_of_range"),
+        (51, vec![1., 1.], "unused"),
+    ] {
+        let p = Profile::new(id).sn_va(vec![f64::NAN, 4000.]).q_max_var(limits).status(vec![true, false]);
+        let err = grid.solve_batch(Batch::new(2).generator(p), &Options::default()).unwrap_err();
+        let problem = &err.problems()[0];
+        assert_eq!((problem.id, problem.field, problem.rule), (Some(id), Some("q_max_var"), rule));
+    }
+}

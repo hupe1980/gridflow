@@ -68,6 +68,13 @@ single-phase loads raise the neutral as they do in the street; `solution.u_neutr
 | [pandapower](https://hupe1980.github.io/gridflow/docs/pandapower/) | drop-in `runpp`, `run_timeseries` and `calc_sc` |
 | [Command line](https://hupe1980.github.io/gridflow/docs/cli/) | every study on a grid file, as a table, CSV or JSON |
 
+## Model solar growth
+
+Vary inverter ratings in one batch with `Profile::new(50).sn_va(vec![4000., f64::NAN, 10000.])`
+or Python’s `generators.sn_va`. The middle scenario uses the grid rating.
+VDE Q(U) scales its reactive limit with the rating unless you set `q_max_var`.
+See [inverter profiles](https://hupe1980.github.io/gridflow/docs/batches/#vary-inverter-ratings).
+
 ## Read scenarios in chunks
 
 Read one part at a time with `Grid::solve_batch_chunks` in Rust or `grid.solve_batch_chunks` in Python.

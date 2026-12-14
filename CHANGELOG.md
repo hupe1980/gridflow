@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.18.0 (2026-12-14)
+
+### Added
+
+- Set generator ratings per scenario with `Profile::sn_va` in Rust or
+  `generators.sn_va` in Python. Q(U) and cos φ(P) use the scenario rating.
+  VDE Q(U) scales its reactive limit proportionally unless `q_max_var` overrides it.
+- `gridflow solve --profiles profiles.json` reads native batch arrays.
+  Use JSON `null` for the default in a scenario.
+
+### Breaking changes
+
+- Rust `Profile` literals need `sn_va` and `q_max_var`. Use `Profile::new(id)`
+  or `..Profile::default()` for the grid defaults.
+- Python batch IDs must be integers in the signed 64-bit range. Generator
+  `u_pu`, `sn_va` and `q_max_var` arrays must have shape (scenarios, IDs).
+
+### Fixed
+
+- A shared `q_var` array can leave controlled generators at NaN while
+  setting reactive power for other generators.
+
 ## 0.17.0 (2026-12-14)
 
 ### Added

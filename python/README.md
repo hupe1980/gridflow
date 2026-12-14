@@ -54,6 +54,26 @@ for start, part in grid.solve_batch_chunks({"loads": {"id": [40], "p_w": p}}):
         print(start, v["u_neutral_pu"][supplied].min())
 ```
 
+## Vary inverter ratings
+
+Set `sn_va` in VA for Q(U) or cos φ(P). Each column belongs to one generator.
+Use `None` for the grid rating and status 0 before installation. VDE Q(U)
+scales its reactive limit with the rating. Supply `q_max_var` to override it.
+
+```python
+import gridflow
+
+grid = gridflow.Grid.from_json("""{
+    "nodes": [{"id": 1, "u_rated_v": 400}],
+    "sources": [{"id": 2, "node": 1, "u_ref_pu": 1.08}],
+    "generators": [{"id": 50, "node": 1, "sn_va": 6000, "p_w": 2500,
+        "control": {"mode": "vde_4105_2026_q_u", "q_max_var": 1800}}]
+}""")
+batch = grid.solve_batch({"generators": {"id": [50], "sn_va": [[4000], [None], [10000]]}})
+assert batch.ok.all()
+print(batch.appliances["q"][:, batch.appliances["id"] == 50])  # −1200, −1800, −3000 var
+```
+
 ## State estimation
 
 ```python
@@ -102,6 +122,7 @@ grid = gridflow.Grid.from_pandapower(net)  # node ids are bus indices; storage i
 ```sh
 gridflow example > feeder.json                   # save in a new directory
 gridflow solve feeder.json                       # node voltages as a table
+gridflow solve grid.json --profiles profiles.json --table appliances  # native arrays, null keeps grid values
 gridflow solve grid.json --batch year.json --table voltages -o voltages.csv   # Power Grid Model batch update
 gridflow hosting-capacity feeder.json --max-change 0.03 -f json
 gridflow contingencies grid.json --violated      # outages that break a limit

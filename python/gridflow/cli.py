@@ -224,13 +224,19 @@ def _parser() -> argparse.ArgumentParser:
 
     c = command("solve", "solve the power flow and print a result table")
     c.add_argument("--table", choices=(*_SOLUTION_TABLES, "voltages", "loadings"), default="nodes")
-    c.add_argument(
+    inputs = c.add_mutually_exclusive_group()
+    inputs.add_argument(
         "--batch",
         metavar="UPDATE",
         help="Power Grid Model batch update JSON: solve every scenario (long form, "
         "with a scenario column)",
     )
-    c.add_argument("--threads", type=int, help="worker threads for --batch (default: all)")
+    inputs.add_argument(
+        "--profiles",
+        metavar="JSON",
+        help="native profile arrays by component, one row per scenario (null keeps the grid value)",
+    )
+    c.add_argument("--threads", type=int, help="worker threads for batch solves (default: all)")
     solver(c)
 
     c = command("estimate", "estimate the state from the grid's measurements")
@@ -334,6 +340,27 @@ def _run(args: argparse.Namespace) -> Table | None:
     return Table(columns)
 
 
+def _profiles(text: str) -> dict[str, dict[str, Any]]:
+    """Read native profile columns without silently overwriting a field or truncating an id."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate component or profile field")
+        return obj
+
+    updates = json.loads(text, object_pairs_hook=unique)
+    if not isinstance(updates, dict) or not updates:
+        raise ValueError("expected an object with profile components")
+    for component, spec in updates.items():
+        if not isinstance(spec, dict) or "id" not in spec or len(spec) < 2:
+            raise ValueError(f"{component} needs id and at least one profile field")
+        ids = spec["id"]
+        if not isinstance(ids, list) or not ids:
+            raise ValueError(f"{component}.id must be a nonempty array of integers")
+    return updates
+
+
 def _compute(args: argparse.Namespace, grid: Grid) -> Table:
     if args.command == "solve":
         options: dict[str, Any] = {
@@ -342,8 +369,15 @@ def _compute(args: argparse.Namespace, grid: Grid) -> Table:
             "tolerance": args.tolerance,
             "taps": args.taps,
         }
-        if args.batch:
-            batch = grid.solve_batch(read_text(args.batch), threads=args.threads, **options)
+        if args.batch or args.profiles:
+            if args.profiles:
+                try:
+                    updates = _profiles(read_text(args.profiles))
+                    batch = grid.solve_batch(updates, threads=args.threads, **options)
+                except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+                    raise Error(f"invalid profiles: {str(exc)!r}") from exc
+            else:
+                batch = grid.solve_batch(read_text(args.batch), threads=args.threads, **options)
             if not batch.ok.all():
                 failed = np.flatnonzero(~batch.ok)
                 print(
@@ -425,15 +459,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line; returns the exit status (0 ok, 1 failed, 2 usage)."""
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.command == "solve" and not args.batch and args.table not in _SOLUTION_TABLES:
-        single = "branches" if args.table == "loadings" else "nodes"
-        parser.error(
-            f"--table {args.table} requires --batch. Use --table {single} for a single solve."
-        )
-    if args.command == "solve" and args.batch and args.table not in _BATCH_TABLES:
-        parser.error(
-            f"--table {args.table} is not available with --batch: {', '.join(_BATCH_TABLES)}"
-        )
+    if args.command == "solve":
+        batch = args.batch or args.profiles
+        if not batch and args.table not in _SOLUTION_TABLES:
+            single = "branches" if args.table == "loadings" else "nodes"
+            parser.error(
+                f"--table {args.table} requires --batch or --profiles. "
+                f"Use --table {single} for a single solve."
+            )
+        if batch and args.table not in _BATCH_TABLES:
+            parser.error(
+                f"--table {args.table} is unavailable for batches. "
+                f"Choose from {', '.join(_BATCH_TABLES)}."
+            )
     try:
         if args.command == "example":
             # A Windows checkout may already contain CRLF. Let stdout translate once.

@@ -287,6 +287,9 @@ pub(crate) struct Case {
     pub b: Vec<C>,
     /// Per appliance: switched on.
     pub status: Vec<bool>,
+    /// Positive overrides by model generator index. Empty or zero keeps the prepared rating.
+    pub sn_va: Vec<f64>,
+    pub q_max_var: Vec<f64>,
     /// Set points of the generators that hold a voltage (per unit), see
     /// [`crate::network::hold`].
     pub set: Vec<f64>,
@@ -304,10 +307,12 @@ impl Case {
             fixed: net.fixed.clone(),
             b: Vec::new(),
             status,
+            sn_va: Vec::new(),
+            q_max_var: Vec::new(),
             set: crate::network::hold::set_points(net),
             drawn: None,
         };
-        crate::network::control::apply_p_controls(net, &mut case.s);
+        crate::network::control::apply_p_controls(net, &mut case);
         case.update_b(net);
         case
     }
@@ -351,7 +356,7 @@ pub(crate) fn inject(net: &Network, case: &Case, v: &[C], out: &mut [C]) {
     let controlled;
     let s: &[C] = if crate::network::control::has_dynamic(net) {
         let mut e = Vec::with_capacity(case.s.len());
-        crate::network::control::effective(net, &case.s, &case.status, v, fixed, &mut e);
+        crate::network::control::effective(net, case, v, &mut e);
         controlled = e;
         &controlled
     } else {

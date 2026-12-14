@@ -144,7 +144,7 @@ pub(crate) fn values_at(
     values.extend_from_slice(base_values);
     let dynamic = control::has_dynamic(net);
     let powers: &[C] = if dynamic {
-        control::effective(net, &case.s, &case.status, x, &case.fixed, effective);
+        control::effective(net, case, x, effective);
         effective
     } else {
         &case.s
@@ -157,7 +157,7 @@ pub(crate) fn values_at(
         }
     }
     if dynamic {
-        control::values(net, &case.s, &case.status, x, &case.fixed, values);
+        control::values(net, case, x, values);
         hold::values(net, targets, x, &case.fixed, values);
     }
 }

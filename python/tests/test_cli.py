@@ -329,3 +329,30 @@ def test_example_normalizes_windows_checkout(
 ) -> None:
     monkeypatch.setattr("gridflow._native.example_json", lambda name: "{\r\n}\r\n")
     assert run(capsys, "example") == "{\n}\n"
+
+
+def test_generator_profiles(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    grid = tmp_path / "grid.json"
+    grid.write_text("""{"nodes":[{"id":1,"u_rated_v":400}],
+        "sources":[{"id":2,"node":1,"u_ref_pu":1.08}],
+        "generators":[{"id":3,"node":1,"sn_va":6000,
+        "control":{"mode":"vde_4105_2026_q_u","q_max_var":1800}}]}""")
+    path = tmp_path / "profiles.json"
+    path.write_text('{"generators":{"id":[3],"sn_va":[[4000],[null],[10000]]}}')
+    args = ["solve", str(grid), "--profiles", str(path), "--table", "appliances"]
+    out = rows(run(capsys, *args))
+    assert [float(r["q"]) for r in out if r["id"] == "3"] == pytest.approx([-1200, -1800, -3000])
+    path.write_text('{"generators":{"id":[3],"sn_va":[[4000],[10000]],"q_max_var":[[900],[null]]}}')
+    out = rows(run(capsys, *args))
+    assert [float(r["q"]) for r in out if r["id"] == "3"] == pytest.approx([-900, -3000])
+    for bad in [
+        "{",
+        "[]",
+        '{"generators":{"sn_va":[[0]]}}',
+        '{"generators":{"id":[3.5],"sn_va":[[4000]]}}',
+        '{"generators":{"id":[3],"sn_va":[[4000]],"sn_va":[[6000]]}}',
+        '{"generators":{"id":[3],"sn_va":[[0]]}}',
+    ]:
+        path.write_text(bad)
+        assert main(args) == 1
+        assert "error:" in capsys.readouterr().err

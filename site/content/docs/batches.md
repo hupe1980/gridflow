@@ -1,22 +1,19 @@
 +++
 title = "Batches"
-description = "Solve thousands of power flows of one grid at once: load and generation profiles, source voltages, switching states, line parameters and time series, on all cores."
+description = "Run time-series power flow in Rust and Python. Vary load, solar inverter ratings, Q(U) limits and switching states. Read voltages and loading in chunks."
 weight = 40
 
 [extra]
 head_title = "Time-series power flow in batches"
 +++
 
-A batch solves one grid for many scenarios, such as a year of quarter-hours or a set of
-switching states. Each scenario changes load and generator powers and statuses, source
-voltages, branch statuses and [line parameters](#comparing-cable-types); the network, its
-factorisation and the threads are shared by every scenario with the same branches. With
-[tap regulators](@/docs/regulation.md) every scenario chooses its own tap positions. A scenario
-that does not converge does not fail the batch: it carries its own error.
+A batch solves independent scenarios on one grid. Vary load, generation,
+inverter ratings, source voltages, switching states or [line parameters](#comparing-cable-types).
+Scenarios with the same network share its factorisation. Each scenario
+chooses its own [tap positions](@/docs/regulation.md) and reports its own errors.
 
-A batch is a count of scenarios and one **profile** per element that changes: a value per
-scenario for each field it changes. Fields not given keep the grid's value, and so does a
-NaN in a single scenario. To estimate many time steps from measurements, see
+Give one profile per changed element. Omit a field or use NaN in a single
+scenario for the default. For meter readings, see
 [state estimation](@/docs/estimation.md#time-series).
 
 ## Rust
@@ -39,11 +36,49 @@ for k in 0..result.len() {
 |---|---|---|
 | `status` | one per scenario | switched on or off |
 | `p_w`, `q_var` | one per scenario, or one per phase connection per scenario (scenario-major) | W, var |
+| `sn_va` | one per scenario | total inverter VA for Q(U) or cos φ(P) |
+| `q_max_var` | one per scenario | absolute reactive limit in var for VDE Q(U) |
 | `u_pu` | one per scenario | pu, the set point of a generator that [holds a voltage](@/docs/model.md#voltage-control) |
 | `SourceProfile::u_ref_pu` | one per scenario | pu |
 | `SourceProfile::angle_rad` | one per scenario | rad |
 | `BranchProfile::status`, `from_status`, `to_status` | one per scenario | closed or open; `status` sets both sides |
 | `LineProfile` | one per scenario | [line parameters](#comparing-cable-types) |
+
+## Vary inverter ratings
+
+Use `sn_va` for installed capacity and `p_w` for available watts. Set
+`status` to false before installation. These profiles reuse the prepared network.
+
+For a 6000 VA generator with [VDE Q(U)](@/docs/model.md) and a grid limit of
+1800 var, the default limit is 30% of each scenario’s rating. Set `q_max_var`
+to override it. Terminal voltage determines actual Q.
+
+```rust
+let batch = Batch::new(3).generator(Profile::new(50)
+    .sn_va(vec![4000., f64::NAN, 10000.])
+    .q_max_var(vec![900., f64::NAN, 2500.]));
+```
+
+| Scenario | Rating | Default limit | Limit with this profile |
+|---|---:|---:|---:|
+| 0 | 4000 VA | 1200 var | 900 var |
+| 1 | 6000 VA | 1800 var | 1800 var |
+| 2 | 10000 VA | 3000 var | 2500 var |
+
+For `gridflow solve grid.json --profiles profiles.json --table appliances`,
+save these arrays in `profiles.json`. Python’s `grid.solve_batch` accepts
+the same mapping with `None` or `np.nan` for `null`.
+
+```json
+{"generators": {"id": [50], "sn_va": [[4000], [null], [10000]],
+                "q_max_var": [[900], [null], [2500]]}}
+```
+
+Ratings and limits must be positive finite totals, even when switched off.
+A limit cannot exceed the scenario rating. Custom Q(U) curves keep their
+Q/sn points. With `watt_priority`, both Q(U) controls enforce the rating per
+connection. For cos φ(P), the rating sets P/sn and selects the default
+curve at the 4600 VA threshold. State estimation rejects inverter profiles.
 
 ## Switching
 
@@ -74,7 +109,9 @@ results](@/docs/methods.md#reproducible-results)).
 
 Pass a mapping of `loads`, `generators`, `sources`, `branches` and `lines` to their ids and NumPy
 arrays shaped `(scenarios, ids)`, or `(scenarios, ids, phases)` for per-phase powers.
-Generators that hold a voltage also take `u_pu`.
+Use integer IDs in the signed 64-bit range. Generators that hold a voltage also
+take `u_pu`. An all-NaN `sn_va` column skips the rating for that generator, so
+one array can cover different controls.
 Branch statuses are 1 (closed), 0 (open) or NaN (the grid's):
 
 ```python

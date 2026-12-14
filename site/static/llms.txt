@@ -8,7 +8,7 @@
 - Check scenario success before reading results. Supply status, zero voltage and missing readings are distinct.
 - For independent profiles use `solve_batch_chunks` or `estimate_batch_chunks`. For evolving state use simulation.
 - Operating envelopes test equal simultaneous dispatch. An unsupplied selected connection gives zero common limits.
-- The VDE-AR-N 4105:2026-03 preset models static Q(U). Specify the inverter reactive limit.
+- The VDE-AR-N 4105:2026-03 preset models static Q(U). Set the base q_max_var. Batch sn_va scales that limit unless a scenario supplies q_max_var.
 
 ## Docs
 
@@ -16,7 +16,7 @@
 - [Command line](https://hupe1980.github.io/gridflow/docs/cli/): the gridflow command, its subcommands, options and output formats
 - [Grid model](https://hupe1980.github.io/gridflow/docs/model/): every element and field of the JSON format, four-wire low-voltage grids
 - [Methods](https://hupe1980.github.io/gridflow/docs/methods/): element models, solvers, convergence, with sources
-- [Batches](https://hupe1980.github.io/gridflow/docs/batches/): profiles, time series, switching states, comparing cable types, per-scenario results
+- [Batches](https://hupe1980.github.io/gridflow/docs/batches/): profiles, inverter ratings per scenario, time series, switching states, comparing cable types, per-scenario results
 - [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/): regulators, line-drop compensation, strategies, batches
 - [Simulation over time](https://hupe1980.github.io/gridflow/docs/simulation/): steps with your own control, tap delays, batteries, transformer temperature and ageing
 - [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/): measurements, pseudo-measurements, bad data, time series

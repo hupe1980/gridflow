@@ -1,6 +1,6 @@
 //! Batches: many scenarios of one grid, solved in lockstep.
 //!
-//! Scenarios change load and generator powers and statuses and source voltages, so the
+//! Scenarios change power, status, inverter ratings, reactive limits and source voltages. The
 //! admittance matrix and its factorisation are shared; scenarios that switch branches or
 //! change line parameters are grouped by state, one network per state. A batch holds one dense profile per
 //! changed element: a value per scenario for each field it changes. Scenarios run in fixed
@@ -26,7 +26,8 @@ use std::sync::{Arc, Mutex};
 pub(crate) const BLOCK: usize = 32;
 
 /// How a load or generator changes over the scenarios of a [`Batch`]. A field left `None`
-/// keeps the grid's value in every scenario; a NaN keeps it in that scenario.
+/// uses the grid default. NaN uses the default in that scenario, including
+/// proportional scaling for the VDE reactive limit.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Profile {
     /// The load or generator.
@@ -41,6 +42,10 @@ pub struct Profile {
     /// Voltage set point (per unit) of a generator that holds a voltage: one value per
     /// scenario.
     pub u_pu: Option<Vec<f64>>,
+    /// Total inverter rating (VA) per scenario for Q(U) or cos φ(P).
+    pub sn_va: Option<Vec<f64>>,
+    /// Absolute VDE Q(U) reactive limit (var) per scenario. NaN uses proportional scaling.
+    pub q_max_var: Option<Vec<f64>>,
 }
 
 impl Profile {
@@ -68,6 +73,24 @@ impl Profile {
     #[must_use]
     pub fn q_var(mut self, values: Vec<f64>) -> Profile {
         self.q_var = Some(values);
+        self
+    }
+
+    /// Set the whole generator rating in VA per scenario. NaN keeps the grid rating.
+    /// Q(U) retains its normalized curve, including the VDE reactive limit as a
+    /// fraction of the grid rating. Available active power is independent.
+    #[must_use]
+    pub fn sn_va(mut self, values: Vec<f64>) -> Profile {
+        self.sn_va = Some(values);
+        self
+    }
+
+    /// Override the whole VDE Q(U) generator's reactive limit in var per scenario.
+    /// Each limit must be positive and at most the scenario rating. NaN keeps
+    /// the grid's reactive limit as a fraction of that rating.
+    #[must_use]
+    pub fn q_max_var(mut self, values: Vec<f64>) -> Profile {
+        self.q_max_var = Some(values);
         self
     }
 
@@ -469,6 +492,8 @@ impl Batch {
             p_w: p.p_w.as_deref().map(pick),
             q_var: p.q_var.as_deref().map(pick),
             u_pu: p.u_pu.as_deref().map(pick),
+            sn_va: p.sn_va.as_deref().map(pick),
+            q_max_var: p.q_max_var.as_deref().map(pick),
         };
         Batch {
             scenarios: scenarios.len(),
@@ -600,6 +625,8 @@ pub(crate) fn switched(model: &Model, state: &[(BranchRef, bool, bool)]) -> Mode
 /// A load or generator profile resolved against the network.
 struct Slot {
     generator: bool,
+    /// Position in the model's loads or generators, stable across switching.
+    element: usize,
     /// Position in the batch's loads or generators.
     profile: usize,
     /// Position in the network's appliances, the same in every topology.
@@ -644,6 +671,7 @@ fn phase_count(l: &Load, model: &Model, nodes: &IdMap<Id, usize>) -> usize {
 
 /// Profile indices and defaults are shared by all contiguous parts of a batch.
 pub(crate) struct Profiles {
+    generators: usize,
     slots: Vec<Slot>,
     sources: Vec<SourceSlot>,
     /// Measurement index → its profile.
@@ -681,9 +709,10 @@ impl Profiles {
                 let problem = |field: &'static str, rule: &'static str, message: String, fix: &str| {
                     Problem::new(kind, Some(id), Some(field), rule, message, fix)
                 };
-                let (Some(l), Some(&a)) =
-                    (by_id.get(&id).and_then(|&i| list.get(i)), where_[usize::from(generator)].get(&id))
-                else {
+                let (Some((element, l)), Some(&a)) = (
+                    by_id.get(&id).and_then(|&i| list.get(i).map(|l| (i, l))),
+                    where_[usize::from(generator)].get(&id),
+                ) else {
                     problems.push(problem(
                         "id",
                         "unknown_element",
@@ -711,13 +740,83 @@ impl Profiles {
                             | Control::Voltage { .. }
                     )
                 );
-                if sets_q && profile.q_var.is_some() {
+                if sets_q && profile.q_var.as_ref().is_some_and(|v| v.iter().any(|q| !q.is_nan())) {
                     problems.push(problem(
                         "q_var",
                         "q_with_control",
                         format!("{kind} {id} sets its reactive power by its control"),
                         "drop q_var from this profile",
                     ));
+                }
+                if let Some(ratings) = &profile.sn_va {
+                    if ratings.len() != n {
+                        problems.push(problem(
+                            "sn_va",
+                            "wrong_length",
+                            format!("{} ratings for {n} scenarios", ratings.len()),
+                            "give one total rating in VA per scenario",
+                        ));
+                    } else if let Some((k, x)) =
+                        ratings.iter().enumerate().find(|&(_, &x)| x <= 0.0 || x.is_infinite())
+                    {
+                        problems.push(problem(
+                            "sn_va",
+                            "not_positive",
+                            format!("invalid generator rating {x} VA in scenario {k}"),
+                            "use positive finite VA or NaN for the grid rating; switch absent generators off",
+                        ));
+                    } else if !generator
+                        || !matches!(
+                            l.control,
+                            Some(Control::CosPhiP { .. } | Control::QU { .. } | Control::Vde4105Qu { .. })
+                        )
+                    {
+                        problems.push(problem(
+                            "sn_va",
+                            "unused",
+                            format!("{kind} {id} has no rating-dependent control"),
+                            "use a generator with Q(U) or cos φ(P), or drop sn_va",
+                        ));
+                    }
+                }
+                if let Some(limits) = &profile.q_max_var {
+                    if limits.len() != n {
+                        problems.push(problem(
+                            "q_max_var",
+                            "wrong_length",
+                            format!("{} limits for {n} scenarios", limits.len()),
+                            "give one reactive limit in var per scenario",
+                        ));
+                    } else if !generator || !matches!(l.control, Some(Control::Vde4105Qu { .. })) {
+                        problems.push(problem(
+                            "q_max_var",
+                            "unused",
+                            format!("{kind} {id} has no VDE Q(U) control"),
+                            "use vde_4105_2026_q_u or drop q_max_var",
+                        ));
+                    } else if let Some(sn) = l.sn {
+                        for (k, &q) in limits.iter().enumerate() {
+                            if q.is_nan() {
+                                continue;
+                            }
+                            let rating = profile
+                                .sn_va
+                                .as_ref()
+                                .and_then(|v| v.get(k))
+                                .copied()
+                                .filter(|r| !r.is_nan())
+                                .unwrap_or(sn.0);
+                            if !q.is_finite() || q <= 0.0 || q > rating {
+                                problems.push(problem(
+                                    "q_max_var",
+                                    "out_of_range",
+                                    format!("limit {q} var outside (0, {rating}] in scenario {k}"),
+                                    "use a positive finite limit up to sn_va or NaN for proportional scaling",
+                                ));
+                                break;
+                            }
+                        }
+                    }
                 }
                 if let Some(u) = &profile.u_pu {
                     if !generator || l.held_voltage().is_none() {
@@ -779,6 +878,7 @@ impl Profiles {
                 }
                 slots.push(Slot {
                     generator,
+                    element,
                     profile: j,
                     appliance: a,
                     p: appliance::split(&l.p, phases),
@@ -957,7 +1057,7 @@ impl Profiles {
         if !problems.is_empty() {
             return Err(Error::Invalid(problems));
         }
-        Ok(Self { slots, sources, measured, lines, branches })
+        Ok(Self { generators: model.generators.len(), slots, sources, measured, lines, branches })
     }
 }
 
@@ -1080,7 +1180,7 @@ impl Plan {
         }
         for (k, case) in range.zip(cases.iter_mut()) {
             if !self.profiles.slots.is_empty() {
-                crate::network::control::apply_p_controls(&prep.network, &mut case.s);
+                crate::network::control::apply_p_controls(&prep.network, case);
             }
             if self.apply_sources(k, &mut case.fixed) {
                 case.update_b(&prep.network);
@@ -1159,6 +1259,21 @@ impl Plan {
         if !on {
             s.fill(C::new(0.0, 0.0));
             return;
+        }
+        if slot.generator {
+            for (column, overrides) in
+                [(&profile.sn_va, &mut case.sn_va), (&profile.q_max_var, &mut case.q_max_var)]
+            {
+                let Some(&value) = column.as_ref().and_then(|v| v.get(k)).filter(|x| !x.is_nan()) else {
+                    continue;
+                };
+                if overrides.is_empty() {
+                    overrides.resize(self.profiles.generators, 0.0);
+                }
+                if let Some(dst) = overrides.get_mut(slot.element) {
+                    *dst = value;
+                }
+            }
         }
         let phases = slot.p.len();
         let value = |values: &Option<Vec<f64>>, grid: &[f64], j: usize| {

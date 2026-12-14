@@ -44,7 +44,7 @@ link = "@/docs/model.md"
 
 [[extra.features]]
 title = "Time series"
-text = "Run independent scenarios in chunks. Read voltages or branch loadings and keep the original step numbers."
+text = "Vary demand, solar output and inverter ratings by scenario. Read voltages and branch loading in chunks."
 link = "@/docs/batches.md"
 
 [[extra.features]]
@@ -103,8 +103,12 @@ q = "Should I use a batch or a simulation?"
 a = "Use a batch for independent scenarios. Use a simulation when battery charge, tap delays or transformer temperatures carry over between steps."
 
 [[extra.faq]]
+q = "How do I model solar growth across planning years?"
+a = "Use one generator per home. Set sn_va for each scenario’s inverter rating and p_w for available watts. Set status to 0 before installation."
+
+[[extra.faq]]
 q = "Which VDE-AR-N 4105 curve is available?"
-a = "The vde_4105_2026_q_u preset models the static Q(U) curve in Figure 7 of the March 2026 edition. Set q_max_var for the inverter. Dynamic response is outside this model."
+a = "The vde_4105_2026_q_u preset models the static Q(U) curve in Figure 7 of the March 2026 edition. Its reactive limit scales with the scenario rating unless you supply q_max_var."
 
 [[extra.faq]]
 q = "How are results checked?"

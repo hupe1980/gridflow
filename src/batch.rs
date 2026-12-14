@@ -568,6 +568,11 @@ impl Grid {
     ) -> Result<(Arc<Estimator>, Symmetry, Profiles), Error> {
         options.check()?;
         Limits::check("scenarios", Limits::default().scenarios, batch.len())?;
+        if batch.generators().iter().any(|p| p.sn_va.is_some() || p.q_max_var.is_some()) {
+            return Err(Error::Unsupported {
+                what: "sn_va or q_max_var profiles in an estimate: generator controls are inactive".into(),
+            });
+        }
         if !batch.sources().is_empty() {
             return Err(Error::Unsupported {
                 what: "source profiles in an estimate: the source voltage is estimated from the measurements"
@@ -1067,6 +1072,36 @@ impl BatchSolution {
 #[cfg(test)]
 mod tests {
     use crate::{Batch, BranchProfile, Grid, Options};
+
+    #[test]
+    fn rating_storage_only_covers_generators_and_supplied_fields() {
+        let grid = Grid::from_json(
+            r#"{"nodes":[{"id":1,"u_rated_v":400}],
+            "sources":[{"id":2,"node":1}],"loads":[{"id":3,"node":1}],
+            "generators":[{"id":4,"node":1,"sn_va":6000,
+            "control":{"mode":"vde_4105_2026_q_u","q_max_var":1800}}]}"#,
+        )
+        .unwrap();
+        let input = Batch::new(3).generator(
+            crate::Profile::new(4).sn_va(vec![4000., f64::NAN, f64::NAN]).q_max_var(vec![
+                f64::NAN,
+                900.,
+                f64::NAN,
+            ]),
+        );
+        let (prep, _, profiles) = grid.resolve_batch(&input, &Options::default()).unwrap();
+        let plan = super::Plan::resolved(&prep, grid.model(), input.into(), profiles.into());
+        let cases = plan.cases(&prep, 0..3);
+        assert_eq!(cases[0].sn_va, [4000.]);
+        assert_eq!(cases[1].q_max_var, [900.]);
+        assert_eq!(
+            cases[0].q_max_var.capacity()
+                + cases[1].sn_va.capacity()
+                + cases[2].sn_va.capacity()
+                + cases[2].q_max_var.capacity(),
+            0
+        );
+    }
 
     #[test]
     fn loading_projection_leaves_flows_lazy() {
