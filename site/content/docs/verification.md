@@ -1,16 +1,18 @@
 +++
 title = "Verification and performance"
-description = "gridflow's results compared with Power Grid Model, pandapower and OpenDSS on the same grids, and benchmarks you can reproduce."
+description = "Compare gridflow with Power Grid Model, pandapower and OpenDSS. Check numerical tolerances, power flow timings and peak memory on a 1,000-node feeder."
 weight = 60
 
 [extra]
-head_title = "Checked against Power Grid Model, pandapower, OpenDSS"
+head_title = "Power flow benchmarks and numerical accuracy"
 +++
 
-gridflow's results are compared with other tools on the same grids in its test suite,
-on every change. The oracles run outside the published crate: scripts in `oracle/` write
-the grids and the other tool's answers to `tests/data/`, and the Rust and Python tests read
-them.
+Rust and Python tests compare gridflow with reference results from Power Grid
+Model, pandapower and OpenDSS. The scripts in `oracle/` generate the fixtures
+in `tests/data/` outside the published crate.
+
+See [power flow benchmarks](#performance) for time and memory measurements
+or [run the comparisons locally](#reproduce).
 
 ## Against Power Grid Model
 
@@ -312,99 +314,86 @@ gridflow's result within 0.01 K.
 
 ## Built-in checks
 
-Analytic cases with closed-form answers (a two-node line), power balance on every solved grid
-(generation = load + losses), symmetric equal to asymmetric on balanced grids, transformers
-with a phase shift of 30° × n equal to those with the higher clock number, batches equal to
-single solves, one long simulation step equal to 900 short ones, results bitwise identical for
-any thread count and on Linux, macOS, Windows and WebAssembly (stored bits of power flows, short
-circuits, estimation and ageing), and randomised input mutations that must yield a result or a validation
-error, never a panic.
+- Compare two-node solutions with closed-form answers and check power balance
+  on every solved grid.
+- Compare symmetric and asymmetric solves on balanced grids, equivalent transformer
+  clock numbers, batch and single solves, and long and short simulation steps.
+- Check stored results bit for bit across thread counts, Linux, macOS, Windows
+  and WebAssembly for power flow, short circuit, estimation and ageing.
+- Mutate inputs randomly and require a result or a validation error. A panic fails the test.
 
 ## Performance
 
-### Reading a complete study
+### Time to find the lowest voltage
 
-`just bench` measures the time to find the lowest supplied phase voltage and its
-first scenario, including conversion of the profiles and reading the output. It tests
-the eager and chunked gridflow APIs with full node tables (`eager`, `chunks`)
-and projected tables (`voltages`, `chunk-voltages`). Power Grid Model iterative
-current uses selected node columns. The symmetric cases use 1,000 nodes, 999 loads, 8,760 hourly steps
-and 35,040 quarter-hours made by repeating each hourly profile four times.
-A 96-step four-wire case isolates node 3 at step 32 and restores supply at step 33.
-This case runs in gridflow only.
+This study starts with prepared grids and input arrays. It times profile conversion,
+the solve, result extraction and selection of the lowest supplied phase voltage
+and its first scenario. Each sample runs in a fresh process after a warm-up solve.
 
-Before timing, the runner compares keys, supply flags and successful scenarios.
-All gridflow paths must match the eager voltages bit for bit. The tolerance across
-engines is 1e-6 pu absolute. A failed check blocks publication. Each timing uses a
-new process, a prepared grid and a warm-up solve. The report includes construction
-with warm-up, solver-call time, the whole reduction, and peak resident memory
-where available. A separate process measures the prepared input alone.
+- The hourly case has 8,760 steps on a 1,000-node feeder with 999 loads.
+  The quarter-hour case repeats each profile four times and solves all 35,040 steps.
+- The 96-step four-wire case disconnects node 3 at step 32 and restores it
+  at step 33. It runs in gridflow only.
+- `eager` and `chunks` read full node tables. `voltages` and `chunk-voltages`
+  read voltage magnitudes, row keys and supply flags. Voltages use the neutral
+  where present and earth otherwise.
+  Power Grid Model (PGM) uses iterative current and selected node columns.
+
+Before timing, row keys, supply flags and scenario success must agree.
+The gridflow paths must match every eager voltage bit for bit. The tolerance
+between engines is 1e-6 pu absolute. A failed check blocks publication.
+
+{% include "partials/voltage-study.html" %}
 
 ### Reading branch loadings
 
-The separate `just bench --loadings` experiment compares the full branch table
-and `loadings()` on the same 1,000-node hourly study. It alternates reader order
-over seven pairs of fresh processes. The runner checks branch keys and loading
-values by digest and verifies the peak scenario and branch before reporting
-read time and peak process memory. The report stays local.
+`just bench --loadings` compares the full branch table with `loadings()` on
+the hourly feeder. Seven pairs of fresh processes alternate the reader order.
+The runner checks identical branch keys, loading values and peak location
+before reporting read time and peak memory.
 
 ### Comparing state estimates
 
-`just bench --estimates` compares 512 independent estimates on a 1,000-node
-feeder with 143 or 999 metered loads and a feeder-head voltage measurement.
-It cycles through four snapshots on one thread. Single estimates reuse four
-prepared grids and include residual diagnostics. The batch paths receive the
-same readings as profiles, either all at once or in chunks of 64. Timing
-includes reading the complex node voltages and objective for every step.
-The runner checks node order, supply, success and exact result digests.
+`just bench --estimates` measures 512 independent estimates on one thread.
+The 1,000-node feeder has a voltage meter at its head and either 143 or 999
+metered loads. Four snapshots repeat in order.
 
-Seven fresh processes per path and metering density run in rotating order.
-Compare medians, interquartile ranges and peak process memory in the local
-JSON report. Memory includes input profiles, prepared grids and Python.
-These timings cover warm estimates. The solver table below includes fresh
-grid runs with a different measurement protocol.
+Single estimates reuse prepared grids and include residual diagnostics.
+Batches use the same readings in one call or chunks of 64. Timing includes
+reading complex node voltages and the objective. The runner verifies node
+order, supply flags, success and exact result digests.
 
-### Reading the solver timings
+Both commands write local JSON reports. Peak memory includes inputs and Python.
 
-The table of solver calls below uses a radial 1000-node feeder with 999 loads,
-batches of 8760 hourly load profiles (a year),
-symmetric, tolerance 1e-8 pu; median of repeated runs except the single envelope timing, through the Python packages of both
-tools. Power Grid Model 1.13.253 with its Newton-Raphson and iterative-current methods.
-Model construction is excluded for both.
+### Solver calls and specialized studies
+
+The solver table uses a radial 1,000-node feeder with 999 loads and 8,760 hourly
+steps. Symmetric power flow uses a tolerance of 1e-8 pu. Model construction
+is excluded. The timer stops when the call returns. Gridflow computes result
+tables on demand, so the packages do different amounts of output work here.
 
 {% include "partials/bench.html" %}
 
-The regulated batch feeds the same feeder through a 110/10.5 kV transformer whose
-regulator keeps the feeder head at 10.3 kV ± 150 V; Power Grid Model runs `any_valid_tap`.
+For the 1,000-node feeder, the table reports medians of 20 fresh single solves
+or estimates, three batch or hosting runs, and five fault, contingency or
+sensitivity runs. The envelope study is timed once. Single solves include
+network assembly and ordering. Calls on the same grid reuse that work.
 
-A state estimate of the same feeder has a voltage sensor at the root and a power sensor on
-every load; its batch varies the measured powers. In those rows the last column is Power
-Grid Model's iterative-linear estimator. A single estimate of a fresh grid includes
-building the estimator; later estimates of the same grid reuse it and take about 0.5 ms in
-Rust.
-
-The short-circuit row is gridflow's whole table: every node, every fault type and phase
-choice, with peak and thermal currents. Power Grid Model computes the three-phase fault at
-every node as a batch.
-
-The hosting-capacity row is generation at every node to a tolerance of 1e-3, with the
-loading limit at 1.5 because the feeder head carries 109 % in the base case. Power Grid
-Model has no hosting-capacity calculation.
-
-The envelopes row computes the import and the export envelope of every hour of the year,
-every load node a connection, to a tolerance of 1e-3 and with the loading limit at 1.5:
-17 520 searches.
-
-The N-1 row takes each of the feeder's 999 lines out in turn. The feeder is radial, so
-every outage islands the nodes below it; gridflow's time includes the summary of every
-outage. Power Grid Model solves the same outages as a batch of line status updates.
-
-The sensitivities row covers every node of the feeder: 1000 sites, a watt and a var each,
-every phase voltage and branch loading.
-
-A single solve of a fresh grid includes assembling the network and ordering its matrix;
-later solves of the same grid reuse both and take about 0.2 ms in Rust. Batches gain most:
-scenarios share the factorisation work and run on all cores.
+- **Regulated batch.** A 110/10.5 kV transformer regulates the feeder head
+  to 10.3 kV ± 150 V. Power Grid Model uses `any_valid_tap`.
+- **State estimation.** A voltage sensor monitors the root and a power sensor
+  monitors each load. The batch varies measured powers. Single estimates include
+  estimator construction. The last column uses PGM's iterative-linear estimator.
+- **Short circuit.** gridflow covers every fault type and phase choice at every
+  node, including peak and thermal currents. PGM batches three-phase faults.
+- **Hosting capacity and envelopes.** Both use a tolerance of 1e-3 and a loading
+  limit of 1.5 because the feeder head starts at 109% loading. Hosting capacity
+  covers generation at each node. The envelope study searches import and export
+  at every hour for all load connections, a total of 17,520 searches.
+- **N-1.** Each of the 999 line outages disconnects the downstream nodes.
+  gridflow includes outage summaries. PGM batches line status updates.
+- **Sensitivities.** The study computes the effect of active and reactive power
+  at each of 1,000 sites on all phase voltages and branch loadings.
 
 ## Reproduce
 
@@ -415,9 +404,8 @@ just python         # compare the pandapower interface
 just bench --estimates # compare matched estimates at two metering densities
 just bench --loadings  # compare full and projected branch output locally
 just bench --quick  # short smoke test, temporary report
-just bench          # seven runs per engine, temporary report
+just bench          # seven runs per case, thread count and output path
 uv run --project oracle python oracle/bench.py  # specialized studies, local results
 ```
 
-The scripts need [uv](https://docs.astral.sh/uv/); they install the pinned tools in their
-own environment.
+The scripts use [uv](https://docs.astral.sh/uv/) to install pinned tools in an isolated environment.

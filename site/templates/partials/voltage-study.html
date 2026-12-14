@@ -1,0 +1,30 @@
+{%- set b = load_data(path="data/bench.json") -%}
+{%- set study = b.study -%}
+<p>gridflow {{ study.build.gridflow }} at <a href="{{ config.extra.repository }}/commit/{{ study.build.revision }}"><code>{{ study.build.revision | truncate(length=12, end="") }}</code></a>
+and PGM {{ study.build.pgm }} on {{ study.build.system }} {{ study.build.arch }},
+{{ study.build.cpus }} logical CPUs, Python {{ study.build.python }}.
+Chunks contain up to {{ study.chunk_size }} steps.</p>
+{% for row in study.results %}
+{% if row.case == "hourly" and row.threads == study.build.cpus and row.engine == "voltages" %}
+<p>With voltage-only output, gridflow found the minimum across {{ row.steps_measured }}
+hourly scenarios in <strong>{{ (row.median_s * 1000) | round | int }} ms</strong>
+(median, {{ row.threads }} threads).</p>
+{% endif %}
+{% endfor %}
+<p>Each row summarizes seven runs. IQR is the difference between the 75th and 25th percentiles. Peak is the
+median peak resident memory of the process, including input arrays, in decimal MB.</p>
+<table>
+<caption>Time and peak memory to find the lowest supplied phase voltage</caption>
+<thead><tr><th>Case</th><th>Steps</th><th>Threads</th><th>Output path</th><th>Median (s)</th><th>IQR (s)</th><th>Peak (MB)</th></tr></thead>
+<tbody>
+{% for r in study.results %}
+<tr><td>{{ r.case }}</td><td>{{ r.steps_measured }}</td><td>{{ r.threads }}</td><td>{{ r.engine }}</td>
+<td>{{ r.median_s | round(precision=5) }}</td><td>{{ r.iqr_s | round(precision=5) }}</td>
+<td>{% if r.peak_rss_bytes %}{{ (r.peak_rss_bytes / 1000000) | round | int }}{% else %}unavailable{% endif %}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+<p class="note">On this shared Apple M4 Pro (48 GiB), some switched-case medians
+varied by over 10% between runs. The 14-thread quarter-hour timings also had a
+wide spread. Use the IQR when comparing paths.</p>
+<p><a href="{{ config.extra.repository }}/blob/main/site/data/bench.json">Raw samples and build metadata</a></p>

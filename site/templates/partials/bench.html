@@ -1,35 +1,14 @@
 {#- Versioned measurements from site/data/bench.json. -#}
 {%- set b = load_data(path="data/bench.json") -%}
 {%- set s = b.seconds -%}
-{% if b.study is defined %}
-<h3>Minimum supplied voltage</h3>
-<p>gridflow {{ b.study.build.gridflow }} at <code>{{ b.study.build.revision }}</code> and
-Power Grid Model {{ b.study.build.pgm }} on {{ b.study.build.system }} {{ b.study.build.arch }}.
-Median of seven runs from profile conversion through reduction. Peak memory includes input.</p>
 <table>
-<thead><tr><th>Case</th><th>Steps</th><th>Threads</th><th>Engine</th><th>Median (s)</th><th>IQR (s)</th><th>Peak (MB)</th></tr></thead>
-<tbody>
-{% for r in b.study.results %}
-<tr><td>{{ r.case }}</td><td>{{ r.steps_measured }}</td><td>{{ r.threads }}</td><td>{{ r.engine }}</td>
-<td>{{ r.median_s | round(precision=5) }}</td><td>{{ r.iqr_s | round(precision=5) }}</td>
-<td>{% if r.peak_rss_bytes %}{{ (r.peak_rss_bytes / 1000000) | round }}{% else %}unavailable{% endif %}</td></tr>
-{% endfor %}
-</tbody>
-</table>
-<p>PGM is omitted for the explicit four-wire study. All steps are measured.</p>
-{% endif %}
-<h3>Solver calls and specialized studies</h3>
-<p>gridflow {{ b.gridflow }} and Power Grid Model {{ b.power_grid_model }}.
-The batch timer stops when the call returns. gridflow evaluates output tables on demand.
-The two packages do different amounts of output work inside this timer.</p>
-<table>
-  <thead><tr><th></th><th>gridflow</th><th>PGM Newton-Raphson</th><th>PGM iterative current</th></tr></thead>
+  <thead><tr><th></th><th>gridflow</th><th>PGM Newton-Raphson</th><th>PGM iterative current or linear</th></tr></thead>
   <tbody>
     <tr><td>Single solve</td><td>{{ (s.single.gridflow * 1000) | round(precision=2) }} ms</td><td>{{ (s.single.pgm_newton * 1000) | round(precision=2) }} ms</td><td>{{ (s.single.pgm_iterative_current * 1000) | round(precision=2) }} ms</td></tr>
     <tr><td>{{ b.scenarios }} scenarios, 1 thread</td><td>{{ s.batch_1_thread.gridflow | round(precision=2) }} s</td><td>{{ s.batch_1_thread.pgm_newton | round(precision=2) }} s</td><td>{{ s.batch_1_thread.pgm_iterative_current | round(precision=2) }} s</td></tr>
     <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads</td><td>{{ s.batch_all_threads.gridflow | round(precision=2) }} s</td><td>{{ s.batch_all_threads.pgm_newton | round(precision=2) }} s</td><td>{{ s.batch_all_threads.pgm_iterative_current | round(precision=2) }} s</td></tr>
     {%- if s.batch_q_u %}
-    <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads, Q(U) on every node</td><td>{{ s.batch_q_u.gridflow | round(precision=2) }} s</td><td>–</td><td>–</td></tr>
+    <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads, Q(U) at every load node</td><td>{{ s.batch_q_u.gridflow | round(precision=2) }} s</td><td>–</td><td>–</td></tr>
     {%- endif %}
     {%- if s.batch_taps %}
     <tr><td>{{ b.scenarios }} scenarios, {{ b.machine.cpus }} threads, regulated HV/MV transformer</td><td>{{ s.batch_taps.gridflow | round(precision=2) }} s</td><td>{{ s.batch_taps.pgm_newton | round(precision=2) }} s</td><td>{{ s.batch_taps.pgm_iterative_current | round(precision=2) }} s</td></tr>
@@ -58,7 +37,7 @@ The two packages do different amounts of output work inside this timer.</p>
     {%- endif %}
   </tbody>
 </table>
-<p class="note">{{ b.nodes }} nodes; gridflow {{ b.gridflow }}, Power Grid Model {{ b.power_grid_model }}; {{ b.machine.system }} {{ b.machine.machine }}, {{ b.machine.cpus }} cores, Python {{ b.machine.python }}.</p>
+<p class="note">{{ b.nodes }} nodes; gridflow {{ b.gridflow }}, Power Grid Model {{ b.power_grid_model }}; {{ b.machine.system }} {{ b.machine.machine }}, {{ b.machine.cpus }} logical CPUs, Python {{ b.machine.python }}.</p>
 {%- if b.pandapower %}
 {%- set pp = b.pandapower -%}
 <table>
@@ -81,7 +60,7 @@ The two packages do different amounts of output work inside this timer.</p>
   <tbody>
     <tr><td>One power flow with result tables (<code>runpp</code>)</td><td>{{ (g.seconds.runpp.gridflow * 1000) | round(precision=1) }} ms</td><td>{{ (g.seconds.runpp.pandapower * 1000) | round(precision=1) }} ms</td></tr>
     <tr><td>The same within reactive limits (<code>enforce_q_lims</code>)</td><td>{{ (g.seconds.runpp_limits.gridflow * 1000) | round(precision=1) }} ms</td><td>{{ (g.seconds.runpp_limits.pandapower * 1000) | round(precision=1) }} ms</td></tr>
-    <tr><td>{{ g.steps }} hourly load steps within limits, 1 thread</td><td>{{ g.seconds.year.gridflow_1_thread | round(precision=2) }} s</td><td rowspan="2">{{ g.seconds.year.pandapower | round(precision=0) }} s (one <code>runpp</code> per step, timed on {{ g.pandapower_steps }} steps and scaled)</td></tr>
+    <tr><td>{{ g.steps }} hourly load steps within limits, 1 thread</td><td>{{ g.seconds.year.gridflow_1_thread | round(precision=2) }} s</td><td rowspan="2">{{ g.seconds.year.pandapower | round(precision=0) }} s (projection from {{ g.pandapower_steps }} measured steps)</td></tr>
     <tr><td>{{ g.steps }} hourly load steps within limits, {{ b.machine.cpus }} threads</td><td>{{ g.seconds.year.gridflow | round(precision=2) }} s</td></tr>
   </tbody>
 </table>
@@ -91,9 +70,9 @@ The two packages do different amounts of output work inside this timer.</p>
 <table>
   <thead><tr><th>SimBench {{ sbn.network }}, {{ sbn.buses }} buses, its profiles</th><th>gridflow</th><th>pandapower</th></tr></thead>
   <tbody>
-    <tr><td>{{ sbn.steps }} quarter hours (<code>run_timeseries</code>), 1 thread</td><td>{{ sbn.seconds.gridflow_1_thread | round(precision=1) }} s</td><td rowspan="2">{{ (sbn.seconds.pandapower / 60) | round(precision=0) }} min</td></tr>
+    <tr><td>{{ sbn.steps }} quarter hours (<code>run_timeseries</code>), 1 thread</td><td>{{ sbn.seconds.gridflow_1_thread | round(precision=1) }} s</td><td rowspan="2">{{ (sbn.seconds.pandapower / 60) | round(precision=0) }} min (projection from {{ sbn.week }} steps)</td></tr>
     <tr><td>{{ sbn.steps }} quarter hours (<code>run_timeseries</code>), {{ b.machine.cpus }} threads</td><td>{{ sbn.seconds.gridflow | round(precision=2) }} s</td></tr>
   </tbody>
 </table>
-<p class="note">pandapower's <code>run_timeseries</code> with constant controllers and an output writer logging the same five outputs, timed on {{ sbn.week }} steps and scaled to the year; gridflow's includes converting the network. SimBench data are loaded at run time.</p>
+<p class="note">pandapower's <code>run_timeseries</code> with constant controllers and an output writer logging the same five outputs, extrapolated from one week. Gridflow measures the full year including network conversion. SimBench data are loaded at run time.</p>
 {%- endif %}

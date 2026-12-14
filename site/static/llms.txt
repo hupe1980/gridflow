@@ -28,7 +28,8 @@
 - [Power Grid Model input](https://hupe1980.github.io/gridflow/docs/power-grid-model/): which components and fields are read
 - [pandapower networks](https://hupe1980.github.io/gridflow/docs/pandapower/): loading a network, the drop-in runpp, run_timeseries and calc_sc, JSON files without pandapower, simulation with its batteries and tap controllers, ids, what is assumed, what is refused
 - [SimBench grids](https://hupe1980.github.io/gridflow/docs/simbench/): CSV folders in Rust, Python and on the command line, elements by name, what is assumed, four-wire
-- [Verification and performance](https://hupe1980.github.io/gridflow/docs/verification/): test grids, tolerances, benchmark
+- [Verification and performance](https://hupe1980.github.io/gridflow/docs/verification/): reference grids and numerical tolerances
+- [Power flow benchmarks](https://hupe1980.github.io/gridflow/docs/verification/#performance): end-to-end time, peak memory and solver calls
 - [Scope](https://hupe1980.github.io/gridflow/docs/scope/): what is covered and what is not
 
 ## Optional

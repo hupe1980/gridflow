@@ -1,13 +1,8 @@
-"""Benchmark gridflow against Power Grid Model on the same grids, same machine, and against
-pandapower on a public feeder, a transmission test case and a SimBench network.
+"""Exploratory solver and network benchmarks. Use `just bench` for matched outputs.
 
-Run: uv run --project oracle python oracle/bench.py [--quick | --pandapower]
-These solve-only and specialized timings are exploratory. Use just bench for
-validated comparisons that consume equivalent output. Power Grid Model and gridflow solve the same input (power flow, state
-estimation, short circuit, N-1); times are the median of repeated runs, construction of the
-model excluded. pandapower and gridflow's drop-in `runpp` solve the Kerber Vorstadtnetz,
-conversion included, and the IEEE 118-bus case with generators holding voltages; both
-`run_timeseries` run a SimBench year of quarter hours.
+Run `uv run --project oracle python oracle/bench.py` for the full suite.
+The pandapower annual timings for IEEE 118 and SimBench scale shorter runs.
+The Kerber comparison measures every hour.
 """
 
 from __future__ import annotations
