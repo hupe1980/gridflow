@@ -1199,6 +1199,7 @@ impl<'a> ShortCircuit<'a> {
                 connections: t.connections,
                 regulators: crate::regulate::RegulatorTable::default(),
                 losses: t.losses,
+                lookup: crate::results::Lookup::default(),
             },
             currents: evaluated
                 .idx

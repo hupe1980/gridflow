@@ -757,6 +757,7 @@ impl Grid {
             connections: t.connections,
             regulators,
             losses: t.losses,
+            lookup: results::Lookup::default(),
         }
     }
 }

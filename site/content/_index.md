@@ -36,7 +36,7 @@ let u = result.nodes().u_pu();       // every node, every scenario
 
 [[extra.features]]
 title = "Three-phase unbalanced, four-wire"
-text = "Every conductor is modelled: phases, neutral and earthing, so neutral-point shift and single-phase loads come out right in low-voltage grids. Any three-wire low-voltage grid, from SimBench or pandapower too, becomes four-wire TN-C-S in one call."
+text = "Every conductor is modelled: phases, neutral and earthing, so neutral-point shift and single-phase loads come out right in low-voltage grids; the current and loading of every conductor, neutral included, is one call away. Any three-wire low-voltage grid, from SimBench or pandapower too, becomes four-wire TN-C-S in one call."
 link = "@/docs/model.md"
 
 [[extra.features]]
@@ -119,6 +119,10 @@ a = "Yes, bit for bit. One version of gridflow gives identical results on Linux,
 [[extra.faq]]
 q = "Does it give phase-to-neutral voltages for EN 50160?"
 a = "Yes. In a four-wire grid every node reports its voltages against earth (u_pu) and against its own neutral (u_neutral_pu), so a single-phase load's neutral-point shift shows in the voltage EN 50160 judges. Both are computed for every scenario of a batch."
+
+[[extra.faq]]
+q = "How do I get the neutral current and loading of a cable?"
+a = "Solve a four-wire grid and ask the solution: solution.current(line, \"to\", \"n\") gives the complex neutral current at the load end and solution.loading(line, \"to\", \"n\") the current over the cable's rating. The conductors table holds the same for every conductor of every line and transformer."
 
 [[extra.faq]]
 q = "Does it model inverter control such as Q(U) and P(U)?"

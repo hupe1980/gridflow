@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.16.0 (2026-12-14)
+
+One conductor's current and loading, one node's phase-to-neutral voltage.
+
+- `Solution::current(branch, side, terminal)` and `Solution::loading(branch, side, terminal)`
+  (Python `Solution.current`, `Solution.loading`): the current into a branch at one side and
+  conductor, and its loading. `Solution::u_neutral_pu(node, terminal)` (Python
+  `Solution.u_neutral_pu`): one node's phase-to-neutral voltage, beside the phase-to-earth `u_pu`.
+  Symmetric solutions answer every phase and a neutral without current.
+- `ConductorTable::loading` (Python and command-line column `loading`): a line conductor's current
+  over `i_rated_a`, the neutral included; a transformer phase's over the rated current of its side;
+  none for a transformer neutral or a link. A branch's loading is the largest of its conductors'.
+- Faster: `Solution::voltage` and `u_pu` find their row in constant time instead of scanning the
+  table; the index is built on the first lookup.
+- Changed: `ConductorTable` has a new public field, so struct literals of it need `loading`.
+
 ## 0.15.0 (2026-12-13)
 
 Imported elements keep their names.

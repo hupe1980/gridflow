@@ -42,7 +42,8 @@ gridflow solve examples/feeder.json --table branches   # the command line, from 
 tables; `grid.names` and `grid.id(table, name)` keep the file's names, and `grid.assumptions` lists
 what an import filled in, such as a vector group SimBench leaves open. In Rust: `Grid::from_pgm_json`, `from_pandapower_json` and `from_simbench_csv`.
 `grid.four_wire(10.0)` turns such a three-wire grid's low-voltage part into four-wire TN-C-S, so
-single-phase loads raise the neutral as they do in the street.
+single-phase loads raise the neutral as they do in the street; `solution.u_neutral_pu(node, "a")` and
+`solution.loading(line, "to", "n")` read a customer's voltage and a cable's neutral.
 
 ## What it does
 

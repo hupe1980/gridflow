@@ -193,6 +193,8 @@ def test_four_wire(capsys: pytest.CaptureFixture[str]) -> None:
     assert err.startswith("gridflow: assumed:") and "[neutral_conductor]" in err
     with pytest.raises(SystemExit):
         main(["solve", FEEDER, "--four-wire", "ten"])
+    out = rows(run(capsys, "solve", FEEDER, "--table", "conductors", "-f", "csv"))
+    assert "loading" in out[0] and out[0]["loading"] != ""
 
 
 def test_named_grids_get_a_name_column(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:

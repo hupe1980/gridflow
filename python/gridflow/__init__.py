@@ -61,6 +61,7 @@ Symmetry = Literal["auto", "symmetric", "asymmetric"]
 Method = Literal["auto", "fixed_point", "newton"]
 Taps = Literal["band", "lowest", "highest", "hold"]
 Terminal = Literal["a", "b", "c", "n"]
+Side = Literal["from", "to"]
 SitePhase = Literal["a", "b", "c", "each"]
 FaultCase = Literal["max", "min"]
 FaultKind = Literal["three_phase", "two_phase", "two_phase_earth", "phase_earth", "phase_neutral"]
@@ -212,7 +213,7 @@ class Solution:
 
     @property
     def conductors(self) -> Table:
-        """id, side, terminal, current (complex A)."""
+        """id, side, terminal, current (complex A into the branch), loading (NaN unrated)."""
         return Table._from_native(self._native.table("conductors"))
 
     @property
@@ -238,8 +239,23 @@ class Solution:
         return None if v is None else complex(*v)
 
     def u_pu(self, node: int, terminal: Terminal = "a") -> float | None:
-        """Voltage magnitude of a node terminal relative to U_n/√3."""
+        """Phase-to-earth voltage magnitude of a node terminal relative to U_n/√3."""
         return self._native.u_pu(node, terminal)
+
+    def u_neutral_pu(self, node: int, terminal: Terminal = "a") -> float | None:
+        """Phase-to-neutral voltage magnitude relative to U_n/√3, as EN 50160 judges four-wire
+        grids; phase to earth at a node without a neutral, NaN for the neutral itself."""
+        return self._native.u_neutral_pu(node, terminal)
+
+    def current(self, branch: int, side: Side, terminal: Terminal = "a") -> complex | None:
+        """Complex current into a branch at one side and conductor in amperes."""
+        i = self._native.current(branch, side, terminal)
+        return None if i is None else complex(*i)
+
+    def loading(self, branch: int, side: Side, terminal: Terminal = "a") -> float | None:
+        """Current of one conductor over its rating; None without a rating (a transformer
+        neutral, a link, an unrated line)."""
+        return self._native.loading(branch, side, terminal)
 
     def __repr__(self) -> str:
         return (

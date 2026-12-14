@@ -21,6 +21,7 @@ import gridflow
 grid = gridflow.load("feeder.json")  # or Power Grid Model, pandapower, SimBench
 solution = grid.solve()
 solution.u_pu(3)  # 0.9551 (per unit)
+solution.loading(30, "to")  # one conductor of line 30 over its rating
 solution.nodes.to_pandas()  # one row per node terminal
 solution.branches["loading"]  # NumPy arrays
 grid.solve(taps="lowest").regulators  # tap positions chosen by tap regulators
@@ -60,7 +61,8 @@ step.solution.nodes, step.movements, step.batteries, step.temperatures
 pandapower and SimBench files load with `gridflow.load`, without pandapower; `grid.names` keeps the
 file's names (`grid.id("load", "House 7")`), and `grid.assumptions` lists what the file left open and
 the import filled in. `grid.four_wire(10.0)` builds such a grid's low-voltage part four-wire (TN-C-S,
-10 Ω at each customer), so single-phase loads raise the neutral. A pandapower network in memory loads
+10 Ω at each customer), so single-phase loads raise the neutral; `solution.u_neutral_pu(node)` and
+`solution.loading(line, "to", "n")` read a customer's voltage and a cable's neutral. A pandapower network in memory loads
 in one call too, and gridflow stands in for
 `pandapower.runpp`, its time series and its `calc_sc`, writing the same result tables:
 

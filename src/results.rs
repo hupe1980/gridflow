@@ -6,8 +6,10 @@ use crate::math;
 use crate::model::{ElementKind, Id, Model, Side, Terminal};
 use crate::network::{IdMap, Network, Pin, Port, S_BASE, Topology, control};
 use crate::solve::{Case, Symmetry, load_current, pin_voltage};
+use core::ops::Range;
 use num_complex::Complex64;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// Node voltages: one row per node terminal (asymmetric) or per node (symmetric, phase a).
 ///
@@ -122,7 +124,7 @@ impl BranchTable {
     }
 }
 
-/// Conductor currents: one row per branch, side and conductor.
+/// Conductor currents and loading: one row per branch, side and conductor.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConductorTable {
     /// Branch id.
@@ -133,6 +135,11 @@ pub struct ConductorTable {
     pub terminal: Vec<Terminal>,
     /// Complex current into the branch (A).
     pub current: Vec<Complex64>,
+    /// Current magnitude over the conductor's rating: `i_rated_a` for every conductor of a line,
+    /// the rated current `sn_va/(√3·u_v)` of its side for a transformer phase; `None` for a
+    /// transformer neutral, a link or an unrated line. A branch's
+    /// [`loading`](BranchTable::loading) is the largest of its rows'.
+    pub loading: Vec<Option<f64>>,
 }
 
 impl ConductorTable {
@@ -231,6 +238,55 @@ pub struct Solution {
     pub(crate) connections: ConnectionTable,
     pub(crate) regulators: crate::regulate::RegulatorTable,
     pub(crate) losses: f64,
+    pub(crate) lookup: Lookup,
+}
+
+/// Where each node's and branch's rows are, built on the first lookup so that a solution nobody
+/// looks up pays nothing. A cache of the tables: always equal, cloned empty.
+#[derive(Default)]
+pub(crate) struct Lookup {
+    nodes: OnceLock<IdMap<Id, Range<usize>>>,
+    /// Branch id → (row of the branch table, rows of the conductor table).
+    branches: OnceLock<IdMap<Id, (usize, Range<usize>)>>,
+}
+
+impl Clone for Lookup {
+    fn clone(&self) -> Lookup {
+        Lookup::default()
+    }
+}
+
+impl PartialEq for Lookup {
+    fn eq(&self, _: &Lookup) -> bool {
+        true
+    }
+}
+
+impl core::fmt::Debug for Lookup {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Lookup")
+    }
+}
+
+/// The rows of each id in `ids`, from its first row to its last (tables write an element's
+/// rows together; a lookup still checks the id of every row it reads).
+fn ranges(ids: &[Id]) -> IdMap<Id, Range<usize>> {
+    let mut map: IdMap<Id, Range<usize>> = IdMap::default();
+    map.reserve(ids.len());
+    for (k, &id) in ids.iter().enumerate() {
+        map.entry(id).and_modify(|r| r.end = k + 1).or_insert(k..k + 1);
+    }
+    map
+}
+
+/// Rotation of phase `terminal` against phase a in a symmetric solution; `None` for the neutral.
+fn rotation(terminal: Terminal) -> Option<Complex64> {
+    match terminal {
+        Terminal::A => Some(Complex64::new(1.0, 0.0)),
+        Terminal::B => Some(math::polar(1.0, -2.0 * core::f64::consts::PI / 3.0)),
+        Terminal::C => Some(math::polar(1.0, 2.0 * core::f64::consts::PI / 3.0)),
+        Terminal::N => None,
+    }
 }
 
 impl Solution {
@@ -274,7 +330,7 @@ impl Solution {
     pub fn branches(&self) -> &BranchTable {
         &self.branches
     }
-    /// Conductor currents.
+    /// Conductor currents and loading.
     #[must_use]
     pub fn conductors(&self) -> &ConductorTable {
         &self.conductors
@@ -302,31 +358,98 @@ impl Solution {
         self.losses
     }
 
-    /// The complex phase-to-earth voltage of a node terminal (V). In symmetric solutions
-    /// phases b and c are phase a rotated by −120° and +120°.
-    #[must_use]
-    pub fn voltage(&self, node: Id, terminal: Terminal) -> Option<Complex64> {
+    /// The row of a node terminal in the node table; in a symmetric solution the node's one row.
+    fn node_row(&self, node: Id, terminal: Terminal) -> Option<usize> {
         let t = &self.nodes;
-        if self.symmetry == Symmetry::Symmetric {
-            let i = t.node.iter().position(|&n| n == node)?;
-            let v = *t.voltage.get(i)?;
-            let rot = match terminal {
-                Terminal::A => Complex64::new(1.0, 0.0),
-                Terminal::B => math::polar(1.0, -2.0 * core::f64::consts::PI / 3.0),
-                Terminal::C => math::polar(1.0, 2.0 * core::f64::consts::PI / 3.0),
-                Terminal::N => return Some(Complex64::new(0.0, 0.0)),
-            };
-            return Some(v * rot);
-        }
-        let i = t.node.iter().zip(&t.terminal).position(|(&n, &x)| n == node && x == terminal)?;
-        t.voltage.get(i).copied()
+        let mut rows = self.lookup.nodes.get_or_init(|| ranges(&t.node)).get(&node)?.clone();
+        let symmetric = self.symmetry == Symmetry::Symmetric;
+        rows.find(|&r| t.node[r] == node && (symmetric || t.terminal[r] == terminal))
     }
 
-    /// The voltage magnitude of a node terminal relative to `U_n/√3`.
+    /// The row of a branch side and conductor in the conductor table, with the branch's row in
+    /// the branch table; in a symmetric solution the side's one row.
+    fn conductor_row(&self, branch: Id, side: Side, terminal: Terminal) -> Option<(usize, usize)> {
+        let t = &self.conductors;
+        let (b, mut rows) = self
+            .lookup
+            .branches
+            .get_or_init(|| {
+                let mut rows = ranges(&t.id);
+                let mut map: IdMap<Id, (usize, Range<usize>)> = IdMap::default();
+                map.reserve(self.branches.len());
+                for (b, &id) in self.branches.id.iter().enumerate() {
+                    map.insert(id, (b, rows.remove(&id).unwrap_or(0..0)));
+                }
+                map
+            })
+            .get(&branch)?
+            .clone();
+        let symmetric = self.symmetry == Symmetry::Symmetric;
+        let r = rows
+            .find(|&r| t.id[r] == branch && t.side[r] == side && (symmetric || t.terminal[r] == terminal))?;
+        Some((b, r))
+    }
+
+    /// The complex phase-to-earth voltage of a node terminal (V). In symmetric solutions
+    /// phases b and c are phase a rotated by −120° and +120°, and the neutral is at earth.
+    #[must_use]
+    pub fn voltage(&self, node: Id, terminal: Terminal) -> Option<Complex64> {
+        let v = self.nodes.voltage[self.node_row(node, terminal)?];
+        if self.symmetry == Symmetry::Symmetric {
+            return Some(rotation(terminal).map_or(Complex64::new(0.0, 0.0), |r| v * r));
+        }
+        Some(v)
+    }
+
+    /// The phase-to-earth voltage magnitude of a node terminal relative to `U_n/√3`.
     #[must_use]
     pub fn u_pu(&self, node: Id, terminal: Terminal) -> Option<f64> {
-        let i = self.nodes.node.iter().position(|&n| n == node)?;
-        Some(math::abs(self.voltage(node, terminal)?) / self.nodes.base.get(i)?)
+        let r = self.node_row(node, terminal)?;
+        Some(math::abs(self.voltage(node, terminal)?) / self.nodes.base[r])
+    }
+
+    /// The phase-to-neutral voltage magnitude of a node terminal relative to `U_n/√3`, as
+    /// EN 50160:2010 (§4.2, low voltage) judges four-wire grids: the value of
+    /// [`NodeTable::u_neutral_pu`]. Against earth at a node without a neutral terminal (and in a
+    /// symmetric solution), NaN for the neutral itself.
+    #[must_use]
+    pub fn u_neutral_pu(&self, node: Id, terminal: Terminal) -> Option<f64> {
+        let r = self.node_row(node, terminal)?;
+        if terminal == Terminal::N {
+            return Some(f64::NAN);
+        }
+        let t = &self.nodes;
+        let v = self.voltage(node, terminal)?;
+        Some(match self.node_row(node, Terminal::N) {
+            Some(n) if self.symmetry == Symmetry::Asymmetric => math::abs(v - t.voltage[n]) / t.base[r],
+            _ => math::abs(v) / t.base[r],
+        })
+    }
+
+    /// The complex current into a branch at one side and conductor (A): a row of
+    /// [`ConductorTable`]. In symmetric solutions phases b and c are phase a rotated by −120°
+    /// and +120°, and the neutral carries none.
+    #[must_use]
+    pub fn current(&self, branch: Id, side: Side, terminal: Terminal) -> Option<Complex64> {
+        let (_, r) = self.conductor_row(branch, side, terminal)?;
+        let i = self.conductors.current[r];
+        if self.symmetry == Symmetry::Symmetric {
+            return Some(rotation(terminal).map_or(Complex64::new(0.0, 0.0), |rot| i * rot));
+        }
+        Some(i)
+    }
+
+    /// The loading of one conductor of a branch side, as [`ConductorTable::loading`] defines it;
+    /// `None` without a rating. In symmetric solutions phases b and c are loaded as phase a, and
+    /// the neutral of a rated line carries none.
+    #[must_use]
+    pub fn loading(&self, branch: Id, side: Side, terminal: Terminal) -> Option<f64> {
+        let (b, r) = self.conductor_row(branch, side, terminal)?;
+        let loading = self.conductors.loading[r];
+        if self.symmetry == Symmetry::Symmetric && terminal == Terminal::N {
+            return loading.filter(|_| self.branches.kind[b] == ElementKind::Line).map(|_| 0.0);
+        }
+        loading
     }
 }
 
@@ -509,6 +632,15 @@ struct Flow {
     i: [f64; 2],
     /// Largest phase-conductor current (a, b, c; not the neutral) per side (A).
     phase: [f64; 2],
+}
+
+/// Fill the loading of the conductor rows from `start` on: current magnitude over `rating(side,
+/// terminal)`, none without a rating.
+fn rate(c: &mut ConductorTable, start: usize, rating: impl Fn(Side, Terminal) -> Option<f64>) {
+    for k in start..c.len() {
+        let r = rating(c.side[k], c.terminal[k]);
+        c.loading.push(r.map(|r| math::abs(c.current[k]) / r));
+    }
 }
 
 /// Compute all tables from the free pin voltages `v` (per unit).
@@ -734,7 +866,9 @@ pub(crate) fn tables(
     for (l, stamp) in model.lines.iter().zip(&net.line_stamps) {
         let energized = (l.from_status && topology.node_energized(l.from))
             || (l.to_status && topology.node_energized(l.to));
+        let start = conductors.len();
         let f = stamp.map_or_else(zero, |k| stamp_flow(k, &mut conductors));
+        rate(&mut conductors, start, |_, _| l.i_rated.map(|r| r.0));
         losses += f.p[0] + f.p[1];
         let loading = l.i_rated.map(|r| f.i[0].max(f.i[1]) / r.0);
         push(&mut branches, l.id, ElementKind::Line, l.from, l.to, f, loading, energized);
@@ -764,6 +898,7 @@ pub(crate) fn tables(
                     conductors.side.push(side);
                     conductors.terminal.push(r.terminal);
                     conductors.current.push(if side == Side::From { current } else { -current });
+                    conductors.loading.push(None);
                 }
             }
             f.p = [power.re, -power.re];
@@ -774,11 +909,15 @@ pub(crate) fn tables(
     for (t, stamp) in model.transformers.iter().zip(&net.transformer_stamps) {
         let energized = (t.from_status && topology.node_energized(t.from))
             || (t.to_status && topology.node_energized(t.to));
+        let start = conductors.len();
         let f = stamp.map_or_else(zero, |k| stamp_flow(k, &mut conductors));
         losses += f.p[0] + f.p[1];
         // Rated line current per side, `S_r/(√3·U_r)` (IEC 60076-1:2011, §3.4, rated quantities); the worst
-        // phase counts, so unbalance is not averaged away.
+        // phase counts, so unbalance is not averaged away. The neutral has no rating.
         let rated = |u: f64| t.sn.0 / (3f64.sqrt() * u);
+        rate(&mut conductors, start, |side, terminal| {
+            (terminal != Terminal::N).then(|| rated(if side == Side::From { t.u1.0 } else { t.u2.0 }))
+        });
         let loading = Some((f.phase[0] / rated(t.u1.0)).max(f.phase[1] / rated(t.u2.0)));
         push(&mut branches, t.id, ElementKind::Transformer, t.from, t.to, f, loading, energized);
     }

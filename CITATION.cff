@@ -11,8 +11,8 @@ authors:
   - family-names: Hübner
     given-names: Frank
     alias: hupe1980
-version: 0.15.0
-date-released: 2026-12-13
+version: 0.16.0
+date-released: 2026-12-14
 license:
   - MIT
   - Apache-2.0

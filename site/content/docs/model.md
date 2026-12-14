@@ -125,6 +125,9 @@ In Rust: `grid.four_wire(&FourWire::new(Some(Impedance::ohm(10.0))))`; on the co
 whose neutral ratio you did not give (`neutral_ratio={line: 95/150}`) is listed in
 `grid.assumptions` with rule `neutral_conductor`.
 
+After the solve, `solution.u_neutral_pu(node, "a")` gives a customer's phase-to-neutral voltage
+and `solution.loading(line, "from", "n")` how loaded a cable's neutral is.
+
 ### Voltage over distance
 
 `Grid::distances` (Python `Grid.distances`) gives each node's distance from the nearest source,

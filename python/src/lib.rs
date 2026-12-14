@@ -186,6 +186,7 @@ fn table<'py>(py: Python<'py>, s: &RsSolution, name: &str) -> PyResult<Columns<'
                 ("side", "str", strs(py, t.side.iter().map(|x: &Side| x.as_str()))?.into_any()),
                 ("terminal", "str", strs(py, t.terminal.iter().map(|x: &Terminal| x.as_str()))?.into_any()),
                 ("current", "c16", complex_bytes(py, t.current.iter().copied()).into_any()),
+                ("loading", "f8", f64_bytes(py, t.loading.iter().map(|l| l.unwrap_or(f64::NAN))).into_any()),
             ]
         }
         "connections" => {
@@ -321,6 +322,14 @@ fn terminal(name: &str) -> PyResult<Terminal> {
         "c" => Ok(Terminal::C),
         "n" => Ok(Terminal::N),
         other => Err(PyValueError::new_err(format!("terminal must be a, b, c or n, not {other:?}"))),
+    }
+}
+
+fn side(name: &str) -> PyResult<Side> {
+    match name {
+        "from" => Ok(Side::From),
+        "to" => Ok(Side::To),
+        other => Err(PyValueError::new_err(format!("side must be from or to, not {other:?}"))),
     }
 }
 
@@ -1374,6 +1383,16 @@ mod _native {
         }
         fn u_pu(&self, node: i64, terminal: &str) -> PyResult<Option<f64>> {
             Ok(self.0.u_pu(node, super::terminal(terminal)?))
+        }
+        fn u_neutral_pu(&self, node: i64, terminal: &str) -> PyResult<Option<f64>> {
+            Ok(self.0.u_neutral_pu(node, super::terminal(terminal)?))
+        }
+        fn current(&self, branch: i64, side: &str, terminal: &str) -> PyResult<Option<(f64, f64)>> {
+            let i = self.0.current(branch, super::side(side)?, super::terminal(terminal)?);
+            Ok(i.map(|i| (i.re, i.im)))
+        }
+        fn loading(&self, branch: i64, side: &str, terminal: &str) -> PyResult<Option<f64>> {
+            Ok(self.0.loading(branch, super::side(side)?, super::terminal(terminal)?))
         }
     }
 

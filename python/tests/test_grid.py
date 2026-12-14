@@ -807,6 +807,31 @@ def test_four_wire_builds_tn_c_s() -> None:
     assert gridflow.Grid.from_json(four.to_json()).to_json() == four.to_json()
 
 
+def test_lookups_of_one_conductor_and_node() -> None:
+    sol = gridflow.load(FEEDER).four_wire(10.0, neutral_ratio={30: 1.0}).solve()
+    c = sol.conductors
+    for k in range(len(c["id"])):
+        id, side, t = int(c["id"][k]), str(c["side"][k]), str(c["terminal"][k])
+        assert sol.current(id, side, t) == c["current"][k]  # type: ignore[arg-type]
+        loading = sol.loading(id, side, t)  # type: ignore[arg-type]
+        assert (loading is None) == bool(np.isnan(c["loading"][k]))
+        assert loading is None or loading == c["loading"][k]
+    i_n = sol.current(30, "to", "n")
+    assert i_n is not None
+    assert sol.loading(30, "to", "n") == pytest.approx(abs(i_n) / 270.0, rel=1e-12)
+    assert sol.loading(20, "to", "n") is None
+    n = sol.nodes
+    for k in range(len(n["node"])):
+        got = sol.u_neutral_pu(int(n["node"][k]), str(n["terminal"][k]))  # type: ignore[arg-type]
+        want = n["u_neutral_pu"][k]
+        assert got is not None and (got == want or (np.isnan(got) and np.isnan(want)))
+    assert sol.current(3, "from") is None
+    with pytest.raises(ValueError, match="from or to"):
+        sol.current(30, "form")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="a, b, c or n"):
+        sol.loading(30, "to", "x")  # type: ignore[arg-type]
+
+
 def test_four_wire_refuses_invalid_options() -> None:
     grid = gridflow.load(FEEDER)
     with pytest.raises(gridflow.Error) as e:

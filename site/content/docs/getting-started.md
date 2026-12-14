@@ -119,17 +119,31 @@ The [command line](@/docs/cli.md) guide lists every command and option.
 |---|---|---|
 | nodes | one per node terminal (one per node in a symmetric solve) | node, terminal, voltage (complex V to earth), u (V), u_pu, u_neutral_pu, angle (rad), base (V), energized |
 | branches | lines, links, transformers | id, kind, from, to, p/q at each side (W, var, into the branch), i_from, i_to (A), loading, energized |
-| conductors | one per branch conductor and side | id, side, terminal, current (complex A) |
+| conductors | one per branch conductor and side | id, side, terminal, current (complex A into the branch), loading |
 | appliances | sources, loads, generators, shunts | id, kind, node, p, q (W, var; consumed by loads and shunts, produced by generators and sources), energized, curtailed (W a P(U) control holds back), limited (a control at the end of its characteristic or reducing P) |
 | connections | one per phase connection of an appliance (a third per phase in a symmetric solve) | id, kind, node, terminal, to (a terminal or earth), p, q |
 
 `u_pu` is the voltage magnitude over the node's phase-to-earth base `U_n/√3`. `u_neutral_pu` is the
 phase-to-neutral voltage over the same base, as EN 50160 judges four-wire grids; it equals `u_pu` at
 a node without a neutral and is NaN on the neutral's own row, whose `u` and `u_pu` are how far the
-neutral has risen against earth (`nodes["u"][nodes["terminal"] == "n"].max()`). Loading is
-the largest conductor current over `i_rated_a` for lines, and for transformers the largest
-phase current over the rated current `sn_va/(√3·u_v)` of its side. A solution also reports the method that converged, its
-iterations and the largest voltage change of each iteration.
+neutral has risen against earth (`nodes["u"][nodes["terminal"] == "n"].max()`).
+
+A conductor's loading is its current over `i_rated_a` on a line (the neutral included) and over
+the rated current `sn_va/(√3·u_v)` of its side on a transformer phase; a transformer neutral and a
+link have none. A branch's loading is the largest of its conductors'. A solution also reports the
+method that converged, its iterations and the largest voltage change of each iteration.
+
+One value needs no table: `voltage`, `u_pu` and `u_neutral_pu` take a node and a terminal,
+`current` and `loading` a branch, a side and a conductor. Each lookup takes constant time.
+
+```python
+solution.u_neutral_pu(3, "a")    # phase to neutral, per unit
+solution.current(30, "to", "n")  # complex current in the neutral at the load end, A
+solution.loading(30, "to", "n")  # over i_rated_a; None without a rating
+```
+
+In Rust: `solution.current(30, Side::To, Terminal::N)`. A symmetric solution answers every phase
+(b and c rotated from a) and a neutral without current.
 
 ## When something is wrong
 
