@@ -1198,6 +1198,7 @@ impl<'a> ShortCircuit<'a> {
                 appliances: t.appliances,
                 connections: t.connections,
                 regulators: crate::regulate::RegulatorTable::default(),
+                islands: crate::results::IslandTable::default(),
                 losses: t.losses,
                 lookup: crate::results::Lookup::default(),
             },

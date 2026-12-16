@@ -14,13 +14,13 @@ doctor:
     for tool in cargo rustup just zola cargo-deny uv node; do
         if command -v "$tool" >/dev/null; then echo "ok       $tool"; else echo "missing  $tool"; fi
     done
-    rustup toolchain list | grep -q '^1.85.0' && echo "ok       rust 1.85.0 (MSRV)" || echo "missing  rustup toolchain install 1.85.0"
+    rustup toolchain list | grep -q '^1.88.0' && echo "ok       rust 1.88.0 (MSRV)" || echo "missing  rustup toolchain install 1.88.0"
     rustup toolchain list | grep -q '^nightly' && echo "ok       nightly (docs)" || echo "missing  rustup toolchain install nightly"
     rustup target list --installed | grep -q '^wasm32-wasip1' && echo "ok       wasm32-wasip1" || echo "missing  rustup target add wasm32-wasip1 wasm32-unknown-unknown"
 
 test:
     cargo test --locked
-    cargo +1.85.0 test --locked
+    cargo +1.88.0 test --locked
 
 lint:
     cargo fmt --all -- --check
@@ -40,7 +40,9 @@ wasm:
     CARGO_TARGET_WASM32_WASIP1_RUNNER="node --no-warnings tools/wasi.mjs" cargo test --locked --target wasm32-wasip1 --test portable
 
 # Regenerate the oracle data in tests/data (Power Grid Model, OpenDSS, pandapower) and check
-# its bundled networks and SimBench against pandapower (needs uv).
+# its bundled networks and SimBench against pandapower, and MATPOWER cases against MATPOWER's
+# equations, and CGMES conformity models against their published results when
+# CGMES_CONFORMITY names them (needs uv).
 oracle:
     uv sync -q --project oracle --reinstall-package gridflow
     uv run --project oracle python oracle/generate.py
@@ -57,6 +59,8 @@ oracle:
     uv run --project oracle python oracle/envelopes.py
     uv run --project oracle python oracle/pandapower_nets.py
     uv run --project oracle python oracle/pandapower_check.py
+    uv run --project oracle python oracle/matpower_check.py
+    uv run --project oracle python oracle/cgmes_check.py
 
 # Compare consumed outputs. Only --publish replaces the study in site/data/bench.json.
 bench *args:

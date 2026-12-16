@@ -6,6 +6,8 @@ Power flow for distribution grids in pure Rust. `README.md` describes the produc
 ## Ground rules
 
 - **Breaking changes are fine** until 1.0: hard cuts, a note in `CHANGELOG.md`.
+- **Every release states "Results change: yes" or "no"** in `CHANGELOG.md`, and for yes which
+  results and by how much.
 - **Some working directories are gitignored** (design notes, specifications, feedback
   files). Nothing published may point into them.
 - **Docs and comments state current truth only.** History goes in `CHANGELOG.md`.
@@ -18,7 +20,7 @@ Power flow for distribution grids in pure Rust. `README.md` describes the produc
 
 ## Invariants
 
-- `unsafe_code` forbidden, MSRV 1.85; gridflow is MIT OR Apache-2.0, every dependency MIT or
+- `unsafe_code` forbidden, MSRV 1.88; gridflow is MIT OR Apache-2.0, every dependency MIT or
   Apache-2.0, Unicode-3.0 at build time only (`deny.toml` enforces it).
 - A result is either converged within the stated tolerance or an error that says why;
   never a silent best effort.

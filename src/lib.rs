@@ -34,6 +34,9 @@
 
 mod batch;
 mod carson;
+#[cfg(feature = "cim")]
+mod cgmes;
+mod check;
 mod contingency;
 mod dense;
 mod distance;
@@ -57,6 +60,7 @@ mod ldlt;
 mod limits;
 mod lu;
 mod math;
+mod matpower;
 pub mod model;
 mod network;
 pub mod pandapower;
@@ -79,7 +83,7 @@ pub use batch::{BatchChunks, BatchSolution};
 pub use contingency::{ContingencyOptions, ContingencyTable};
 pub use envelope::{EnvelopeOptions, EnvelopeTable};
 pub use error::{Attempt, Error, ImportProblem, NotConverged, Problem, SolveMethod, StopReason};
-pub use estimate::{Estimate, MeasurementTable, Quantity};
+pub use estimate::{BadData, Estimate, MeasurementTable, Observability, Quantity, TapTable};
 pub use four_wire::FourWire;
 pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
 pub use import::{Assumption, Imported, Name};
@@ -91,7 +95,7 @@ pub use num_complex::Complex64;
 pub use regulate::{RegulatorState, RegulatorTable};
 pub use results::{
     ApplianceTable, BatchFlows, BatchLoadings, BatchNodes, BatchVoltages, BranchTable, ConductorTable,
-    ConnectionTable, NodeTable, Solution,
+    ConnectionTable, IslandTable, NodeTable, Solution,
 };
 pub use sensitivity::{Sensitivities, SensitivityOptions, SitePhase};
 pub use short_circuit::{
@@ -271,8 +275,23 @@ impl Grid {
         limits: &Limits,
     ) -> Result<Grid, Error> {
         Limits::check("elements", limits.elements, model.element_count())?;
-        let problems = validate::validate(&model);
+        let mut problems = validate::validate(&model);
         if !problems.is_empty() {
+            // An imported grid's ids are gridflow's: name the rows they come from (names are
+            // sorted by id).
+            for p in &mut problems {
+                let Some(id) = p.id else { continue };
+                let first = names.partition_point(|n| n.id < id);
+                let rows: Vec<String> = names
+                    .iter()
+                    .skip(first)
+                    .take_while(|n| n.id == id)
+                    .map(|n| format!("{} {}", n.table, n.name))
+                    .collect();
+                if !rows.is_empty() {
+                    p.message = format!("{} ({})", p.message, rows.join(", "));
+                }
+            }
             return Err(Error::Invalid(problems));
         }
         let topology = Topology::new(&model);
@@ -357,6 +376,88 @@ impl Grid {
     ) -> Result<Grid, Error> {
         let net = pandapower::Network::from_json(text, limits)?;
         Grid::from_import(net.to_model(options)?, limits)
+    }
+
+    /// Read a MATPOWER case from the text of its `.m` file (versions 1 and 2). Node ids are bus
+    /// numbers; branches and generators are named by their row from 1 (`grid.id("branch", "7")`),
+    /// loads and shunts by their bus. The mapping is described in the
+    /// [MATPOWER guide](https://hupe1980.github.io/gridflow/docs/matpower/).
+    ///
+    /// ```
+    /// use gridflow::{Grid, Options, Terminal};
+    ///
+    /// let text = "function mpc = two
+    /// mpc.version = '2';
+    /// mpc.baseMVA = 100;
+    /// mpc.bus = [1 3 0 0 0 0 1 1 0 110 1 1.1 0.9; 2 1 50 10 0 0 1 1 0 110 1 1.1 0.9];
+    /// mpc.gen = [1 0 0 300 -300 1.02 100 1 300 0];
+    /// mpc.branch = [1 2 0.01 0.05 0.02 100 100 100 0 0 1 -360 360];
+    /// ";
+    /// let grid = Grid::from_matpower(text)?;
+    /// let solution = grid.solve(&Options::default())?;
+    /// assert!(solution.u_pu(2, Terminal::A).unwrap() < 1.02);
+    /// assert!(grid.id("branch", "1").is_some());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`Error::Limit`]; [`Error::Parse`] for text that is no case; [`Error::Import`] listing
+    /// every short row, non-finite value, unknown bus and negative impedance by table and row;
+    /// the errors of [`Grid::new`].
+    pub fn from_matpower(text: &str) -> Result<Grid, Error> {
+        Grid::from_matpower_with(text, &pandapower::Options::default(), &Limits::default())
+    }
+
+    /// Read a MATPOWER case with reactive limits (`enforce_q_lims`, MATPOWER's
+    /// `ENFORCE_Q_LIMS`), under the given limits.
+    ///
+    /// # Errors
+    /// As [`Grid::from_matpower`].
+    pub fn from_matpower_with(
+        text: &str,
+        options: &pandapower::Options,
+        limits: &Limits,
+    ) -> Result<Grid, Error> {
+        Grid::from_import(matpower::imported(text, *options, limits)?, limits)
+    }
+
+    /// Read a CGMES model (IEC CIM, CGMES 2.4.15 or 3.0) from the texts of its CIM/XML
+    /// documents: equipment (EQ), steady-state hypothesis (SSH), topology (TP), state
+    /// variables (SV) and the boundary set, given together. Elements are named by mRID in a
+    /// table named after their CIM class; [`Grid::assumptions`] lists the choices the import
+    /// made (the slack of an island without reference priority, steps held under control). See
+    /// the [CGMES guide](https://hupe1980.github.io/gridflow/docs/cgmes/).
+    ///
+    /// ```no_run
+    /// use gridflow::{Grid, Options};
+    /// let eq = std::fs::read_to_string("model_EQ.xml")?;
+    /// let ssh = std::fs::read_to_string("model_SSH.xml")?;
+    /// let grid = Grid::from_cgmes(&[&eq, &ssh])?;
+    /// let line = grid.id("ACLineSegment", "17086487-56ba-4979-b8de-064025a6b4da");
+    /// let solution = grid.solve(&Options::default())?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`Error::Limit`]; [`Error::Parse`] for text that is no CIM/XML or documents of two
+    /// versions; [`Error::Import`] listing every element the import cannot map by class, name
+    /// and mRID; the errors of [`Grid::new`].
+    #[cfg(feature = "cim")]
+    pub fn from_cgmes(documents: &[&str]) -> Result<Grid, Error> {
+        Grid::from_cgmes_with(documents, &pandapower::Options::default(), &Limits::default())
+    }
+
+    /// Read a CGMES model with reactive limits (`enforce_q_lims`), under the given limits.
+    ///
+    /// # Errors
+    /// As [`Grid::from_cgmes`].
+    #[cfg(feature = "cim")]
+    pub fn from_cgmes_with(
+        documents: &[&str],
+        options: &pandapower::Options,
+        limits: &Limits,
+    ) -> Result<Grid, Error> {
+        Grid::from_import(cgmes::imported(documents, *options, limits)?, limits)
     }
 
     /// Read a SimBench grid from pairs of a table's name and the text of its CSV file, such as
@@ -455,17 +556,117 @@ impl Grid {
         options.check()?;
         let symmetry = self.estimation_symmetry(options.symmetry);
         let est = self.estimator(symmetry)?;
+        self.estimate_on(&self.inner.model, &est, symmetry, options)
+    }
+
+    /// Estimate the state together with the tap positions of `transformers` (`None`: every
+    /// transformer whose tap can be estimated), whose given positions become priors with half
+    /// the tap's range as standard deviation (at least one step). Each tap is a continuous
+    /// unknown within its range, rounded to the nearest step (Stieners, Numair & Vanin 2026,
+    /// arXiv 2612.06052, §2.2.2); [`Estimate::taps`] reports the continuous estimate, its
+    /// standard deviation and whether the measurements determine it, and the other tables
+    /// are the estimate at the rounded positions (an undetermined tap keeps its given one).
+    ///
+    /// Two-winding transformers with an in-phase tap qualify; phase shifters, zigzag windings,
+    /// transformers open on a side and those whose own power or current is measured do not,
+    /// and `None` skips them.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] naming each transformer of `transformers` that does not qualify and
+    /// why (`unknown_transformer`, `no_tap`, `phase_shifter`, `zigzag`, `measured_flow`,
+    /// `open_side`); the errors of [`Grid::estimate`].
+    pub fn estimate_taps(&self, transformers: Option<&[Id]>, options: &Options) -> Result<Estimate, Error> {
+        options.check()?;
+        let symmetry = self.estimation_symmetry(options.symmetry);
+        let mode = Grid::estimation_mode(symmetry);
         let model = &self.inner.model;
+        let est = estimate::Estimator::with_taps(model, &self.inner.topology, mode, transformers)?;
         let case = Case::base(&est.prep.network, model);
         let values = est.values(model, &case, options.pseudo_sigma, &|_| (f64::NAN, f64::NAN));
         let out = est.run(model, &case, &values, options)?;
-        let solution = self.solution(
+        let sigmas = est.tap_sigmas(&out.x, &values)?;
+        let mut table = TapTable::default();
+        let mut rounded = model.clone();
+        for (t, sigma) in est.taps().iter().zip(sigmas) {
+            let p = out.x[t.var];
+            let observable = sigma < t.prior / 2.0;
+            let position = if observable { p.round().clamp(t.low, t.high) } else { t.given };
+            table.id.push(t.id);
+            table.given.push(t.given as i32);
+            table.estimated.push(p);
+            table.sigma.push(sigma);
+            table.observable.push(observable);
+            table.at_limit.push(p <= t.low + 1e-6 || p >= t.high - 1e-6);
+            table.position.push(position as i32);
+            if let Some(tap) = rounded.transformers[t.transformer].tap.as_mut() {
+                tap.pos = position as i32;
+            }
+        }
+        let mut estimate = if table.position == table.given {
+            self.estimate(options)?
+        } else {
+            let est = Arc::new(estimate::Estimator::new(&rounded, &self.inner.topology, mode)?);
+            self.estimate_on(&rounded, &est, symmetry, options)?
+        };
+        estimate.taps = table;
+        Ok(estimate)
+    }
+
+    /// What the grid's measurements leave undetermined, without estimating: sources whose
+    /// voltage they do not determine, and the taps of `transformers` (as in
+    /// [`Grid::estimate_taps`]; `Some(&[])` for none) they do not determine. Judged from the
+    /// estimate's covariance at its starting point (Schweppe & Wildes 1970).
+    ///
+    /// # Errors
+    /// As [`Grid::estimate_taps`], but an undetermined source is reported, not an error.
+    pub fn observability(
+        &self,
+        transformers: Option<&[Id]>,
+        options: &Options,
+    ) -> Result<Observability, Error> {
+        options.check()?;
+        let symmetry = self.estimation_symmetry(options.symmetry);
+        let mode = Grid::estimation_mode(symmetry);
+        let model = &self.inner.model;
+        let est = estimate::Estimator::with_taps(model, &self.inner.topology, mode, transformers)?;
+        let case = Case::base(&est.prep.network, model);
+        let values = est.values(model, &case, options.pseudo_sigma, &|_| (f64::NAN, f64::NAN));
+        let (sources, sigmas) = est.observability(&case, &values, options)?;
+        let taps = est
+            .taps()
+            .iter()
+            .zip(sigmas)
+            .filter(|(t, s)| s.is_nan() || *s >= t.prior / 2.0)
+            .map(|(t, _)| t.id)
+            .collect();
+        Ok(Observability { sources, taps })
+    }
+
+    fn estimation_mode(symmetry: Symmetry) -> Mode {
+        if symmetry == Symmetry::Asymmetric { Mode::Asymmetric } else { Mode::Symmetric }
+    }
+
+    /// The estimate of `model` (this grid's, or with other tap positions) by `est`.
+    fn estimate_on(
+        &self,
+        model: &Model,
+        est: &Arc<estimate::Estimator>,
+        symmetry: Symmetry,
+        options: &Options,
+    ) -> Result<Estimate, Error> {
+        let case = Case::base(&est.prep.network, model);
+        let values = est.values(model, &case, options.pseudo_sigma, &|_| (f64::NAN, f64::NAN));
+        let out = est.run(model, &case, &values, options)?;
+        let solution = Grid::solution_on(
+            model,
+            &self.inner.topology,
             &est.prep,
             &out.case,
             symmetry,
             options.tolerance,
             out.converged,
             RegulatorTable::default(),
+            &[],
         );
         Ok(Estimate {
             solution,
@@ -474,6 +675,7 @@ impl Grid {
             measurements: OnceLock::new(),
             objective: out.objective,
             degrees_of_freedom: out.degrees_of_freedom,
+            taps: TapTable::default(),
         })
     }
 
@@ -741,12 +943,14 @@ impl Grid {
             tolerance,
             c,
             regulators,
+            &[],
         )
     }
 
-    /// The solution of a converged state of `prep`, built from `model` and `topology`.
+    /// The solution of a converged state of `prep`, built from `model` and `topology`;
+    /// `unchecked` marks the free pins the island table leaves out.
     #[allow(clippy::too_many_arguments)]
-    fn solution_on(
+    pub(crate) fn solution_on(
         model: &Model,
         topology: &Topology,
         prep: &Prepared,
@@ -755,8 +959,10 @@ impl Grid {
         tolerance: f64,
         c: solve::Converged,
         regulators: RegulatorTable,
+        unchecked: &[bool],
     ) -> Solution {
         let t = results::tables(&prep.network, model, topology, case, &c.v);
+        let islands = check::islands(&prep.network, model, topology, &t.balance, unchecked);
         Solution {
             symmetry,
             method: c.method,
@@ -769,6 +975,7 @@ impl Grid {
             appliances: t.appliances,
             connections: t.connections,
             regulators,
+            islands,
             losses: t.losses,
             lookup: results::Lookup::default(),
         }

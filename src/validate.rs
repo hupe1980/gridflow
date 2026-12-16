@@ -446,17 +446,17 @@ pub(crate) fn validate(model: &Model) -> Vec<Problem> {
 
     for s in &model.sources {
         let k = K::Source;
-        if let Some(node) = c.node(&nodes, k, s.id, "node", s.node) {
-            if !has_phases(node) {
-                c.push(
-                    k,
-                    Some(s.id),
-                    Some("node"),
-                    "missing_phase",
-                    format!("node {} lacks a phase terminal", node.id),
-                    "connect sources to nodes with terminals a, b, c",
-                );
-            }
+        if let Some(node) = c.node(&nodes, k, s.id, "node", s.node)
+            && !has_phases(node)
+        {
+            c.push(
+                k,
+                Some(s.id),
+                Some("node"),
+                "missing_phase",
+                format!("node {} lacks a phase terminal", node.id),
+                "connect sources to nodes with terminals a, b, c",
+            );
         }
         c.positive(k, s.id, "u_ref_pu", s.u_ref_pu);
         c.finite(k, s.id, "angle_rad", s.angle_rad);
@@ -769,6 +769,9 @@ fn sensors(model: &Model) -> Vec<(K, Id)> {
     out
 }
 
+/// How far apart the rated voltages at the ends of a line may be, relative to the larger.
+const LINE_CLASS: f64 = 0.1;
+
 fn same_voltage(a: &Node, b: &Node) -> bool {
     (a.u_rated.0 - b.u_rated.0).abs() <= 1e-9 * a.u_rated.0.abs().max(b.u_rated.0.abs())
 }
@@ -882,17 +885,22 @@ fn line(c: &mut Check, nodes: &HashMap<Id, &Node>, l: &Line) {
             "connect two different nodes",
         );
     }
-    if let (Some(a), Some(b)) = (a, b) {
-        if !same_voltage(a, b) {
-            c.push(
-                k,
-                Some(l.id),
-                None,
-                "voltage_mismatch",
-                format!("nodes {} and {} have different rated voltages", a.id, b.id),
-                "lines connect nodes of equal rated voltage; use a transformer between voltage levels",
-            );
-        }
+    // Within one voltage class (IEC 60038 lists 220 and 225 kV, 380 and 400 kV) a line joins
+    // nodes continuous in volts; further apart a transformer is missing.
+    if let (Some(a), Some(b)) = (a, b)
+        && (a.u_rated.0 - b.u_rated.0).abs() > LINE_CLASS * a.u_rated.0.max(b.u_rated.0)
+    {
+        c.push(
+            k,
+            Some(l.id),
+            None,
+            "voltage_mismatch",
+            format!(
+                "nodes {} and {} have rated voltages {} V and {} V, more than 10 % apart",
+                a.id, b.id, a.u_rated.0, b.u_rated.0
+            ),
+            "lines connect nodes of one voltage class; use a transformer between voltage levels",
+        );
     }
     if let Some(length) = l.length {
         c.non_negative(k, l.id, "length_m", length.0);
@@ -1048,17 +1056,17 @@ fn appliance(c: &mut Check, nodes: &HashMap<Id, &Node>, kind: K, l: &Load) {
             "list some of a, b, c once each",
         );
     }
-    if let Some(n) = node {
-        if let Some(t) = phases.iter().find(|t| !n.terminals.contains(t)) {
-            c.push(
-                kind,
-                Some(l.id),
-                Some("phases"),
-                "unknown_terminal",
-                format!("node {} has no terminal {t}", n.id),
-                "connect to phases the node has",
-            );
-        }
+    if let Some(n) = node
+        && let Some(t) = phases.iter().find(|t| !n.terminals.contains(t))
+    {
+        c.push(
+            kind,
+            Some(l.id),
+            Some("phases"),
+            "unknown_terminal",
+            format!("node {} has no terminal {t}", n.id),
+            "connect to phases the node has",
+        );
     }
     let count = match l.connection {
         Connection::Wye => phases.len(),
@@ -1101,6 +1109,19 @@ fn appliance(c: &mut Check, nodes: &HashMap<Id, &Node>, kind: K, l: &Load) {
         }
     }
     control(c, kind, l);
+    if let Some(Control::Voltage { node: Some(held), .. }) = l.control
+        && let Some(n) = c.node(nodes, kind, l.id, "control", held)
+        && !phases.iter().all(|t| n.terminals.contains(t))
+    {
+        c.push(
+            kind,
+            Some(l.id),
+            Some("control"),
+            "missing_terminal",
+            format!("holds node {held}, which lacks a terminal it is connected to at its own node"),
+            "hold a node with the generator's phases, or connect it to fewer phases",
+        );
+    }
     short_circuit(c, kind, l, &phases);
     storage(c, kind, l);
 }
@@ -1237,6 +1258,43 @@ fn set_points(c: &mut Check, model: &Model) {
 }
 
 /// Two generators at one connection point with different set points.
+/// Two generators that hold one node's voltage from different connection points: the node
+/// would have two equations for one voltage.
+pub(crate) fn shared_hold(id: Id, node: Id, other: Id) -> Problem {
+    Problem::new(
+        K::Generator,
+        Some(id),
+        Some("control"),
+        "shared_hold",
+        format!("holds node {node}, which generator {other} holds from another connection point"),
+        "let one generator hold the node, or connect both at the same node and hold it from there",
+    )
+}
+
+/// A generator that holds a node outside its own island.
+pub(crate) fn held_elsewhere(id: Id, node: Id) -> Problem {
+    Problem::new(
+        K::Generator,
+        Some(id),
+        Some("control"),
+        "held_elsewhere",
+        format!("holds node {node}, which is not energized in its island"),
+        "hold a node its own grid reaches, or turn the control off",
+    )
+}
+
+/// Generators at one connection point that hold its voltage with different slopes.
+pub(crate) fn conflicting_slopes(id: Id, other: Id) -> Problem {
+    Problem::new(
+        K::Generator,
+        Some(id),
+        Some("control"),
+        "conflicting_slopes",
+        format!("holds the voltage with another slope than generator {other} at the same connection"),
+        "give generators at one node the same slope_v_per_var",
+    )
+}
+
 pub(crate) fn conflict(id: Id, u: f64, other: Id, other_u: f64) -> Problem {
     Problem::new(
         K::Generator,
@@ -1250,17 +1308,18 @@ pub(crate) fn conflict(id: Id, u: f64, other: Id, other_u: f64) -> Problem {
 
 /// A generator's control and rated power (EN 50549-1:2019, §4.7.2 and §4.7.3).
 fn control(c: &mut Check, kind: K, l: &Load) {
-    if let Some(sn) = l.sn {
-        if c.finite(kind, l.id, "sn_va", sn.0) && sn.0 <= 0.0 {
-            c.push(
-                kind,
-                Some(l.id),
-                Some("sn_va"),
-                "not_positive",
-                format!("sn_va {} is not positive", sn.0),
-                "give the inverter's rated apparent power in VA",
-            );
-        }
+    if let Some(sn) = l.sn
+        && c.finite(kind, l.id, "sn_va", sn.0)
+        && sn.0 <= 0.0
+    {
+        c.push(
+            kind,
+            Some(l.id),
+            Some("sn_va"),
+            "not_positive",
+            format!("sn_va {} is not positive", sn.0),
+            "give the inverter's rated apparent power in VA",
+        );
     }
     let Some(control) = &l.control else { return };
     let mut bad = |rule: &'static str, message: String, fix: &str| {
@@ -1353,12 +1412,19 @@ fn control(c: &mut Check, kind: K, l: &Load) {
                 }
             }
         }
-        Control::Voltage { u_pu, q_min_var, q_max_var } => {
+        Control::Voltage { u_pu, q_min_var, q_max_var, slope_v_per_var, .. } => {
             if !(u_pu.is_finite() && *u_pu > 0.0) {
                 bad(
                     "not_positive",
                     format!("u_pu {u_pu} is not a positive number"),
                     "give the set point in per unit, e.g. 1.0",
+                );
+            }
+            if slope_v_per_var.is_some_and(|s| !(s.is_finite() && s >= 0.0)) {
+                bad(
+                    "out_of_range",
+                    "slope_v_per_var is not a finite non-negative number".to_string(),
+                    "give the voltage drop per var produced, e.g. 1.6e-5 for 0.016 kV/Mvar",
                 );
             }
             if q_min_var.iter().chain(q_max_var).any(|q| !q.is_finite()) {

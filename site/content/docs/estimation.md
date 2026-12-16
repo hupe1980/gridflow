@@ -1,6 +1,6 @@
 +++
 title = "State estimation"
-description = "Estimate voltages, currents and loads of a distribution grid from smart meters, feeder and transformer measurements, with bad-data detection."
+description = "Estimate voltages, loads and unmetered transformer taps of a distribution grid from smart-meter and feeder measurements, with observability and bad-data tests."
 weight = 45
 
 [extra]
@@ -65,13 +65,52 @@ holds a voltage has no schedule for its reactive power, so it needs a power meas
 with `q_var`; without one the estimate is refused. The source's
 voltage magnitude is estimated, and its angle is the reference.
 
+## Tap positions
+
+MV/LV transformers rarely report their tap. A wrong tap shifts every voltage behind it by a
+step, often 2.5 %, more than any meter error. `Grid::estimate_taps` estimates the taps
+together with the state:
+
+```rust
+let estimate = grid.estimate_taps(None, &Options::default())?;   // or Some(&[20, 21])
+let taps = estimate.taps();      // id, given, estimated, sigma, observable, at_limit, position
+```
+
+```python
+estimate = grid.estimate(taps=True)     # or taps=[20, 21]
+estimate.taps.to_pandas()
+```
+
+Each tap is a continuous unknown within its range, starting from its given position with
+half the range as uncertainty. It is rounded to the nearest step, and the estimate's tables
+are the state at the rounded positions. A tap is `observable` when the measurements shrink
+its uncertainty below half of that; otherwise, for example with no meter behind the
+transformer or with two transformers in parallel, it keeps its given position. A tap
+estimated past its range stops at the limit with `at_limit`.
+
+Two-winding transformers with an in-phase tap qualify. Phase shifters, zigzag windings,
+transformers open on a side and transformers whose own power or current is measured do
+not: naming one is refused with the reason, and `None` skips them. On a synthetic feeder
+with 3,333 MV/LV transformers and smart meters at every LV node (1 V, 2 %), all but one tap
+round to the true position; the estimate takes 60 ms (a first estimate at given taps: 15 ms).
+
 ## Bad data
 
 The objective `J` is the weighted sum of squared residuals. Without bad data it follows a
 χ² distribution with as many degrees of freedom as the measurements are redundant. The
-**normalized residual** of a measurement is its residual over the standard deviation of that residual.
-The largest one above about 3 points to the bad measurement (`MeasurementTable::worst`).
-A measurement that no other measurement can check (a critical one) has none: NaN.
+**normalized residual** of a measurement is its residual over the standard deviation of that
+residual. The largest one above about 3 points to the bad measurement. A measurement that no
+other measurement can check (a critical one) has none: NaN.
+
+`Estimate::bad_data(confidence)` runs both tests and removes nothing: it returns `J`, the χ²
+threshold at that confidence, whether `J` exceeds it, and the row with the largest
+normalized residual. Drop the measurement you judge bad and estimate again.
+
+```python
+test = estimate.bad_data(0.99)
+if test["detected"]:
+    print(estimate.measurements["id"][test["worst"]], test["normalized"])
+```
 
 ## Observability
 
@@ -81,6 +120,13 @@ one source, one voltage and the schedules of unmetered loads make every grid obs
 the more is metered, the closer the estimate. With several sources, each source's voltage
 needs a voltage measured near it or its power; otherwise the error names the sources left
 undetermined.
+
+`Grid::observability` answers the same question without estimating: the sources and the
+taps the measurements do not determine.
+
+```python
+grid.observability()          # {"sources": [], "taps": [21]}
+```
 
 ## Time series
 

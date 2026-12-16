@@ -771,6 +771,7 @@ impl BatchSolution {
             self.tolerance,
             converged,
             regulators,
+            &[],
         ))
     }
 

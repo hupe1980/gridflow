@@ -40,70 +40,105 @@ pub(crate) struct Member {
     pub limits: [f64; 2],
     /// Its place in [`crate::solve::Case::set`].
     pub slot: usize,
+    /// Voltage drop per reactive power of the hold (per unit of voltage per per-unit power
+    /// per connection).
+    pub slope: f64,
 }
 
 /// The generators that hold the voltage at one connection point.
 #[derive(Clone, Debug)]
 pub(crate) struct Hold {
     pub members: Vec<Member>,
+    /// The same connections at the node whose voltage they hold, when not their own.
+    pub sense: Vec<Injection>,
 }
 
 /// A hold in one case: the members that are on, as one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Target {
     set: f64,
+    /// Voltage drop per reactive power `s`: the voltage held is `set − s·q`.
+    slope: f64,
     limits: [f64; 2],
     /// `γ`: reactive power per per-unit voltage.
     gain: f64,
 }
 
 impl Target {
-    /// The equation `φ` and whether it is the voltage's (not a limit's) at `q` and `u`.
+    /// The equation `φ` and whether it is the voltage's (not a limit's) at `q` and `u`. With a
+    /// slope the voltage piece is `u − set + s·q`, the static characteristic of a static var
+    /// compensator (Kundur 1994, §11.2.2, Figure 11.38).
     fn equation(&self, q: f64, u: f64) -> (f64, bool) {
         let [lo, hi] = self.limits;
-        let wanted = q - self.gain * (u - self.set);
+        let off = u - self.set + self.slope * q;
+        let wanted = q - self.gain * off;
         if wanted >= hi {
             (q - hi, false)
         } else if wanted <= lo {
             (q - lo, false)
         } else {
-            (self.gain * (u - self.set), true)
+            (self.gain * off, true)
         }
     }
 }
+
+/// A hold's connections and the node it holds, if not its own.
+type Key = (Vec<(Pin, Pin)>, Option<Id>);
 
 /// Collects the holds of a network.
 #[derive(Default)]
 pub(crate) struct Collector {
     pub holds: Vec<Hold>,
-    /// The hold at a connection point.
-    at: HashMap<Vec<(Pin, Pin)>, usize>,
+    /// The hold at a connection point and the node it holds (`None`: its own).
+    at: HashMap<Key, usize>,
+    /// The first generator that holds each node: its hold, and whether from another node.
+    held: HashMap<Id, (usize, Id, bool)>,
     members: usize,
 }
 
 impl Collector {
-    /// Add the generator `l`, which holds `set`, with its injections `own`.
+    /// Add the generator `l`, which holds `set`, with its injections `own` and, when it holds
+    /// another node, the same connections there (`sense`). A problem when another generator
+    /// already holds that node, at another connection point or from another node.
+    #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
         injections: &[Injection],
         l: &Load,
         set: f64,
         own: core::ops::Range<usize>,
+        sense: Vec<Injection>,
+        u_rated: f64,
         appliance: usize,
         per_phase: bool,
-    ) {
-        let Some(Control::Voltage { q_min_var, q_max_var, .. }) = l.control else { return };
+    ) -> Option<crate::error::Problem> {
+        let Some(Control::Voltage { q_min_var, q_max_var, node, slope_v_per_var, .. }) = l.control else {
+            return None;
+        };
         let count = if per_phase { 3 } else { own.len().max(1) } as f64;
+        // `Δu = slope·Q/U_n` with `Q = q·S_BASE·count`.
+        let slope = slope_v_per_var.map_or(0.0, |s| s * S_BASE * count / u_rated);
         let limit = |q: Option<f64>, open: f64| q.map_or(open, |q| q / S_BASE / count);
         let limits = [limit(q_min_var, f64::NEG_INFINITY), limit(q_max_var, f64::INFINITY)];
         let pins = injections.get(own.clone()).unwrap_or_default().iter().map(|i| (i.from, i.to)).collect();
-        let member = Member { id: l.id, appliance, injections: own, set, limits, slot: self.members };
+        let member = Member { id: l.id, appliance, injections: own, set, limits, slot: self.members, slope };
         self.members += 1;
+        let remote = node.filter(|&n| n != l.node);
         let next = self.holds.len();
-        match self.holds.get_mut(*self.at.entry(pins).or_insert(next)) {
-            Some(hold) => hold.members.push(member),
-            None => self.holds.push(Hold { members: vec![member] }),
+        let at = *self.at.entry((pins, remote)).or_insert(next);
+        let (first, other, from_afar) =
+            *self.held.entry(remote.unwrap_or(l.node)).or_insert((at, l.id, remote.is_some()));
+        if first != at && (from_afar || remote.is_some()) {
+            return Some(crate::validate::shared_hold(l.id, remote.unwrap_or(l.node), other));
         }
+        match self.holds.get_mut(at) {
+            Some(hold) => hold.members.push(member),
+            None => self.holds.push(Hold {
+                members: vec![member],
+                sense: if remote.is_some() { sense } else { Vec::new() },
+            }),
+        }
+        None
     }
 }
 
@@ -117,10 +152,15 @@ impl Hold {
         self.members.iter().filter(|m| status.get(m.appliance).copied().unwrap_or(false))
     }
 
-    /// The mean voltage over the connections.
+    /// The connections whose voltage it holds: its own, or the same at another node.
+    fn sensed<'a>(&'a self, net: &'a Network) -> &'a [Injection] {
+        if self.sense.is_empty() { self.connections(net) } else { &self.sense }
+    }
+
+    /// The mean voltage over the connections it holds.
     fn voltage(&self, net: &Network, v: &[C], fixed: &[C]) -> f64 {
-        let own = self.connections(net);
-        own.iter().map(|i| math::abs(across(i, v, fixed)) / i.vn).sum::<f64>() / own.len().max(1) as f64
+        let held = self.sensed(net);
+        held.iter().map(|i| math::abs(across(i, v, fixed)) / i.vn).sum::<f64>() / held.len().max(1) as f64
     }
 }
 
@@ -154,16 +194,19 @@ pub(crate) fn targets(net: &Network, set: &[f64], on: &[bool]) -> Result<Vec<Tar
     for hold in &net.holds {
         let own = hold.connections(net);
         let admittance: f64 = own.iter().flat_map(signed_pins).map(|(p, _)| math::abs(diagonal[p])).sum();
-        let mut target =
-            Target { set: 1.0, limits: [0.0, 0.0], gain: (admittance / own.len().max(1) as f64).max(1e-6) };
-        let mut first: Option<(Id, f64)> = None;
+        let gain = (admittance / own.len().max(1) as f64).max(1e-6);
+        let mut target = Target { set: 1.0, slope: 0.0, limits: [0.0, 0.0], gain };
+        let mut first: Option<(Id, f64, f64)> = None;
         for m in hold.on(on) {
             let u = set.get(m.slot).copied().unwrap_or(m.set);
-            let (id, agreed) = *first.get_or_insert((m.id, u));
+            let (id, agreed, slope) = *first.get_or_insert((m.id, u, m.slope));
             if u.total_cmp(&agreed).is_ne() {
                 problems.push(crate::validate::conflict(m.id, u, id, agreed));
             }
-            target.set = agreed;
+            if m.slope.total_cmp(&slope).is_ne() {
+                problems.push(crate::validate::conflicting_slopes(m.id, id));
+            }
+            (target.set, target.slope) = (agreed, slope);
             target.limits[0] += m.limits[0];
             target.limits[1] += m.limits[1];
         }
@@ -210,11 +253,11 @@ pub(crate) fn flat(pins: &Pins<'_>) -> Vec<C> {
     let mut angle: Vec<Option<f64>> = vec![None; topology.count];
     let mut queue = VecDeque::new();
     for s in model.sources.iter().filter(|s| s.status) {
-        if let Some(t) = of(s.node) {
-            if angle[t].is_none() {
-                angle[t] = Some(s.angle_rad);
-                queue.push_back(t);
-            }
+        if let Some(t) = of(s.node)
+            && angle[t].is_none()
+        {
+            angle[t] = Some(s.angle_rad);
+            queue.push_back(t);
         }
     }
     while let Some(t) = queue.pop_front() {
@@ -259,6 +302,19 @@ pub(crate) fn clamp(targets: &[Target], x: &mut [C], n: usize) {
     }
 }
 
+/// The generators that are on in holds on the limit piece of their equation at the state `x`.
+pub(crate) fn at_limit(net: &Network, targets: &[Target], on: &[bool], x: &[C], fixed: &[C]) -> Vec<Id> {
+    let n = net.free_base.len();
+    let mut out = Vec::new();
+    for (g, (hold, target)) in net.holds.iter().zip(targets).enumerate() {
+        let q = x.get(n + g).map_or(0.0, |q| q.re);
+        if !target.equation(q, hold.voltage(net, x, fixed)).1 {
+            out.extend(hold.on(on).map(|m| m.id));
+        }
+    }
+    out
+}
+
 /// `value` of hold `g` in per unit of voltage.
 pub(crate) fn as_voltage(targets: &[Target], g: usize, value: f64) -> f64 {
     targets.get(g).map_or(0.0, |t| value.abs() / t.gain)
@@ -278,7 +334,17 @@ fn shares(q: f64, limits: &[[f64; 2]]) -> Vec<f64> {
         (None, None) => (0.0, limits.len()),
     };
     let level = if moving == 0 { from } else { from + (q - sum(from)) / moving as f64 };
-    limits.iter().map(|l| level.clamp(l[0], l[1])).collect()
+    let mut out: Vec<f64> = limits.iter().map(|l| level.clamp(l[0], l[1])).collect();
+    // Beyond every limit, as in a solve without limits: the rest in equal parts, so the
+    // shares always add up to `q`.
+    let [low, high] = [0, 1].map(|k| limits.iter().map(|l| l[k]).sum::<f64>());
+    if !limits.is_empty() && !(low..=high).contains(&q) {
+        let rest = (q - out.iter().sum::<f64>()) / limits.len() as f64;
+        for x in &mut out {
+            *x += rest;
+        }
+    }
+    out
 }
 
 /// Write the reactive powers of the state `x` into the injection powers `s`, shared among
@@ -315,8 +381,15 @@ pub(crate) fn pattern(net: &Network, out: &mut Vec<(usize, usize)>) {
     let n = net.free_base.len();
     for (g, hold) in net.holds.iter().enumerate() {
         let at = 2 * n + g;
+        let local = hold.sense.is_empty();
         for (p, _) in hold.connections(net).iter().flat_map(signed_pins) {
-            out.extend([(2 * p, at), (2 * p + 1, at), (at, 2 * p), (at, 2 * p + 1)]);
+            out.extend([(2 * p, at), (2 * p + 1, at)]);
+            if local {
+                out.extend([(at, 2 * p), (at, 2 * p + 1)]);
+            }
+        }
+        for (p, _) in hold.sense.iter().flat_map(signed_pins) {
+            out.extend([(at, 2 * p), (at, 2 * p + 1)]);
         }
         out.push((at, at));
     }
@@ -325,28 +398,38 @@ pub(crate) fn pattern(net: &Network, out: &mut Vec<(usize, usize)>) {
 /// The values of [`pattern`] at the state `x`.
 ///
 /// A connection carries `I = conj(s)/ū` with `conj(s) = −P + jQ`, so `∂I/∂Q = j/ū`; the
-/// voltage equation has `∂U/∂(Re u_k, Im u_k) = (Re u_k, Im u_k)/(m·u_n,k·|u_k|)`.
+/// voltage equation has `∂U/∂(Re u_k, Im u_k) = (Re u_k, Im u_k)/(m·u_n,k·|u_k|)` over the `m`
+/// connections it holds.
 pub(crate) fn values(net: &Network, targets: &[Target], x: &[C], fixed: &[C], out: &mut Vec<f64>) {
     let n = net.free_base.len();
     for (g, (hold, target)) in net.holds.iter().zip(targets).enumerate() {
-        let own = hold.connections(net);
-        let m = own.len().max(1) as f64;
+        let m = hold.sensed(net).len().max(1) as f64;
         let q = x.get(n + g).map_or(0.0, |q| q.re);
         let (_, holding) = target.equation(q, hold.voltage(net, x, fixed));
-        for i in own {
+        let du = |i: &Injection| {
             let u = across(i, x, fixed);
             let r = math::abs(u);
-            let (di, du) = if r == 0.0 {
-                (C::new(0.0, 0.0), C::new(0.0, 0.0))
-            } else {
-                (C::new(0.0, 1.0) / u.conj(), u / (r * m * i.vn) * target.gain)
-            };
-            let du = if holding { du } else { C::new(0.0, 0.0) };
+            if r == 0.0 || !holding { C::new(0.0, 0.0) } else { u / (r * m * i.vn) * target.gain }
+        };
+        let local = hold.sense.is_empty();
+        for i in hold.connections(net) {
+            let u = across(i, x, fixed);
+            let di = if math::abs(u) == 0.0 { C::new(0.0, 0.0) } else { C::new(0.0, 1.0) / u.conj() };
+            let du = du(i);
             for (_, sign) in signed_pins(i) {
-                out.extend([sign * di.re, sign * di.im, sign * du.re, sign * du.im]);
+                out.extend([sign * di.re, sign * di.im]);
+                if local {
+                    out.extend([sign * du.re, sign * du.im]);
+                }
             }
         }
-        out.push(if holding { 0.0 } else { 1.0 });
+        for i in &hold.sense {
+            let du = du(i);
+            for (_, sign) in signed_pins(i) {
+                out.extend([sign * du.re, sign * du.im]);
+            }
+        }
+        out.push(if holding { target.gain * target.slope } else { 1.0 });
     }
 }
 
@@ -365,11 +448,14 @@ mod tests {
         assert_eq!(shares(5.0, &[[0.0, 2.0], [0.0, 3.0]]), vec![2.0, 3.0]);
         assert_eq!(shares(1.0, &[[1.0, 1.0]]), vec![1.0]);
         assert_eq!(shares(1.0, &[]), Vec::<f64>::new());
+        // Beyond all limits (a solve without them): the rest in equal parts.
+        assert_eq!(shares(7.0, &[[0.0, 2.0], [0.0, 3.0]]), vec![3.0, 4.0]);
+        assert_eq!(shares(-3.0, &[[-1.0, 1.0], [0.0, 1.0]]), vec![-2.0, -1.0]);
     }
 
     #[test]
     fn the_equation_is_the_voltage_inside_the_limits_and_the_limit_beyond() {
-        let t = Target { set: 1.0, limits: [-1.0, 1.0], gain: 10.0 };
+        let t = Target { set: 1.0, slope: 0.0, limits: [-1.0, 1.0], gain: 10.0 };
         assert_eq!(t.equation(0.5, 1.0), (0.0, true));
         assert_eq!(t.equation(1.0, 0.9), (0.0, false)); // full support, voltage low: a root
         assert_eq!(t.equation(-1.0, 1.1), (0.0, false));

@@ -165,10 +165,10 @@ pub(crate) fn problems(t: &Thermal, id: Option<Id>, ratio: Option<f64>) -> Vec<P
         ("k21", t.k21, 1.0, 10.0, constant),
         ("k22", t.k22, 0.1, 10.0, constant),
     ] {
-        if let Some(value) = value {
-            if !(lo..=hi).contains(&value) {
-                push("out_of_range", format!("{name} {value} is out of range"), fix);
-            }
+        if let Some(value) = value
+            && !(lo..=hi).contains(&value)
+        {
+            push("out_of_range", format!("{name} {value} is out of range"), fix);
         }
     }
     out

@@ -155,11 +155,11 @@ fn strs<'py>(py: Python<'py>, values: impl Iterator<Item = &'static str>) -> PyR
 }
 
 fn f64s(bytes: &[u8]) -> Vec<f64> {
-    bytes.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect()
+    bytes.as_chunks::<8>().0.iter().map(|&c| f64::from_le_bytes(c)).collect()
 }
 
 fn i64s(bytes: &[u8]) -> Vec<i64> {
-    bytes.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect()
+    bytes.as_chunks::<8>().0.iter().map(|&c| i64::from_le_bytes(c)).collect()
 }
 
 type Columns<'py> = Vec<(&'static str, &'static str, Bound<'py, PyAny>)>;
@@ -240,6 +240,25 @@ fn table<'py>(py: Python<'py>, s: &RsSolution, name: &str) -> PyResult<Columns<'
                 ("tap", "i8", i64_bytes(py, t.tap.iter().map(|&x| i64::from(x))).into_any()),
                 ("u_control", "f8", f64_bytes(py, t.u_control.iter().copied()).into_any()),
                 ("state", "str", strs(py, t.state.iter().map(|x| x.as_str()))?.into_any()),
+            ]
+        }
+        "islands" => {
+            let t = s.islands();
+            let counts = |v: &Vec<u32>| i64_bytes(py, v.iter().map(|&x| i64::from(x))).into_any();
+            vec![
+                ("island", "i8", i64_bytes(py, t.island.iter().copied()).into_any()),
+                ("nodes", "i8", counts(&t.nodes)),
+                ("sources", "i8", counts(&t.sources)),
+                ("unchecked", "i8", counts(&t.unchecked)),
+                ("mismatch", "f8", f64_bytes(py, t.mismatch.iter().copied()).into_any()),
+                ("kind", "str", strs(py, t.kind.iter().map(|k| k.as_str()))?.into_any()),
+                ("id", "i8", i64_bytes(py, t.id.iter().copied()).into_any()),
+                (
+                    "terminal",
+                    "str",
+                    strs(py, t.terminal.iter().map(|x| x.map_or("", |t| t.as_str())))?.into_any(),
+                ),
+                ("relative", "f8", f64_bytes(py, t.relative.iter().copied()).into_any()),
             ]
         }
         other => return Err(PyValueError::new_err(format!("no table {other:?}"))),
@@ -655,6 +674,23 @@ mod _native {
         }
 
         #[staticmethod]
+        fn from_matpower(py: Python<'_>, text: &str, enforce_q_lims: bool) -> PyResult<Grid> {
+            let options = pandapower::Options { enforce_q_lims, ..Default::default() };
+            RsGrid::from_matpower_with(text, &options, &Limits::default())
+                .map(Grid)
+                .map_err(|e| to_py(py, &e))
+        }
+
+        #[staticmethod]
+        fn from_cgmes(py: Python<'_>, documents: Vec<String>, enforce_q_lims: bool) -> PyResult<Grid> {
+            let options = pandapower::Options { enforce_q_lims, ..Default::default() };
+            let documents: Vec<&str> = documents.iter().map(String::as_str).collect();
+            RsGrid::from_cgmes_with(&documents, &options, &Limits::default())
+                .map(Grid)
+                .map_err(|e| to_py(py, &e))
+        }
+
+        #[staticmethod]
         fn from_simbench(
             py: Python<'_>,
             tables: Vec<(String, String)>,
@@ -772,6 +808,40 @@ mod _native {
             py.detach(move || grid.solve(&o)).map(Solution).map_err(|e| to_py(py, &e))
         }
 
+        /// Evaluate voltages computed elsewhere: node ids, terminal names and complex voltages
+        /// (V) as little-endian bytes.
+        fn check(
+            &self,
+            py: Python<'_>,
+            nodes: &[u8],
+            terminals: Vec<String>,
+            voltages: &[u8],
+            symmetry: &str,
+        ) -> PyResult<Solution> {
+            let o = options(symmetry, "auto", 1e-8, None, true, None, "band")?;
+            let ids = i64s(nodes);
+            let parts = f64s(voltages);
+            let values: Vec<gridflow::Complex64> = parts
+                .iter()
+                .step_by(2)
+                .zip(parts.iter().skip(1).step_by(2))
+                .map(|(&re, &im)| gridflow::Complex64::new(re, im))
+                .collect();
+            if ids.len() != terminals.len() || ids.len() != values.len() {
+                return Err(PyValueError::new_err(format!(
+                    "node, terminal and voltage need one entry per row: {}, {} and {}",
+                    ids.len(),
+                    terminals.len(),
+                    values.len()
+                )));
+            }
+            let terminals = terminals.iter().map(|t| terminal(t)).collect::<PyResult<Vec<_>>>()?;
+            let rows: Vec<_> =
+                ids.into_iter().zip(terminals).zip(values).map(|((n, t), v)| (n, t, v)).collect();
+            let grid = self.0.clone();
+            py.detach(move || grid.check(rows, o.symmetry)).map(Solution).map_err(|e| to_py(py, &e))
+        }
+
         #[pyo3(signature = (symmetry, method, tolerance, max_iterations, acceleration, taps))]
         #[allow(clippy::too_many_arguments)]
         fn simulation(
@@ -788,7 +858,8 @@ mod _native {
             self.0.simulation(&o).map(Simulation).map_err(|e| to_py(py, &e))
         }
 
-        #[pyo3(signature = (symmetry, tolerance, max_iterations, pseudo_sigma))]
+        #[pyo3(signature = (symmetry, tolerance, max_iterations, pseudo_sigma, taps, all_taps))]
+        #[allow(clippy::too_many_arguments)]
         fn estimate(
             &self,
             py: Python<'_>,
@@ -796,13 +867,39 @@ mod _native {
             tolerance: f64,
             max_iterations: Option<u32>,
             pseudo_sigma: f64,
+            taps: Option<Vec<i64>>,
+            all_taps: bool,
         ) -> PyResult<Estimate> {
             let o = Options {
                 pseudo_sigma,
                 ..options(symmetry, "auto", tolerance, max_iterations, true, None, "hold")?
             };
             let grid = self.0.clone();
-            py.detach(move || grid.estimate(&o)).map(Estimate).map_err(|e| to_py(py, &e))
+            py.detach(move || match &taps {
+                _ if all_taps => grid.estimate_taps(None, &o),
+                Some(ids) => grid.estimate_taps(Some(ids), &o),
+                None => grid.estimate(&o),
+            })
+            .map(Estimate)
+            .map_err(|e| to_py(py, &e))
+        }
+
+        #[pyo3(signature = (symmetry, pseudo_sigma, taps))]
+        fn observability<'py>(
+            &self,
+            py: Python<'py>,
+            symmetry: &str,
+            pseudo_sigma: f64,
+            taps: Option<Vec<i64>>,
+        ) -> PyResult<Bound<'py, PyDict>> {
+            let o = Options { pseudo_sigma, ..options(symmetry, "auto", 1e-8, None, true, None, "hold")? };
+            let grid = self.0.clone();
+            let obs =
+                py.detach(move || grid.observability(taps.as_deref(), &o)).map_err(|e| to_py(py, &e))?;
+            let d = PyDict::new(py);
+            d.set_item("sources", obs.sources)?;
+            d.set_item("taps", obs.taps)?;
+            Ok(d)
         }
 
         #[pyo3(signature = (count, updates, symmetry, tolerance, max_iterations, pseudo_sigma, threads))]
@@ -1428,6 +1525,32 @@ mod _native {
         #[getter]
         fn degrees_of_freedom(&self) -> usize {
             self.0.degrees_of_freedom()
+        }
+        fn taps<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
+            let t = self.0.taps();
+            let col = |v: &Vec<f64>| f64_bytes(py, v.iter().copied()).into_any();
+            let int = |v: &Vec<i32>| i64_bytes(py, v.iter().map(|&x| i64::from(x))).into_any();
+            let flag = |v: &Vec<bool>| bool_bytes(py, v.iter().copied()).into_any();
+            Ok(vec![
+                ("id", "i8", i64_bytes(py, t.id.iter().copied()).into_any()),
+                ("given", "i8", int(&t.given)),
+                ("estimated", "f8", col(&t.estimated)),
+                ("sigma", "f8", col(&t.sigma)),
+                ("observable", "bool", flag(&t.observable)),
+                ("at_limit", "bool", flag(&t.at_limit)),
+                ("position", "i8", int(&t.position)),
+            ])
+        }
+        fn bad_data<'py>(&self, py: Python<'py>, confidence: f64) -> PyResult<Bound<'py, PyDict>> {
+            let b = self.0.bad_data(confidence);
+            let d = PyDict::new(py);
+            d.set_item("objective", b.objective)?;
+            d.set_item("degrees_of_freedom", b.degrees_of_freedom)?;
+            d.set_item("threshold", b.threshold)?;
+            d.set_item("detected", b.detected)?;
+            d.set_item("worst", b.worst.map(|w| w.0))?;
+            d.set_item("normalized", b.worst.map_or(f64::NAN, |w| w.1))?;
+            Ok(d)
         }
         fn measurements<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
             let t = self.0.measurements();

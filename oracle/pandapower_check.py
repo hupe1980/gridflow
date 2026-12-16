@@ -167,6 +167,17 @@ def runpp(net: pp.pandapowerNet, **options: bool) -> float | str:
     return worst_result(tables(net), want)
 
 
+def residual(net: pp.pandapowerNet) -> float | str:
+    """pandapower's own voltages checked on gridflow's model: the largest relative current
+    mismatch of any island (gridflow.pandapower.check)."""
+    try:
+        reference(net)
+    except pp.LoadflowNotConverged:
+        return "pandapower finds no solution"
+    islands = gpp.check(net).islands
+    return float(islands["relative"].max(initial=0.0))
+
+
 def with_short_circuit_data(net: pp.pandapowerNet) -> None:
     """Gives a power flow network uniform short-circuit data and leaves out what calc_sc does
     not take or where pandapower departs from the method (see the stored networks for
@@ -305,6 +316,10 @@ def main() -> int:
         if len(net.gen)
     ]
     checks += [(c, lambda c=c: runpp(sb.get_simbench_net(c))) for c in CODES]
+    checks += [(f"{name} pandapower's voltages", lambda net=net: residual(net)) for name, net in nets]
+    checks += [
+        (f"{c} pandapower's voltages", lambda c=c: residual(sb.get_simbench_net(c))) for c in CODES
+    ]
     checks += [(f"{name} as a file", lambda net=net: from_text(net)) for name, net in nets]
     checks += [(f"{c} as CSV tables", lambda c=c: simbench_csv(c)) for c in CSV_CODES]
     # Last on the bundled networks: it changes them.

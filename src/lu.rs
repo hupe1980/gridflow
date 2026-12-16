@@ -313,13 +313,13 @@ impl Reach {
         for &start in from {
             let mut visit = Some(start);
             loop {
-                if let Some(r) = visit.take() {
-                    if mark[r as usize] != step {
-                        mark[r as usize] = step;
-                        match step_of[r as usize] {
-                            NONE => self.open.push(r),
-                            s => self.path.push((r, l.starts[s as usize])),
-                        }
+                if let Some(r) = visit.take()
+                    && mark[r as usize] != step
+                {
+                    mark[r as usize] = step;
+                    match step_of[r as usize] {
+                        NONE => self.open.push(r),
+                        s => self.path.push((r, l.starts[s as usize])),
                     }
                 }
                 let Some((r, next)) = self.path.last_mut() else { break };
@@ -383,7 +383,7 @@ impl<T: Scalar> Factor<T> {
     /// Solve in place for every column of `rhs`, each of length `n`, one after another.
     pub fn solve(&self, rhs: &mut [T]) {
         let n = self.n;
-        if n == 0 || rhs.len() % n != 0 {
+        if n == 0 || !rhs.len().is_multiple_of(n) {
             return;
         }
         let mut blocks = rhs.chunks_exact_mut(n * LANES);

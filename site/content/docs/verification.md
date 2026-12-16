@@ -1,6 +1,6 @@
 +++
 title = "Verification and performance"
-description = "Compare gridflow with Power Grid Model, pandapower and OpenDSS. Check numerical tolerances, power flow timings and peak memory on a 1,000-node feeder."
+description = "How gridflow agrees with Power Grid Model, pandapower, OpenDSS, MATPOWER and the ENTSO-E CGMES models, and its timings and peak memory."
 weight = 60
 
 [extra]
@@ -66,6 +66,14 @@ With exact measurements gridflow reproduces the power flow. Power Grid Model's a
 estimate differs from its own power flow by 2.3e-5 pu, so the noisy asymmetric case agrees
 only to within the noise. The FNN accuracy check is described in
 [state estimation](@/docs/estimation.md#accuracy).
+
+Tap estimation is checked without another tool. A synthetic MV feeder with 30 MV/LV
+transformers off neutral, solved at the true taps, gives smart-meter readings with noise
+(1 V, 2 %) for four seeds: every tap rounds to its true position, and the voltage error is at
+most half that of the estimate at neutral taps. On two transformers the estimate matches an
+exhaustive search, the fixed-tap estimate at all 25 combinations of positions with the least
+`J`. The transformer model at a continuous position agrees with one rebuilt at the next step
+within 1e-12. With 3,333 transformers, 3,332 taps are recovered.
 
 ### Tap regulation
 
@@ -226,6 +234,12 @@ scenarios with storage and DC lines, give pandapower's voltages within 5e-11 pu.
 The SimBench data are under the Open Database License and loaded when the check runs
 (`oracle/pandapower_check.py`), not stored in the repository.
 
+The comparison also runs the other way: [`gpp.check(net)`](@/docs/pandapower.md#check)
+puts pandapower's own voltages into gridflow's network equations. On the 78 networks both
+solve (58 bundled, 20 SimBench) Kirchhoff's current law holds at pandapower's voltages within
+2.5e-12 relative at every bus, so the two tools model the same grid, not only reach the same
+numbers.
+
 Unsupplied and out-of-service elements have the same NaN and zero entries. pandapower
 averages the constant-impedance and constant-current shares of a bus over its elements and
 applies them to everything connected there, so a voltage-dependent load sharing a bus with
@@ -253,6 +267,65 @@ bus agree within 2e-10 relative, apart from the differences listed on the
 
 The converter's share in a two-phase fault is compared times √3/2; with a converter at every
 load of the Kerber Landnetz gridflow's sum of magnitudes is never below pandapower's phasor sum.
+
+## Against MATPOWER
+
+MATPOWER's case files (release 8.0) are fetched when the check runs and compared with MATPOWER's
+power-flow equations, solved by Newton's method from the User's Manual (§3.2, §4.1) without
+MATPOWER or pandapower (`oracle/matpower_check.py`). Fourteen cases, from case4gs to
+case2869pegase, agree in every bus voltage within 3e-13 pu. case145 and case9241pegase are refused
+by name: they hold branches with negative resistance.
+
+With reactive limits (`enforce_q_lims`) every bus whose generators hold a voltage meets the
+complementarity conditions within 1e-14 pu: within its generators' summed limits at the set
+point, at the upper limit at or below it, at the lower limit at or above it. 1, 6, 10, 25 and 72
+buses end at a limit in case39, case118, case300, case1354pegase and case2869pegase.
+
+## Against CGMES conformity models
+
+The test configurations of ENTSO-E's CGMES conformity assessment scheme (release 3.0.3 for
+CGMES 3.0, release 2.0 for 2.4.15) carry their published power-flow results as state variables.
+gridflow reads each model without them, solves with reactive limits, as the published results
+do, and compares every node both supply (`oracle/cgmes_check.py`; the models are not stored
+here). Angles are compared modulo 30 degrees: the published results leave out the phase
+displacement of transformer clock numbers.
+
+| Model | Nodes | Largest deviation |
+|---|---|---|
+| PowerFlow (3.0) | 2 | 1.0e-6 pu, 0.000° |
+| PST type 1 and 2, linear (3.0; 2.4.15 type 2) | 2 | 8.7e-9 pu, 0.000° |
+| PST type 3, tabular (3.0 and 2.4.15) | 2 | 1.5e-6 pu, 0.000° |
+| MiniGrid (3.0, node-breaker) | 101 | 4.2e-7 pu, 0.000° |
+| MiniGrid (2.4.15, bus-branch) | 11 | 7.0e-6 pu, 0.000° |
+| MicroGrid (3.0): remote regulation, a static var compensator at its rating, an asymmetrical phase shifter | 15 | 6.5e-5 pu, 0.001° |
+| SmallGrid (2.4.15, bus-branch) | 118 | 1.4e-4 pu, 0.007° |
+| TransformerLineTest (2.4.15): lines between 380 and 400 kV, tap changers whose `neutralU` differs from `ratedU` | 8 | 5.8e-7 pu, 0.000° |
+
+Where the published results and the model's own steady-state hypothesis disagree, the
+deviations are reported, not required to vanish:
+
+- SmallGrid 3.0 keeps a line marked out of service in its results: gridflow leaves 26 nodes
+  unsupplied, the rest within 7.4e-4 pu and 0.5°.
+- RealGrid 3.0 (6,051 nodes, 94% within 1e-3 pu, 39 of its 494 regulating machines at a
+  limit, 36 in its results) holds a machine at −1.41 MW in its hypothesis and +3.85 MW in its
+  results.
+- Svedala 3.0 holds static var compensator FT41_SVC at its target in its results, although its
+  regulating control is disabled (3.1e-2 pu).
+- MicroGrid 2.4.15 moves two tap changers by their controls (BE-TR2_1 from step 10 to 16,
+  BE-TR2_3 from 14 to 18) and runs two machines below their `minQ` of 0; with the published
+  steps and without limits gridflow agrees within 2.1e-4 pu and 0.001°.
+- The 2.4.15 PST of type 1 moves its tap by its active-power control, which gridflow holds at
+  the hypothesis's step and says so.
+
+FullGrid 3.0 (DC equipment, `Clamp`, `EnergySource`, `Ground`) and RealGrid 2.4.15 (82
+two-winding transformers of negative reactance, arms of three-winding transformers) are
+refused by name.
+
+Hand-written models (`tests/cgmes.rs`) check the transformer equivalent circuit with an
+in-phase tap, magnetizing admittance and clock number, each Annex D phase shifter and the
+three-winding star against the power balance of the specification's admittances within 1e-6
+MVA, a machine holding a remote node within its reactive capability curve, and a static var
+compensator's slope equation within 1e-9 pu.
 
 ## Against OpenDSS
 
@@ -315,12 +388,39 @@ gridflow's result within 0.01 K.
 ## Built-in checks
 
 - Compare two-node solutions with closed-form answers and check power balance
-  on every solved grid.
+  on every solved grid. Every solution in the test suite meets Kirchhoff's current law on every
+  island within 1e-6 [relative](@/docs/methods.md#convergence).
 - Compare symmetric and asymmetric solves on balanced grids, equivalent transformer
   clock numbers, batch and single solves, and long and short simulation steps.
 - Check stored results bit for bit across thread counts, Linux, macOS, Windows
   and WebAssembly for power flow, short circuit, estimation and ageing.
 - Mutate inputs randomly and require a result or a validation error. A panic fails the test.
+
+## Weak and meshed grids
+
+A generated corpus stresses the solver where distribution grids are hard: urban low-voltage
+meshes of 9 to 30 nodes fed by one to three 630 kVA transformers, four-wire with the neutral
+earthed at every customer, weak 4×50 mm² streets among 4×150 mm² ones, single- and three-phase
+constant-power loads, and at every node an inverter under the VDE-AR-N 4105 Q(U) curve, a third
+of them with P(U) as well. Twelve meshes at five load levels (0.2 to 2.4 times the base load)
+and three feed-in levels give 180 operating points (`tests/weak_grids.rs`):
+
+| Outcome | Points |
+|---|---|
+| Converged by the fixed point | 178 |
+| Converged by Newton after the fixed point stopped | 0 |
+| Unsolvable, with the terminal named | 2 |
+| Any other failure | 0 |
+
+Every converged point meets Kirchhoff's law within 3.3e-10 relative. The two unsolvable points
+are one 18-node mesh on a single transformer at 2.4 times the base load; bisection puts its
+nose at 1.94 (without feed-in) and 2.31 (with) with phase-to-neutral voltages down to 0.51 pu
+there, and the test requires four fifths of every unsolvable load to converge. On a two-node
+grid whose nose is known in closed form, every method converges at 99 % of it and reports
+`unsolvable` at 101 %.
+
+The corpus is synthetic. Exports from distribution system operators, with their
+inconsistencies, are not part of it.
 
 ## Performance
 

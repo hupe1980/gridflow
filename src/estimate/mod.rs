@@ -23,8 +23,18 @@
 //! `i` is `r_i/√Ω_ii` with `Ω = R − H·E·Hᵀ`, `E` the state block of the inverse KKT matrix
 //! (Handschin, Schweppe, Kohlas & Fiechter 1975, IEEE TPAS 94(2); Abur & Gómez Expósito 2004,
 //! ch. 5); `Ω_ii = 0` marks a critical measurement, whose error cannot be detected.
+//!
+//! Transformer tap positions can be extra unknowns, one continuous position each with a prior
+//! at the given position, bounded and rounded at the end (Stieners, Numair & Vanin 2026,
+//! arXiv 2612.06052, §2.2.2). The Kirchhoff constraints then depend on the positions, so steps
+//! backtrack on the ℓ₁ merit `J + μ·‖c‖₁` instead of `J` (sequential quadratic programming;
+//! Nocedal & Wright 2006, §15.4, §18.3), see `taps`.
 
+mod chi2;
 mod forms;
+mod taps;
+
+pub use taps::TapTable;
 
 use crate::error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReason};
 use crate::ldlt::{Ldlt, Slots, Symmetric};
@@ -128,9 +138,65 @@ pub struct Estimate {
     pub(crate) measurements: OnceLock<MeasurementTable>,
     pub(crate) objective: f64,
     pub(crate) degrees_of_freedom: usize,
+    pub(crate) taps: TapTable,
+}
+
+/// What the measurements leave undetermined, found without estimating.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Observability {
+    /// Sources whose voltage magnitude the measurements do not determine.
+    pub sources: Vec<Id>,
+    /// Transformers whose tap the measurements do not determine (see [`TapTable::observable`]).
+    pub taps: Vec<Id>,
+}
+
+impl Observability {
+    /// Whether everything asked about is determined.
+    #[must_use]
+    pub fn is_observable(&self) -> bool {
+        self.sources.is_empty() && self.taps.is_empty()
+    }
+}
+
+/// The bad-data tests of an estimate, at a confidence: the χ² test of the objective and the
+/// largest normalized residual (Abur & Gómez Expósito 2004, *Power System State Estimation*,
+/// §5.4 and §5.7). Nothing is removed: which measurement to drop is the caller's decision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BadData {
+    /// The objective `J`.
+    pub objective: f64,
+    /// Its degrees of freedom.
+    pub degrees_of_freedom: usize,
+    /// The χ² quantile `J` stays below at the confidence without bad data; NaN without
+    /// redundancy.
+    pub threshold: f64,
+    /// Whether `J` exceeds the threshold.
+    pub detected: bool,
+    /// The measurement table's row with the largest normalized residual, and that residual.
+    pub worst: Option<(usize, f64)>,
 }
 
 impl Estimate {
+    /// The estimated taps ([`crate::Grid::estimate_taps`]); empty for an estimate at given taps.
+    #[must_use]
+    pub fn taps(&self) -> &TapTable {
+        &self.taps
+    }
+    /// The χ² test of `J` at `confidence` (e.g. 0.99) and the largest normalized residual.
+    /// A detection points at the worst row; the caller decides what to drop and estimates
+    /// again.
+    #[must_use]
+    pub fn bad_data(&self, confidence: f64) -> BadData {
+        let threshold = chi2::quantile(self.degrees_of_freedom, confidence);
+        let table = self.measurements();
+        BadData {
+            objective: self.objective,
+            degrees_of_freedom: self.degrees_of_freedom,
+            threshold,
+            detected: self.objective > threshold,
+            worst: table.worst().map(|k| (k, table.normalized[k])),
+        }
+    }
     /// The estimated state as power-flow tables: voltages, flows, appliance powers.
     #[must_use]
     pub fn solution(&self) -> &Solution {
@@ -172,6 +238,8 @@ enum Origin {
     Pseudo { injection: usize, imag: bool },
     /// The negative-sequence EMF of a source, expected near zero.
     Unbalance,
+    /// The prior of an estimated tap at its given position.
+    TapPrior { tap: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -185,6 +253,7 @@ struct Row {
 }
 
 /// Measured values of a case: one value and one standard deviation per row (per unit).
+#[derive(Clone)]
 pub(crate) struct Values {
     z: Vec<f64>,
     sigma: Vec<f64>,
@@ -220,6 +289,10 @@ pub(crate) struct Estimator {
     /// Generators that hold a voltage and whose reactive power is not measured: (appliance,
     /// id).
     unmetered_holds: Vec<(usize, Id)>,
+    /// Estimated taps, their prior rows and their Kirchhoff terms.
+    taps: Vec<taps::TapVar>,
+    tap_rows: Vec<usize>,
+    tap_terms: Vec<taps::TapTerm>,
 }
 
 /// The unknowns' layout while building.
@@ -277,7 +350,11 @@ impl Layout<'_> {
 /// A pin's voltage and multipliers share a pivot: Kirchhoff's law binds the voltage through
 /// the pin's own admittance, so the block is invertible even at a junction, where the voltage
 /// has no gain of its own.
-fn kkt_blocks(net: &Network, pins: &[usize], n: usize) -> Vec<Slots> {
+///
+/// An estimated tap (`taps`: its unknown and the free pins of its transformer) is eliminated
+/// just before the first of its pins: it couples only to the transformer's pins, which the
+/// stamp already couples, so it adds no fill; its prior keeps the pivot invertible.
+fn kkt_blocks(net: &Network, pins: &[usize], n: usize, taps: &[(usize, Vec<usize>)]) -> Vec<Slots> {
     let free = net.free_base.len();
     let mut at = vec![usize::MAX; free];
     for (k, &p) in pins.iter().enumerate() {
@@ -305,21 +382,37 @@ fn kkt_blocks(net: &Network, pins: &[usize], n: usize) -> Vec<Slots> {
             _ => orphans.push(j),
         }
     }
+    let mut tapped: Vec<Vec<usize>> = vec![Vec::new(); free];
+    for (var, own) in taps {
+        if let Some(k) = own.iter().filter_map(|&p| at.get(p).copied()).filter(|&k| k < free).min() {
+            tapped[pins[k]].push(*var);
+        }
+    }
+    let singles = |vars: &[usize], blocks: &mut Vec<Slots>| {
+        for four in vars.chunks(4) {
+            let mut block = [None; 4];
+            for (slot, &u) in block.iter_mut().zip(four) {
+                *slot = Some(u);
+            }
+            blocks.push(block);
+        }
+    };
     let mut blocks = Vec::with_capacity(free + net.injections.len() / 2 + 2);
     currents(&orphans, &mut blocks);
     for &p in pins.iter().filter(|&&p| p < free) {
+        singles(&tapped[p], &mut blocks);
         currents(&first[p], &mut blocks);
         let [a, b] = pair(2 * p);
         let [c, d] = pair(n + 2 * p);
         blocks.push([a, b, c, d]);
     }
-    for four in (2 * (free + net.injections.len())..n).collect::<Vec<_>>().chunks(4) {
-        let mut block = [None; 4];
-        for (slot, &u) in block.iter_mut().zip(four) {
-            *slot = Some(u);
-        }
-        blocks.push(block);
+    // The source unknowns, which couple to every source pin, and taps at no free pin, last.
+    let mut placed = vec![false; n];
+    for &v in tapped.iter().flatten() {
+        placed[v] = true;
     }
+    let rest: Vec<usize> = (2 * (free + net.injections.len())..n).filter(|&v| !placed[v]).collect();
+    singles(&rest, &mut blocks);
     blocks
 }
 
@@ -337,6 +430,17 @@ fn phase_shift(t: Terminal) -> f64 {
 
 impl Estimator {
     pub fn new(model: &Model, topology: &Topology, mode: Mode) -> Result<Estimator, Error> {
+        Estimator::with_taps(model, topology, mode, Some(&[]))
+    }
+
+    /// The estimator with the taps of transformers `wanted` as unknowns (`None`: every
+    /// transformer whose tap can be estimated).
+    pub fn with_taps(
+        model: &Model,
+        topology: &Topology,
+        mode: Mode,
+        wanted: Option<&[Id]>,
+    ) -> Result<Estimator, Error> {
         let mut net = network::build(model, topology, mode)?;
         net.controls.clear();
         let holds = core::mem::take(&mut net.holds);
@@ -371,8 +475,16 @@ impl Estimator {
             }
             sources.push(emf);
         }
-        let n = next;
+        let selected = taps::select(model, net, wanted).map_err(Error::Invalid)?;
         let layout = Layout { net, free, fixed_terms };
+        let mut tap_vars = Vec::with_capacity(selected.len());
+        let mut tap_terms = Vec::new();
+        for (tap, &k) in selected.iter().enumerate() {
+            let (v, terms) = taps::terms(model, net, k, next + tap, tap, &|p| layout.pin(p));
+            tap_vars.push(v);
+            tap_terms.extend(terms);
+        }
+        let n = next + tap_vars.len();
 
         let appliance: IdMap<Id, usize> = net.appliances.iter().enumerate().map(|(k, a)| (a.id, k)).collect();
         let line: IdMap<Id, usize> = model.lines.iter().enumerate().map(|(k, l)| (l.id, k)).collect();
@@ -391,6 +503,10 @@ impl Estimator {
             })
         };
 
+        let mut rows_of: IdMap<Id, Vec<usize>> = IdMap::default();
+        for (k, r) in net.rows.iter().enumerate() {
+            rows_of.entry(r.node).or_default().push(k);
+        }
         let mut rows: Vec<(Form, f64, Origin)> = Vec::new();
         // Per injection: covered alone by a P (and a Q) measurement.
         let mut covered = vec![(false, false); ninj];
@@ -399,7 +515,12 @@ impl Estimator {
         for (index, m) in model.measurements.iter().enumerate() {
             match *m {
                 Measurement::Voltage { node, terminal, angle_rad, .. } => {
-                    let node_rows: Vec<_> = net.rows.iter().filter(|r| r.node == node).collect();
+                    let node_rows: Vec<_> = rows_of
+                        .get(&node)
+                        .map_or(&[][..], Vec::as_slice)
+                        .iter()
+                        .map(|&k| &net.rows[k])
+                        .collect();
                     let neutral = if symmetric {
                         Lin::new()
                     } else {
@@ -601,6 +722,11 @@ impl Estimator {
             .filter(|m| m.injections.clone().any(|j| !covered[j].1))
             .map(|m| (m.appliance, m.id))
             .collect();
+        let mut tap_rows = Vec::with_capacity(tap_vars.len());
+        for (tap, v) in tap_vars.iter().enumerate() {
+            tap_rows.push(rows.len());
+            rows.push((Form::Real(vec![(v.var, C::new(1.0, 0.0))]), 1.0, Origin::TapPrior { tap }));
+        }
         // Pseudo-measurements: the scheduled P and Q of every connection not measured alone.
         // A switched-off appliance keeps them (at zero, they hold its current at zero).
         let mut on = vec![false; ninj];
@@ -673,9 +799,23 @@ impl Estimator {
         for &(p, v, _) in &kcl {
             entries.extend([(n + 2 * p, v), (n + 2 * p + 1, v)]);
         }
+        for t in &tap_terms {
+            let p = tap_vars[t.tap].var;
+            entries.extend([
+                (n + 2 * t.row, t.var),
+                (n + 2 * t.row + 1, t.var),
+                (n + 2 * t.row, p),
+                (n + 2 * t.row + 1, p),
+            ]);
+        }
 
-        let symmetric =
-            prep.pin_order().and_then(|pins| Symmetric::new(size, &entries, &kkt_blocks(net, pins, n)));
+        let mut homes: Vec<(usize, Vec<usize>)> = tap_vars.iter().map(|t| (t.var, Vec::new())).collect();
+        for t in &tap_terms {
+            homes[t.tap].1.push(t.row);
+        }
+        let symmetric = prep
+            .pin_order()
+            .and_then(|pins| Symmetric::new(size, &entries, &kkt_blocks(net, pins, n, &homes)));
         Ok(Estimator {
             prep: Arc::clone(&prep),
             n,
@@ -690,6 +830,9 @@ impl Estimator {
             voltage_measured,
             metered,
             unmetered_holds,
+            taps: tap_vars,
+            tap_rows,
+            tap_terms,
         })
     }
 
@@ -740,6 +883,7 @@ impl Estimator {
                     (v / unit, s / unit)
                 }
                 Origin::Unbalance => (0.0, UNBALANCE),
+                Origin::TapPrior { tap } => self.taps.get(tap).map_or((0.0, 1.0), |t| (t.given, t.prior)),
                 Origin::Pseudo { injection, imag } => {
                     if on.get(injection).copied().unwrap_or(false) {
                         let s = case.s.get(injection).copied().unwrap_or_default();
@@ -813,14 +957,18 @@ impl Estimator {
         if let Some(kkt) = kkt.as_deref_mut() {
             kkt.extend(core::iter::repeat_n(0.0, self.n + 2 * self.free));
         }
-        cx.clear();
-        cx.resize(self.free, C::new(0.0, 0.0));
-        for &(p, v, c) in &self.kcl {
-            if let Some(kkt) = kkt.as_deref_mut() {
+        if let Some(kkt) = kkt {
+            for &(_, _, c) in &self.kcl {
                 kkt.extend([alpha * c.re, alpha * c.im]);
             }
-            cx[p] += c * x[v];
+            for t in &self.tap_terms {
+                let (f, df) = self.taps[t.tap].factor(x[self.taps[t.tap].var]);
+                let value = t.coef * (taps::power(f, t.k) - 1.0);
+                let slope = t.coef * (taps::power_slope(f, t.k) * df * x[t.var]);
+                kkt.extend([alpha * value.re, alpha * value.im, alpha * slope.re, alpha * slope.im]);
+            }
         }
+        self.violation(x, cx);
         for (p, r) in cx.iter().enumerate() {
             rhs[self.n + 2 * p] = -alpha * r.re;
             rhs[self.n + 2 * p + 1] = -alpha * r.im;
@@ -833,18 +981,7 @@ impl Estimator {
     /// (0.1 pu)². Source magnitudes are the only unknowns without a pseudo-measurement, so
     /// this is where a measurement set falls short (two sources and one voltage measurement).
     fn sources_determined(&self, solver: &mut Solver<'_>, kkt: &[f64]) -> Result<(), Error> {
-        let mut e = vec![0.0; self.n + 2 * self.free];
-        let mut open = Vec::new();
-        for emf in &self.sources {
-            e.fill(0.0);
-            e[emf.magnitude] = 1.0;
-            solver.solve(&mut e, self, kkt)?;
-            let variance = e[emf.magnitude];
-            // A singular gain can leave any sign here, so the magnitude counts.
-            if !(variance.is_finite() && variance.abs() <= 0.01) {
-                open.push(emf.id.to_string());
-            }
-        }
+        let open: Vec<String> = self.undetermined(solver, kkt)?.iter().map(ToString::to_string).collect();
         if open.is_empty() {
             return Ok(());
         }
@@ -855,6 +992,128 @@ impl Estimator {
                 open.join(", ") + if open.len() == 1 { " is" } else { " are" }
             ),
         })
+    }
+
+    /// Sources whose voltage magnitude has a variance above (0.1 pu)².
+    fn undetermined(&self, solver: &mut Solver<'_>, kkt: &[f64]) -> Result<Vec<Id>, Error> {
+        let mut open = Vec::new();
+        for emf in &self.sources {
+            let variance = self.variance(solver, kkt, emf.magnitude)?;
+            // A singular gain can leave any sign here, so the magnitude counts.
+            if !(variance.is_finite() && variance.abs() <= 0.01) {
+                open.push(emf.id);
+            }
+        }
+        Ok(open)
+    }
+
+    /// The variance of unknown `var`: its diagonal entry of the inverse KKT matrix, the
+    /// covariance of the estimate (Schweppe & Wildes 1970).
+    fn variance(&self, solver: &mut Solver<'_>, kkt: &[f64], var: usize) -> Result<f64, Error> {
+        let mut e = vec![0.0; self.n + 2 * self.free];
+        e[var] = 1.0;
+        solver.solve(&mut e, self, kkt)?;
+        Ok(e[var])
+    }
+
+    /// The factorised KKT matrix at `x`.
+    fn factorise(&self, x: &[f64], values: &Values, kkt: &mut Vec<f64>) -> Result<Solver<'_>, Error> {
+        let mut scratch = Scratch::default();
+        let mut rhs = vec![0.0; self.n + 2 * self.free];
+        self.system(x, values, None, &mut rhs, Some(kkt), &mut scratch);
+        Ok(match self.symmetric.as_ref().and_then(|p| p.factor(kkt).ok()) {
+            Some(ldlt) => Solver::Ldlt(ldlt),
+            None => Solver::Lu(self.lu(kkt)?),
+        })
+    }
+
+    /// The standard deviation of each estimated tap at `x`, with the priors of `values`.
+    pub fn tap_sigmas(&self, x: &[f64], values: &Values) -> Result<Vec<f64>, Error> {
+        let mut kkt = Vec::new();
+        let mut solver = self.factorise(x, values, &mut kkt)?;
+        let sigma = |v: f64| if v > 0.0 { v.sqrt() } else { f64::INFINITY };
+        if let Solver::Ldlt(ldlt) = &solver {
+            let vars: Vec<usize> = self.taps.iter().map(|t| t.var).collect();
+            return Ok(ldlt.inverse_diagonal(&vars).into_iter().map(sigma).collect());
+        }
+        self.taps.iter().map(|t| self.variance(&mut solver, &kkt, t.var).map(sigma)).collect()
+    }
+
+    /// Sources the measurements leave undetermined and the standard deviation of each
+    /// estimated tap, at the starting point of an estimate.
+    pub fn observability(
+        &self,
+        case: &Case,
+        values: &Values,
+        options: &Options,
+    ) -> Result<(Vec<Id>, Vec<f64>), Error> {
+        if !self.voltage_measured {
+            return Ok((self.sources.iter().map(|e| e.id).collect(), vec![f64::INFINITY; self.taps.len()]));
+        }
+        let (_, x) = self.start(case, values, options);
+        let mut kkt = Vec::new();
+        let mut solver = self.factorise(&x, values, &mut kkt).map_err(|_| not_observable())?;
+        let sources = if self.sources.len() > 1 { self.undetermined(&mut solver, &kkt)? } else { Vec::new() };
+        drop(solver);
+        Ok((sources, self.tap_sigmas(&x, values)?))
+    }
+
+    /// The estimated taps.
+    pub(crate) fn taps(&self) -> &[taps::TapVar] {
+        &self.taps
+    }
+
+    /// The starting point: the power flow of the measured or else scheduled powers, else the
+    /// no-load state; taps at their given positions.
+    fn start(&self, case: &Case, values: &Values, options: &Options) -> (Case, Vec<f64>) {
+        let prep = &self.prep;
+        let net = &prep.network;
+        let (n, free) = (self.n, self.free);
+        let case = self.measured_case(case, values);
+        let start_tolerance = START;
+        #[cfg(test)]
+        let start_tolerance = START_OVERRIDE.with(core::cell::Cell::get).unwrap_or(start_tolerance);
+        let pf = Options {
+            method: crate::solve::Method::Auto,
+            tolerance: options.tolerance.max(start_tolerance),
+            ..*options
+        };
+        let v0 = crate::solve::run(prep, &case, &pf)
+            .map(|c| c.v)
+            .or_else(|_| crate::solve::no_load(prep, &case).ok_or(()))
+            .unwrap_or_else(|()| vec![C::new(1.0, 0.0); free]);
+        let mut x = vec![0.0; n];
+        for (i, v) in v0.iter().enumerate() {
+            x[2 * i] = v.re;
+            x[2 * i + 1] = v.im;
+        }
+        for (j, inj) in net.injections.iter().enumerate() {
+            let u = pin_voltage(inj.from, &v0, &case.fixed) - pin_voltage(inj.to, &v0, &case.fixed);
+            let i = load_current(inj.k, inj.vn, case.s.get(j).copied().unwrap_or_default(), u);
+            x[2 * free + 2 * j] = i.re;
+            x[2 * free + 2 * j + 1] = i.im;
+        }
+        for emf in &self.sources {
+            x[emf.magnitude] = 1.0;
+        }
+        for t in &self.taps {
+            x[t.var] = t.given;
+        }
+        (case, x)
+    }
+
+    /// `case` with the measured powers of connections measured alone.
+    fn measured_case(&self, case: &Case, values: &Values) -> Case {
+        let mut start = case.clone();
+        for &(j, p, q, factor) in &self.metered {
+            if let Some(s) = start.s.get_mut(j) {
+                s.re = values.z[p] / factor;
+                if let Some(q) = q {
+                    s.im = values.z[q] / factor;
+                }
+            }
+        }
+        start
     }
 
     /// The LU of the Lagrangian matrix with `kkt` values of its lower triangle.
@@ -882,14 +1141,29 @@ impl Estimator {
         pattern.factor::<f64>(&values).map_err(|_| not_observable())
     }
 
-    /// `‖C·x‖₁` over the real and imaginary parts of Kirchhoff's law at every free pin.
+    /// `‖c(x)‖₁` over the real and imaginary parts of Kirchhoff's law at every free pin, the
+    /// residuals left in `cx`.
     fn violation(&self, x: &[f64], cx: &mut Vec<C>) -> f64 {
         cx.clear();
         cx.resize(self.free, C::new(0.0, 0.0));
         for &(p, v, c) in &self.kcl {
             cx[p] += c * x[v];
         }
+        for t in &self.tap_terms {
+            let (f, _) = self.taps[t.tap].factor(x[self.taps[t.tap].var]);
+            cx[t.row] += t.coef * ((taps::power(f, t.k) - 1.0) * x[t.var]);
+        }
         cx.iter().map(|r| r.re.abs() + r.im.abs()).sum()
+    }
+
+    /// The ℓ₁ merit `J + μ·‖c(x)‖₁` (Han 1977, JOTA 22(3); Nocedal & Wright 2006, §15.4): `J`
+    /// alone without estimated taps, whose constraints are linear and stay satisfied.
+    fn merit(&self, x: &[f64], values: &Values, mu: f64, scratch: &mut Scratch) -> f64 {
+        let j = self.objective(x, values, &mut scratch.local);
+        if self.taps.is_empty() || mu == 0.0 {
+            return j;
+        }
+        j + mu * self.violation(x, &mut scratch.cx)
     }
 
     fn objective(&self, x: &[f64], values: &Values, local: &mut Vec<f64>) -> f64 {
@@ -937,47 +1211,15 @@ impl Estimator {
         if !unknown.is_empty() {
             return Err(Error::Invalid(unknown));
         }
-        let prep = &self.prep;
-        let net = &prep.network;
         let (n, free) = (self.n, self.free);
-        // Start: the power flow of the measured or else scheduled powers, else the no-load
-        // state.
-        let mut start = case.clone();
-        for &(j, p, q, factor) in &self.metered {
-            if let Some(s) = start.s.get_mut(j) {
-                s.re = values.z[p] / factor;
-                if let Some(q) = q {
-                    s.im = values.z[q] / factor;
-                }
-            }
-        }
+        let (start, mut x) = self.start(case, values, options);
         let case = &start;
-        let start_tolerance = START;
-        #[cfg(test)]
-        let start_tolerance = START_OVERRIDE.with(core::cell::Cell::get).unwrap_or(start_tolerance);
-        let pf = Options {
-            method: crate::solve::Method::Auto,
-            tolerance: options.tolerance.max(start_tolerance),
-            ..*options
-        };
-        let v0 = crate::solve::run(prep, case, &pf)
-            .map(|c| c.v)
-            .or_else(|_| crate::solve::no_load(prep, case).ok_or(()))
-            .unwrap_or_else(|()| vec![C::new(1.0, 0.0); free]);
-        let mut x = vec![0.0; n];
-        for (i, v) in v0.iter().enumerate() {
-            x[2 * i] = v.re;
-            x[2 * i + 1] = v.im;
-        }
-        for (j, inj) in net.injections.iter().enumerate() {
-            let u = pin_voltage(inj.from, &v0, &case.fixed) - pin_voltage(inj.to, &v0, &case.fixed);
-            let i = load_current(inj.k, inj.vn, case.s.get(j).copied().unwrap_or_default(), u);
-            x[2 * free + 2 * j] = i.re;
-            x[2 * free + 2 * j + 1] = i.im;
-        }
-        for emf in &self.sources {
-            x[emf.magnitude] = 1.0;
-        }
+        // Taps held at a limit get a tight prior there.
+        let mut values = values.clone();
+        let values = &mut values;
+        let mut clamped = vec![false; self.taps.len()];
+        // The weight of the constraint violation in the merit (Han 1977).
+        let mut mu = 0.0f64;
 
         let size = n + 2 * free;
         let limit = options.limit(SolveMethod::Wls);
@@ -990,7 +1232,7 @@ impl Estimator {
         let mut gain: Option<(Solver<'_>, f64)> = None;
         let mut refresh = true;
         let mut previous = f64::INFINITY;
-        let mut j_now = self.objective(&x, values, &mut scratch.local);
+        let mut j_now = self.merit(&x, values, mu, &mut scratch);
         let mut restored = false;
         for iteration in 1..=limit {
             let solver = if let Some((solver, alpha)) = gain.as_mut().filter(|_| !refresh) {
@@ -1013,6 +1255,16 @@ impl Estimator {
             };
             step.copy_from_slice(&rhs);
             solver.solve(&mut step, self, &kkt)?;
+            if !self.taps.is_empty() {
+                // Multipliers of the scaled constraints `α·c` for `J/2`: those of `c` for `J`
+                // are `2α·λ`.
+                let alpha = gain.as_ref().map_or(1.0, |g| g.1);
+                let lambda = step[n..].iter().fold(0.0f64, |m, l| m.max(l.abs()));
+                if lambda.is_finite() && 2.5 * alpha * lambda > mu {
+                    mu = 2.5 * alpha * lambda;
+                    j_now = self.merit(&x, values, mu, &mut scratch);
+                }
+            }
             let dx = &step[..n];
             let largest = dx.iter().fold(0.0f64, |m, d| m.max(d.abs()));
             if !largest.is_finite() || largest > 1e6 {
@@ -1032,7 +1284,10 @@ impl Estimator {
                 for (xi, (x0, d)) in trial.iter_mut().zip(x.iter().zip(dx)) {
                     *xi = x0 + t * d;
                 }
-                j_new = self.objective(&trial, values, &mut scratch.local);
+                for tap in &self.taps {
+                    trial[tap.var] = trial[tap.var].clamp(tap.low, tap.high);
+                }
+                j_new = self.merit(&trial, values, mu, &mut scratch);
                 let rises = j_new > j_now * (1.0 + 1e-12) + 1e-18;
                 if !rises || !restored || halvings == 10 {
                     break rises;
@@ -1060,11 +1315,35 @@ impl Estimator {
                 for (xi, d) in x.iter_mut().zip(&step[..n]) {
                     *xi += d;
                 }
-                j_now = self.objective(&x, values, &mut scratch.local);
+                j_now = self.merit(&x, values, mu, &mut scratch);
                 refresh = true;
                 continue;
             }
             restored = true;
+            // A tap whose step runs past its range on two steps in a row is held at the limit
+            // (an active-set step; Nocedal & Wright 2006, §16.5), and the step it would have
+            // taken does not count towards convergence.
+            let mut largest = largest;
+            let mut held = false;
+            if !self.taps.is_empty() {
+                // Tap unknowns follow the sources, at the end of the state.
+                let first = self.taps[0].var;
+                largest = dx[..first].iter().fold(0.0f64, |m, d| m.max(d.abs()));
+                for (k, tap) in self.taps.iter().enumerate() {
+                    let wanted = x[tap.var] + t * dx[tap.var];
+                    let over = wanted < tap.low - 1e-9 || wanted > tap.high + 1e-9;
+                    if over && clamped[k] {
+                        let row = self.tap_rows[k];
+                        values.z[row] = trial[tap.var];
+                        values.sigma[row] = HELD;
+                        held = true;
+                    }
+                    clamped[k] = over;
+                    let taken =
+                        if over { (trial[tap.var] - x[tap.var]).abs() / t } else { dx[tap.var].abs() };
+                    largest = largest.max(taken);
+                }
+            }
             core::mem::swap(&mut x, &mut trial);
             j_now = j_new;
             steps.push(t * largest);
@@ -1074,7 +1353,7 @@ impl Estimator {
             // Keep the gain while the steps contract fast (the chord method; Kelley 1995,
             // *Iterative Methods for Linear and Nonlinear Equations*, ch. 5); refresh it when
             // they stall or need damping.
-            refresh = t < 1.0 || largest > 0.25 * previous;
+            refresh = held || t < 1.0 || largest > 0.25 * previous;
             previous = largest;
         }
         let residual = steps.last().copied().unwrap_or(f64::INFINITY);
@@ -1087,6 +1366,8 @@ impl Estimator {
                 residual,
                 worst: None,
                 controls: Vec::new(),
+                mismatch: None,
+                at_limit: Vec::new(),
             }],
         })))
     }
@@ -1289,6 +1570,9 @@ struct Scratch {
     /// The gain entries of one run of rows.
     block: Vec<f64>,
 }
+
+/// The standard deviation of the prior of a tap held at a limit (positions).
+const HELD: f64 = 1e-6;
 
 fn residual(form: &Form, z: f64, h: f64) -> f64 {
     let e = z - h;

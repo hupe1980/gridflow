@@ -14,6 +14,13 @@
 //! (Tinney & Hart 1967, IEEE TPAS 86(11); see [`power_balance`] and [`step`]). Steps are damped by
 //! backtracking on the norm of the equations solved (Armijo, factor ½, at most 10 halvings; Dennis & Schnabel 1996,
 //! *Numerical Methods for Unconstrained Optimization and Nonlinear Equations*, §6.3).
+//!
+//! The Newton direction lowers the mismatch norm wherever the Jacobian is regular, and near a
+//! solution the full step does. Damped steps that lower the norm by less than 1 % [`STALLS`]
+//! iterations in a row mean the iterate sits on a plateau of the norm at a non-zero value, where
+//! the Jacobian turns singular: a grid without an operating point (the optimal multiplier tends to zero: Iwamoto & Tamura 1981, IEEE TPAS 100(4); the
+//! closest unsolvable point: Overbye 1994, IEEE TPWRS 9(3), §II). Newton stops there as
+//! unsolvable.
 
 use super::fixed_point::State;
 use super::{Case, Prepared, inject, pin_voltage};
@@ -163,11 +170,17 @@ pub(crate) fn values_at(
 }
 
 /// The current balance `f` and the equations `phi` of the held voltages at the state `v`, and
-/// the norm of the equations solved.
+/// the norm of the equations solved, each row divided by its diagonal admittance (`weight`) and
+/// each held voltage's by its gain: a voltage, the scale of the step that decides convergence.
+/// Unscaled, the rounding error of a stiff source's admittance (1e24 per unit for an ideal
+/// slack) hides every other row from the line search (Jacobi scaling of the residual, Dennis &
+/// Schnabel 1996, §7.1).
+#[allow(clippy::too_many_arguments)]
 fn mismatch(
     prep: &Prepared,
     case: &Case,
     targets: &[Target],
+    weight: &[f64],
     v: &[C],
     inj: &mut [C],
     f: &mut [C],
@@ -185,11 +198,11 @@ fn mismatch(
     phi.extend(hold::equations(net, targets, v, &case.fixed));
     // With held voltages the steps solve the power balance v̄·F, so its norm judges them.
     let polar = !net.holds.is_empty();
-    let balance = f
-        .iter()
-        .zip(v)
-        .map(|(f, &v)| if polar && turns(v) { f.norm_sqr() * v.norm_sqr() } else { f.norm_sqr() });
-    (balance.sum::<f64>() + phi.iter().map(|x| x * x).sum::<f64>()).sqrt()
+    let balance = f.iter().zip(v).zip(weight).map(|((f, &v), w)| {
+        w * w * if polar && turns(v) { f.norm_sqr() * v.norm_sqr() } else { f.norm_sqr() }
+    });
+    let held = phi.iter().enumerate().map(|(g, x)| hold::as_voltage(targets, g, *x)).map(|u| u * u);
+    (balance.sum::<f64>() + held.sum::<f64>()).sqrt()
 }
 
 /// Whether a voltage has an angle to speak of: a phase's does, a neutral's is near zero.
@@ -215,14 +228,18 @@ fn power_balance(diagonal: &[(usize, usize)], v: &[C], f: &[C], values: &mut [f6
 fn step(x: &[C], dx: &[f64], alpha: f64, n: usize, out: &mut [C]) {
     let (dv, dq) = dx.split_at(2 * n);
     let polar = !dq.is_empty();
-    for ((o, x), d) in out.iter_mut().zip(x).zip(dv.chunks_exact(2)) {
-        let d = alpha * C::new(d[0], d[1]);
+    for ((o, x), &[re, im]) in out.iter_mut().zip(x).zip(dv.as_chunks::<2>().0) {
+        let d = alpha * C::new(re, im);
         *o = if polar && turns(*x) { x * math::cexp(d / x) } else { x + d };
     }
     for ((o, x), d) in out.iter_mut().zip(x).skip(n).zip(dq) {
         *o = x + alpha * d;
     }
 }
+
+/// Consecutive damped steps that lower the mismatch norm by less than 1 % after which Newton
+/// stops as unsolvable.
+const STALLS: u32 = 4;
 
 /// Outcome of a Newton attempt.
 pub(crate) struct Outcome {
@@ -231,6 +248,18 @@ pub(crate) struct Outcome {
     pub residuals: Vec<f64>,
     pub state: State,
     pub worst: usize,
+    /// The free pin with the largest current mismatch at the last iterate, and that mismatch
+    /// (per unit).
+    pub mismatch: Option<(usize, f64)>,
+}
+
+/// The free pin with the largest current mismatch and its magnitude.
+fn largest(f: &[C]) -> Option<(usize, f64)> {
+    f.iter().map(|x| math::abs(*x)).enumerate().fold(None, |best, (i, m)| match best {
+        Some((_, b)) if b >= m => best,
+        _ if m.is_finite() => Some((i, m)),
+        _ => best,
+    })
 }
 
 /// Newton from `x0` (voltages, then held reactive powers) until the largest step is below
@@ -245,7 +274,14 @@ pub(crate) fn solve(
 ) -> Outcome {
     let net = &prep.network;
     let n = net.free_base.len();
-    let mut out = Outcome { x: x0, iterations: 0, residuals: Vec::new(), state: State::Running, worst: 0 };
+    let mut out = Outcome {
+        x: x0,
+        iterations: 0,
+        residuals: Vec::new(),
+        state: State::Running,
+        worst: 0,
+        mismatch: None,
+    };
     let Some(pattern) = prep.jacobian() else {
         out.state = State::Failed(StopReason::Singular);
         return out;
@@ -265,7 +301,17 @@ pub(crate) fn solve(
     let unknowns = size(prep);
     let mut rhs = vec![0.0f64; unknowns];
     let mut effective = Vec::new();
-    let mut norm = mismatch(prep, case, targets, &out.x, &mut inj, &mut f, &mut phi);
+    let mut weight = vec![0.0f64; n];
+    for (&(r, c), y) in net.y_entries.iter().zip(&net.y_values) {
+        if r == c {
+            weight[r] += math::abs(*y);
+        }
+    }
+    for w in &mut weight {
+        *w = if *w > 0.0 { 1.0 / *w } else { 1.0 };
+    }
+    let mut norm = mismatch(prep, case, targets, &weight, &out.x, &mut inj, &mut f, &mut phi);
+    let mut stalls = 0;
     while out.iterations < limit {
         values_at(prep, case, targets, &out.x, &base_values, &mut effective, &mut values);
         power_balance(&diagonal, &out.x, &f, &mut values);
@@ -307,7 +353,7 @@ pub(crate) fn solve(
             // voltages meet their equations there too (the step may cross a limit).
             step(&out.x, &rhs, 1.0, n, &mut trial);
             let met = targets.is_empty() || {
-                norm = mismatch(prep, case, targets, &trial, &mut inj, &mut f, &mut phi);
+                norm = mismatch(prep, case, targets, &weight, &trial, &mut inj, &mut f, &mut phi);
                 phi.iter().enumerate().all(|(g, x)| hold::as_voltage(targets, g, *x) <= tolerance)
             };
             out.x.copy_from_slice(&trial);
@@ -325,18 +371,26 @@ pub(crate) fn solve(
         let mut trial_norm = f64::INFINITY;
         for _ in 0..=10 {
             step(&out.x, &rhs, alpha, n, &mut trial);
-            trial_norm = mismatch(prep, case, targets, &trial, &mut inj, &mut f, &mut phi);
+            trial_norm = mismatch(prep, case, targets, &weight, &trial, &mut inj, &mut f, &mut phi);
             if trial_norm.is_finite() && trial_norm <= (1.0 - 1e-4 * alpha) * norm {
                 break;
             }
             alpha *= 0.5;
         }
+        // A damped step that barely lowers the norm: the iterate is on a plateau of ‖F‖.
+        let stalled = alpha < 1.0 && trial_norm.is_finite() && trial_norm > 0.99 * norm;
         out.x.copy_from_slice(&trial);
         norm = trial_norm;
         out.iterations += 1;
         out.residuals.push(full);
+        out.mismatch = largest(&f);
         if !full.is_finite() || !norm.is_finite() {
             out.state = State::Failed(StopReason::NonFinite);
+            return out;
+        }
+        stalls = if stalled { stalls + 1 } else { 0 };
+        if stalls == STALLS {
+            out.state = State::Failed(StopReason::Unsolvable);
             return out;
         }
     }

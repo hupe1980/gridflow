@@ -221,10 +221,12 @@ pub enum SolveMethod {
     Wls,
     /// A short circuit by the equivalent voltage source method (linear, no iterations).
     ShortCircuit,
+    /// Voltages given by the caller and evaluated, not solved ([`crate::Grid::check`]).
+    Given,
 }
 
 impl SolveMethod {
-    /// `fixed_point`, `newton`, `wls` or `short_circuit`.
+    /// `fixed_point`, `newton`, `wls`, `short_circuit` or `given`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -232,6 +234,7 @@ impl SolveMethod {
             SolveMethod::Newton => "newton",
             SolveMethod::Wls => "wls",
             SolveMethod::ShortCircuit => "short_circuit",
+            SolveMethod::Given => "given",
         }
     }
 }
@@ -256,6 +259,11 @@ pub enum StopReason {
     NonFinite,
     /// A linear system could not be solved (the network matrix is singular).
     Singular,
+    /// Newton's damped steps stopped lowering the mismatch (by less than 1 %, four times in a
+    /// row): the iterate sits on a plateau of the mismatch at a non-zero value, where the
+    /// Jacobian turns singular, the signature of a grid without an operating point (Iwamoto & Tamura 1981, IEEE TPAS
+    /// 100(4); Overbye 1994, IEEE TPWRS 9(3), §II).
+    Unsolvable,
 }
 
 impl StopReason {
@@ -268,6 +276,7 @@ impl StopReason {
             StopReason::Divergence => "divergence",
             StopReason::NonFinite => "non_finite",
             StopReason::Singular => "singular",
+            StopReason::Unsolvable => "unsolvable",
         }
     }
 }
@@ -287,6 +296,12 @@ pub struct Attempt {
     pub worst: Option<(Id, Terminal)>,
     /// Generators at that node that hold its voltage or follow it by Q(U) or P(U).
     pub controls: Vec<Id>,
+    /// The largest current mismatch at the last iterate (A) and the node and terminal where it
+    /// is: what remains of Kirchhoff's current law. Newton attempts only.
+    pub mismatch: Option<(f64, Id, Terminal)>,
+    /// Generators at a reactive limit at the last iterate: they no longer hold their voltage.
+    /// Newton attempts with reactive limits only.
+    pub at_limit: Vec<Id>,
 }
 
 /// No method reached the tolerance.
@@ -320,6 +335,9 @@ impl fmt::Display for NotConverged {
             if let Some((node, terminal)) = a.worst {
                 write!(f, ", largest at node {node} terminal {terminal}")?;
             }
+            if let Some((amperes, node, terminal)) = a.mismatch {
+                write!(f, ", mismatch {amperes:.3e} A at node {node} terminal {terminal}")?;
+            }
             if !a.controls.is_empty() {
                 let ids: Vec<String> = a.controls.iter().map(ToString::to_string).collect();
                 write!(
@@ -330,8 +348,26 @@ impl fmt::Display for NotConverged {
                     if ids.len() == 1 { "s" } else { "" }
                 )?;
             }
+            if !a.at_limit.is_empty() {
+                const SHOWN: usize = 5;
+                let ids: Vec<String> = a.at_limit.iter().take(SHOWN).map(ToString::to_string).collect();
+                let more = a.at_limit.len().saturating_sub(SHOWN);
+                let more = if more == 0 { String::new() } else { format!(" and {more} more") };
+                let many = if a.at_limit.len() == 1 { "" } else { "s" };
+                write!(f, "; at a reactive limit: generator{many} {}{more}", ids.join(", "))?;
+            }
         }
         let newton_tried = self.attempts.iter().any(|a| a.method == SolveMethod::Newton);
+        if let Some(a) = self.attempts.iter().find(|a| a.reason == StopReason::Unsolvable) {
+            let near = a.mismatch.map(|(_, node, _)| format!(" near node {node}")).unwrap_or_default();
+            let limits = if a.at_limit.is_empty() { "" } else { ", raise the reactive limits named" };
+            return write!(
+                f,
+                "\n  fix: the grid likely cannot carry this load: the mismatch stops falling where the \
+                 Jacobian turns singular, so no operating point is near; reduce the load{limits} or \
+                 reinforce the grid{near}"
+            );
+        }
         if self.attempts.iter().any(|a| !a.controls.is_empty()) {
             if newton_tried {
                 return write!(
@@ -363,13 +399,20 @@ impl fmt::Display for NotConverged {
     }
 }
 
-/// Text from the input, shown with control characters escaped.
+/// Text from the input, shown with control characters and bidirectional formatting characters
+/// escaped: the latter reorder what a terminal shows (Boucher & Anderson 2021, *Trojan Source*,
+/// arXiv:2111.00169; Unicode Standard Annex #9, §2).
 pub(crate) struct Escaped<'a>(pub &'a str);
+
+/// The explicit bidirectional formatting characters of UAX #9, §2, and the marks.
+fn bidirectional(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
 
 impl fmt::Display for Escaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for c in self.0.chars() {
-            if c.is_control() {
+            if c.is_control() || bidirectional(c) {
                 write!(f, "{}", c.escape_unicode())?;
             } else {
                 fmt::Write::write_char(f, c)?;
@@ -394,5 +437,13 @@ mod tests {
         let text = e.to_string();
         assert!(!text.contains('\u{1b}'));
         assert!(text.contains("\\u{1b}"));
+    }
+
+    #[test]
+    fn bidirectional_overrides_are_escaped() {
+        let e = Error::Unsupported { what: "name \u{202e}gnp.exe".into() };
+        let text = e.to_string();
+        assert!(!text.contains('\u{202e}'));
+        assert!(text.contains("\\u{202e}"));
     }
 }

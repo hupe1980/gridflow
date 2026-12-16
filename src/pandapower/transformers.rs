@@ -707,10 +707,8 @@ impl<'a> Converter<'a> {
                 let mut arms = values.map(|arm| arm.map(|(_, v)| v));
                 // pandapower takes the impedance at the position in short circuits too.
                 if let Some(row) = &row {
-                    for (arm, z) in arms.iter_mut().zip(row.impedance.chunks_exact(2)) {
-                        if let ([.., vk, vkr], [z, r]) = (arm, z) {
-                            (*vk, *vkr) = (*z, *r);
-                        }
+                    for ([.., vk, vkr], &[z, r]) in arms.iter_mut().zip(row.impedance.as_chunks::<2>().0) {
+                        (*vk, *vkr) = (z, r);
                     }
                 }
                 let impedances = c.star(i, &arms)?;

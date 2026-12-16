@@ -1,6 +1,6 @@
 +++
 title = "Command line"
-description = "Run power flow from the command line with gridflow. Supply a grid and optional batch profiles, then export voltages, currents or loading to CSV or JSON."
+description = "Power flow, state estimation, short circuit, hosting capacity and N-1 from the command line: give a grid, get voltages, currents or loading as CSV or JSON."
 weight = 15
 
 [extra]
@@ -24,7 +24,8 @@ node  terminal  voltage_re  voltage_im        u      u_pu  u_neutral_pu         
 ```
 
 The grid is a file of gridflow JSON, [Power Grid Model](@/docs/power-grid-model.md) input JSON or
-[pandapower](@/docs/pandapower.md#without-pandapower) JSON, or a folder of
+[pandapower](@/docs/pandapower.md#without-pandapower) JSON, a [MATPOWER](@/docs/matpower.md) case
+file, a [CGMES](@/docs/cgmes.md) model (a folder, a zip archive or an XML file), or a folder of
 [SimBench](@/docs/simbench.md) tables; the format is detected.
 `python -m gridflow` runs the same command.
 
@@ -33,9 +34,10 @@ The grid is a file of gridflow JSON, [Power Grid Model](@/docs/power-grid-model.
 | Command | Prints | Main options |
 |---|---|---|
 | `example [NAME]` | built-in grid as JSON | `feeder` (default), `measured` or `substation` |
-| `check GRID` | whether the grid is valid, or every problem with its fix | |
-| `solve GRID` | a result table of the power flow | `--table nodes\|voltages\|loadings\|branches\|conductors\|appliances\|connections\|regulators`, `--batch UPDATE` or `--profiles JSON`, `--symmetry`, `--method`, `--taps`, `--tolerance`, `--threads` |
-| `estimate GRID` | the measurements with their residuals, or a table of the estimated state | `--table`, `--pseudo-sigma`, `--symmetry`, `--tolerance` |
+| `check GRID` | whether the grid is valid, or every problem with its fix; with `--voltages`, how well voltages computed elsewhere meet the grid's equations | `--voltages CSV`, `--table islands\|nodes\|branches\|…`, `--symmetry` |
+| `solve GRID` | a result table of the power flow | `--table nodes\|voltages\|loadings\|branches\|conductors\|appliances\|connections\|regulators\|islands`, `--batch UPDATE` or `--profiles JSON`, `--symmetry`, `--method`, `--taps`, `--tolerance`, `--threads` |
+| `estimate GRID` | the measurements with their residuals, the estimated taps, or a table of the estimated state | `--table measurements\|taps\|nodes\|…`, `--taps [IDS]`, `--pseudo-sigma`, `--symmetry`, `--tolerance` |
+| `observability GRID` | the sources and transformer taps the measurements do not determine | `--taps IDS`, `--pseudo-sigma`, `--symmetry` |
 | `short-circuit GRID` | `I_k''`, `i_p`, `I_th` and the limiting impedance per node and fault type | `--case max\|min`, `--lv-tolerance 10\|6`, `--nodes` |
 | `hosting-capacity GRID` | the capacity per node and what limits it | `--direction`, `--phase`, `--cos-phi`, `--u-min`, `--u-max`, `--max-change`, `--max-loading`, `--nodes`, `--together`, `--taps` |
 | `envelopes GRID` | import and export envelope per forecast step and what limits each | `--batch UPDATE`, `--nodes`, `--cos-phi`, `--u-min`, `--u-max`, `--max-loading`, `--symmetry`, `--taps`, `--threads` |
@@ -46,6 +48,24 @@ The grid is a file of gridflow JSON, [Power Grid Model](@/docs/power-grid-model.
 in the [hosting capacity](@/docs/hosting-capacity.md), [operating envelopes](@/docs/envelopes.md), [contingencies](@/docs/contingencies.md),
 [short circuit](@/docs/short-circuit.md) and [sensitivities](@/docs/sensitivities.md)
 guides. Lists of ids are comma-separated: `--nodes 3,4,7`.
+
+## Check voltages from another tool
+
+`check GRID --voltages CSV` evaluates phase-to-earth voltages computed elsewhere on the grid's
+model. The CSV has a row per conductor with `node`, `terminal` and either `voltage_re` and
+`voltage_im` in volts, as `solve --table nodes` writes them, or `u` in volts and `angle_deg`.
+It prints the island table: per supplied island the largest current mismatch, where it is and
+its [relative size](@/docs/methods.md#convergence); `--table` prints any other result table
+recomputed from those voltages instead. `unchecked` counts the conductors without an equation
+of their own: where a source feeds the island or a generator holds the voltage, their power is
+what the solve finds.
+
+```text
+$ gridflow solve feeder.json --table nodes -o nodes.csv
+$ gridflow check feeder.json --voltages nodes.csv
+island  nodes  sources  unchecked     mismatch  kind  id  terminal     relative
+     1      3        1          1  6.85409e-08  node   3  a         1.00193e-11
+```
 
 ## Batches
 

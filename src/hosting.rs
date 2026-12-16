@@ -341,11 +341,11 @@ impl Search {
         if b.feasible() {
             if self.hi.is_none() {
                 self.prev = Some((self.lo, self.m_lo));
-            } else if self.last_lo == Some(true) {
-                if let Some((_, Some(m), _)) = &mut self.hi {
-                    for x in m.iter_mut() {
-                        *x *= 0.5;
-                    }
+            } else if self.last_lo == Some(true)
+                && let Some((_, Some(m), _)) = &mut self.hi
+            {
+                for x in m.iter_mut() {
+                    *x *= 0.5;
                 }
             }
             self.lo = p;

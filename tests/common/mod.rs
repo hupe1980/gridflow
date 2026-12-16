@@ -4,6 +4,8 @@
 #![allow(clippy::disallowed_methods)]
 #![allow(dead_code)]
 
+pub mod cgmes;
+
 use gridflow::{ElementKind, Grid, Solution};
 
 /// Power balance: sources + generators = loads + shunts + losses (relative 1e-6 or 1 mW),
@@ -30,6 +32,20 @@ pub fn check(grid: &Grid, sol: &Solution) {
             (p - a.p[k]).abs() <= tol && (q - a.q[k]).abs() <= tol,
             "connections of {} do not sum",
             a.id[k]
+        );
+    }
+    // Kirchhoff's current law per island, independent of the solver's step test.
+    let islands = sol.islands();
+    for k in 0..islands.len() {
+        assert!(
+            islands.relative[k] <= 1e-6,
+            "island {} off by {:.3e} A ({:.3e}) at {:?} {} {:?}",
+            islands.island[k],
+            islands.mismatch[k],
+            islands.relative[k],
+            islands.kind[k],
+            islands.id[k],
+            islands.terminal[k]
         );
     }
     let balance = fed - drawn - sol.losses();

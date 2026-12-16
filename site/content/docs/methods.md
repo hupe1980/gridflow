@@ -101,6 +101,11 @@ A tap that adds `k` times the rated voltage at the angle α gives its winding th
 (Zimmerman & Murillo-Sánchez 2024, [MATPOWER User's
 Manual](https://matpower.org/docs/MATPOWER-manual-8.0.pdf) 8.0, §3.2, eq. 3.2).
 
+A CGMES model's phase tap changers give their angle and ratio per step by Annex D of the CGMES
+2.5 technical specification (IEC 61970-600-1 Ed. 2): linear, symmetrical (`2·atan(n·u/2)`,
+§D.4.2) and asymmetrical (§D.6.2), with the series reactance between `xMin` and `xMax` by §D.4.3
+and §D.6.3; see [CGMES models](@/docs/cgmes.md#what-is-read).
+
 In an asymmetric solve it is a real matrix over the phase voltages, because a phase shifter
 adds voltages of the other phases to each phase. It turns the positive sequence by φ and the
 negative sequence by −φ, as a vector group does (Kirtley 2011, [Introduction to Electric Power
@@ -173,8 +178,27 @@ clippy `disallowed-methods` list, as in gridflow's
 The tolerance (default `1e-8` pu) bounds the largest voltage change of the last iteration
 over all terminals. A result is returned only when it is reached. Otherwise the error
 lists each method tried with its stop reason (iteration limit, stagnation, divergence,
-non-finite values, singular matrix), the last residual and the terminal where it was
-largest, with any generator at that node that holds a voltage or follows it by Q(U) or P(U). The fixed point diverges where a part of the grid is tied to earth only weakly,
+non-finite values, singular matrix, unsolvable), the last residual and the terminal where it was
+largest, with any generator at that node that holds a voltage or follows it by Q(U) or P(U).
+Newton's attempts also give the largest current mismatch in amperes and its terminal.
+
+**Unsolvable.** Past the nose of the PV curve no operating point exists. Newton's iterate then
+settles where ‖F‖ has a non-zero minimum and the Jacobian is singular: the optimal step length
+of Iwamoto & Tamura (1981, IEEE Trans. PAS 100(4)) goes to zero, and the remaining mismatch
+measures how far the case is from solvable (Overbye 1994, IEEE TPWRS 9(3), §II–III). Newton
+stops as `unsolvable` after four damped steps in a row that each lower ‖F‖ by less than 1 %,
+and the error names the terminal with the largest mismatch: reduce the load or reinforce the
+grid there.
+
+**Kirchhoff's law per island.** Every solution carries `islands()`, one row per supplied island
+(the components of supplied nodes joined by closed lines, links and transformers; Tarjan 1975,
+J. ACM 22(2)). The row gives the residual of the network equations `F(V) = Y·V − b − i(V)` at the
+reported voltages, element by element: the largest current mismatch in amperes, its terminal,
+and the mismatch relative to the terms that meet there, `|F_k| / (Σ|y_kj|·|v_j| + Σ|i_k|)`, the
+componentwise backward error of Oettli & Prager (1964, Numer. Math. 6, Theorem 1). It does not
+reuse the solver's stopping test, so it shows that the equations hold, not only that the
+iteration stopped moving. `Grid::check` computes the same table, and every result table, from
+voltages another tool computed for the grid. The fixed point diverges where a part of the grid is tied to earth only weakly,
 for example by line capacitance behind an unearthed winding; `Method::Auto` then continues
 with Newton. The
 fixed point runs at most 100 iterations, Newton at most 20, unless `max_iterations` says
@@ -188,16 +212,23 @@ current-injection Newton (da Costa, Martins & Pereira 1999, IEEE TPWRS 14(4)), w
 equation
 
 ```text
-Q − clamp(Q − γ·(U − U_set), Q_min, Q_max) = 0
+Q − clamp(Q − γ·(U − U_set + s·Q), Q_min, Q_max) = 0
 ```
 
-where `U` is the mean voltage over the connections. A solution either meets the set point
+where `U` is the mean voltage over the connections, at the generator's own node or at the node
+it holds, and `s` the slope of a static var compensator, its voltage drop per reactive power
+produced (Kundur 1994, *Power System Stability and Control*, §11.2.2; 0 for a machine). A
+solution either meets the set point
 with `Q` inside the limits, or has `Q` at a limit and the voltage on the side that limit
 explains: the limits as a complementarity problem (Sundaresh & Rao 2014, Electr. Power Syst.
 Res. 109), without switching nodes between types in an outer loop. The equation is piecewise
 smooth, and Newton takes the piece the iterate lies on, so a generator enters and leaves a
 limit as the iteration goes (Hintermüller, Ito & Kunisch 2002, SIAM J. Optim. 13(3)). `γ` is
 the size of the node's admittance; it scales the equation and does not change its solutions.
+Newton's step length minimizes the mismatch with each balance row divided by its node's
+admittance and each hold row by `γ` (Dennis & Schnabel 1996, *Numerical Methods for
+Unconstrained Optimization*, §7.1): an ideal source's admittance would otherwise drown the last
+correction of a reactive power in rounding.
 
 Newton starts from 1 pu at every node, turned by the transformers' phase shifts between the node
 and its source. In transmission networks the angles may lie far from there, so on grids with a
@@ -310,6 +341,29 @@ the state block of the inverse Lagrangian matrix (Handschin, Schweppe, Kohlas & 
 for, one solve per measurement. Source voltages are the only unknowns without a
 pseudo-measurement, so the estimate is refused as `not_observable` when the variance of one
 of them, its diagonal entry of `E`, exceeds (0.1 pu)², and when the factorisation fails.
+
+### Tap positions
+
+A two-winding transformer's admittance depends on an in-phase tap only through the tapped
+winding's voltage `u(p)`, and every entry between pins `l` and `m` scales as `1/(u_l·u_m)`.
+So `Y(p) = D(p)·(Y₀ − E)·D(p) + E`, with `Y₀` the admittance at the given position, `D` the
+factor `u(p₀)/u(p)` on the tapped side's pins and `E` the star point's earthing. Each
+estimated tap adds one continuous unknown per transformer, shared by its phases, bounded by
+its range and rounded to the nearest step afterwards (Stieners, Numair & Vanin 2026,
+*Scalable Transformer Tap Estimation for Realistic MV/LV Distribution Networks*,
+arXiv 2612.06052, §2.2.2, eqs. 17, 20, 21); the objective stays weighted least squares.
+Kirchhoff's law becomes bilinear in the tap and the voltages. Steps linearise it (sequential
+quadratic programming with the Gauss–Newton Hessian) and backtrack on the ℓ₁ merit
+`J + μ·‖c(x)‖₁` (Han 1977, JOTA 22(3); Nocedal & Wright 2006, §15.4). A tap's unknown is
+eliminated next to its transformer's first pin, which adds no fill. A step past the range is
+projected onto it; a tap projected twice in a row is held at the limit (an active-set step;
+Nocedal & Wright 2006, §16.5). The prior at the given position, σ = half the range, keeps an
+unmetered tap determined; its posterior σ, the tap's diagonal entry of the inverse system,
+costs one sparse solve along the elimination tree (Gilbert 1994, SIAM J. Matrix Anal. Appl.
+15(1)). A second estimate at the rounded positions gives the tables.
+
+The χ² threshold of `bad_data` inverts the regularized incomplete gamma function, from its
+series and continued fraction (Abramowitz & Stegun 1964, 6.5.29 and 6.5.31), by bisection.
 
 ## Short circuit
 

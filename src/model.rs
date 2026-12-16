@@ -1368,11 +1368,20 @@ pub enum Control {
     },
     /// Voltage held at `u_pu` by the reactive power (a PV node), within the limits; at a
     /// limit the voltage departs from the set point. `u_pu` is the mean over the generator's
-    /// connections. Generators at one node share the reactive power equally, each within its
-    /// own limits.
+    /// connections, or over the same connections at `node`. Generators at one node share the
+    /// reactive power equally, each within its own limits.
     Voltage {
         /// Set point `U/U_n`.
         u_pu: f64,
+        /// The node whose voltage it holds, in its island (default: its own). No other
+        /// generator may hold that node.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<Id>,
+        /// Voltage drop per reactive power produced, in volts (line to line) per var (all
+        /// connections): the held voltage is `u_pu − slope·Q/U_n`, a static var compensator's
+        /// slope (IEC 61970-301 `StaticVarCompensator.slope`; Kundur 1994, §11.2.2). Default 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slope_v_per_var: Option<f64>,
         /// Least reactive power produced, in var (default: no limit).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         q_min_var: Option<f64>,
@@ -1429,7 +1438,13 @@ impl Load {
     #[must_use]
     pub fn holding(mut self, u_pu: f64) -> Load {
         self.q = PowerSpec::default();
-        self.control = Some(Control::Voltage { u_pu, q_min_var: None, q_max_var: None });
+        self.control = Some(Control::Voltage {
+            u_pu,
+            node: None,
+            slope_v_per_var: None,
+            q_min_var: None,
+            q_max_var: None,
+        });
         self
     }
 

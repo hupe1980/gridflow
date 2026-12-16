@@ -30,6 +30,18 @@ pub(crate) fn asin(x: f64) -> f64 {
     libm::asin(x)
 }
 
+/// Tangent.
+#[cfg(feature = "cim")]
+pub(crate) fn tan(x: f64) -> f64 {
+    libm::tan(x)
+}
+
+/// Arctangent, in (−π/2, π/2).
+#[cfg(feature = "cim")]
+pub(crate) fn atan(x: f64) -> f64 {
+    libm::atan(x)
+}
+
 /// The angle of the point `(x, y)`, in (−π, π].
 pub(crate) fn atan2(y: f64, x: f64) -> f64 {
     libm::atan2(y, x)

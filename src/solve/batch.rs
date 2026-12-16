@@ -1593,6 +1593,7 @@ fn block(prep: &Prepared, cases: &[Case], options: &Options) -> Vec<Result<Conve
                 col.iterations,
                 col.last_residual(),
                 col.worst,
+                None,
             );
             if options.method == Method::Auto {
                 newton_attempt(prep, case, options, vec![failed])

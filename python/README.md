@@ -80,8 +80,9 @@ print(batch.appliances["q"][:, batch.appliances["id"] == 50])  # −1200, −180
 import gridflow
 
 measured = gridflow.example("measured")
-estimate = measured.estimate()
-estimate.measurements  # inspect normalized residuals for suspect readings
+estimate = measured.estimate()  # taps=True also estimates unmetered transformer taps
+estimate.measurements  # residuals and normalized residuals
+estimate.bad_data(0.99)  # chi-square test and the worst reading; nothing is dropped
 
 readings = {"measurements": {"id": [51], "value": [[220], [221], [219]]}}
 for start, part in measured.estimate_batch_chunks(readings, chunk_size=2):
@@ -98,12 +99,11 @@ when the corresponding package is installed.
 
 ## Import a network
 
-pandapower and SimBench files load with `gridflow.load`, without pandapower; `grid.names` keeps the
-file's names (`grid.id("load", "House 7")`), and `grid.assumptions` lists what the file left open and
-the import filled in. `grid.four_wire(10.0)` builds such a grid's low-voltage part four-wire (TN-C-S,
-10 Ω at each customer), so single-phase loads raise the neutral; `solution.u_neutral_pu(node)` and
-`solution.loading(line, "to", "n")` read a customer's voltage and a cable's neutral. A pandapower network in memory loads
-in one call too, and gridflow stands in for
+`gridflow.load` opens Power Grid Model and pandapower JSON, MATPOWER case files, CGMES 2.4.15 and
+3.0 models (folders, zip archives, XML) and SimBench CSV tables, without pandapower installed.
+`grid.names` keeps the file's names (`grid.id("load", "House 7")`) and `grid.assumptions` lists what
+the import filled in. `grid.four_wire(10.0)` builds a grid's low-voltage part four-wire (TN-C-S,
+10 Ω at each customer), so single-phase loads raise the neutral. gridflow also stands in for
 `pandapower.runpp`, its time series and its `calc_sc`, writing the same result tables:
 
 ```py
@@ -128,6 +128,7 @@ gridflow hosting-capacity feeder.json --max-change 0.03 -f json
 gridflow contingencies grid.json --violated      # outages that break a limit
 gridflow envelopes grid.json --batch day.json    # operating envelopes per step
 gridflow check grid.json                         # every problem with its fix
+gridflow estimate grid.json --taps --table taps  # estimated transformer taps
 ```
 
 Wheels are abi3 for CPython 3.11 and later; NumPy is the only dependency, pandas and

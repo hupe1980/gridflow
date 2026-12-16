@@ -26,8 +26,8 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable, Iterator, Mapping
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -41,11 +41,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Assumption",
+    "BadData",
     "BatchSolution",
+    "Columns",
     "Error",
     "Estimate",
     "FaultSolution",
     "Grid",
+    "Observability",
     "Sensitivities",
     "Simulation",
     "Solution",
@@ -84,6 +87,35 @@ class Assumption(TypedDict):
     rule: str
     value: str
     message: str
+
+
+class Observability(TypedDict):
+    """What the measurements leave undetermined (:meth:`Grid.observability`): ``sources`` whose
+    voltage and transformers whose ``taps`` they do not determine."""
+
+    sources: list[int]
+    taps: list[int]
+
+
+class BadData(TypedDict):
+    """The bad-data tests of an estimate (:meth:`Estimate.bad_data`): the ``objective`` J, its
+    ``degrees_of_freedom``, the χ² ``threshold`` J stays below without bad data, whether J
+    exceeds it (``detected``), and the measurement row with the largest normalized residual
+    (``worst``, None without one) and that residual (``normalized``)."""
+
+    objective: float
+    degrees_of_freedom: int
+    threshold: float
+    detected: bool
+    worst: int | None
+    normalized: float
+
+
+class Columns(Protocol):
+    """Anything that gives a column by name: a :class:`Table`, a dict of arrays or a pandas or
+    polars DataFrame."""
+
+    def __getitem__(self, name: str, /) -> Any: ...
 
 
 _DTYPES = {"f8": "<f8", "i8": "<i8", "c16": "<c16", "bool": "?"}
@@ -235,6 +267,16 @@ class Solution:
         """id, kind, node, terminal, to (a terminal or ``earth``), p, q: per phase connection."""
         return Table._from_native(self._native.table("connections"))
 
+    @property
+    def islands(self) -> Table:
+        """Kirchhoff's current law per supplied island at these voltages, independent of the
+        solver's step test: island (lowest node id), nodes, sources, unchecked (conductors
+        not evaluated: held voltages in :meth:`Grid.check`), mismatch (A) at the conductor with
+        the largest relative mismatch, kind (``node``, or ``transformer`` for a star point),
+        id, terminal (``""`` for a star point) and relative (mismatch over the sum of the
+        magnitudes of the currents that meet there). Empty for a fault."""
+        return Table._from_native(self._native.table("islands"))
+
     def voltage(self, node: int, terminal: Terminal = "a") -> complex | None:
         """Complex phase-to-earth voltage of a node terminal in volts."""
         v = self._native.voltage(node, terminal)
@@ -266,6 +308,15 @@ class Solution:
         )
 
 
+def _tap_ids(taps: bool | Sequence[int]) -> list[int] | None:
+    """The transformer ids of ``taps``: None for every qualifying one (True), [] for none."""
+    if taps is True:
+        return None
+    if taps is False:
+        return []
+    return [int(t) for t in taps]
+
+
 class Estimate:
     """An estimated state: the power-flow tables of the estimate and its measurements."""
 
@@ -283,6 +334,18 @@ class Estimate:
         estimated, sigma, residual and normalized (NaN for a critical measurement); SI units.
         A normalized residual above about 3 points to a bad measurement."""
         return Table._from_native(self._native.measurements())
+
+    @property
+    def taps(self) -> Table:
+        """Estimated taps (``Grid.estimate(taps=...)``): id, given, estimated (continuous
+        position), sigma, observable, at_limit, and position (the step the tables use: the
+        nearest one if observable, else the given one). Empty without tap estimation."""
+        return Table._from_native(self._native.taps())
+
+    def bad_data(self, confidence: float = 0.99) -> BadData:
+        """The χ² test of J at ``confidence`` and the largest normalized residual. Nothing is
+        removed: drop the measurement you judge bad and estimate again."""
+        return self._native.bad_data(confidence)  # type: ignore[return-value]
 
     @property
     def objective(self) -> float:
@@ -807,6 +870,34 @@ class Grid:
         return cls(_native.Grid.from_pandapower_json(text, enforce_q_lims, tap_control))
 
     @classmethod
+    def from_matpower(cls, text: str, *, enforce_q_lims: bool = False) -> Grid:
+        """Read the text of a MATPOWER case file (``case9.m``). Node ids are bus numbers;
+        branches and generators are named by their row from 1, ``grid.id("branch", "7")``,
+        loads and shunts by their bus. ``enforce_q_lims``: generators at PV buses keep within
+        ``QMIN`` and ``QMAX``, as MATPOWER's ``ENFORCE_Q_LIMS``."""
+        return cls(_native.Grid.from_matpower(text, enforce_q_lims))
+
+    @classmethod
+    def from_cgmes(
+        cls,
+        source: str | os.PathLike[str] | Sequence[str],
+        *,
+        enforce_q_lims: bool = False,
+    ) -> Grid:
+        """Read a CGMES 2.4.15 or 3.0 model: a path to a folder, a zip archive or an XML file,
+        or the texts of its documents (equipment, steady-state hypothesis, topology; state
+        variables are not needed). Zip archives may hold further zip archives, one level
+        deep. Nodes and elements are named by mRID in a table named after their CIM class,
+        ``grid.id("ACLineSegment", mrid)``; what cannot be represented raises
+        :class:`Error` listing every element. ``enforce_q_lims``: regulating units keep within
+        ``minQ`` and ``maxQ``."""
+        if isinstance(source, (str, os.PathLike)):
+            documents = _cgmes_documents(source)
+        else:
+            documents = list(source)
+        return cls(_native.Grid.from_cgmes(documents, enforce_q_lims))
+
+    @classmethod
     def from_simbench_csv(
         cls,
         source: str | os.PathLike[str] | Mapping[str, str],
@@ -919,6 +1010,21 @@ class Grid:
             self._native.solve(symmetry, method, tolerance, max_iterations, acceleration, taps)
         )
 
+    def check(self, voltages: Columns, symmetry: Symmetry = "auto") -> Solution:
+        """Evaluate voltages computed elsewhere (pandapower, OpenDSS, a measurement campaign)
+        on this grid: every table recomputed from them and :attr:`Solution.islands`, how well
+        Kirchhoff's current law holds there. Nothing is solved; the method is ``given``.
+
+        ``voltages`` has columns ``node``, ``terminal`` and ``voltage`` (complex phase-to-earth
+        volts), one row per conductor of every supplied node, as :attr:`Solution.nodes` has
+        them. A symmetric check needs phase a; b, c and the neutral, when given, must follow
+        it. Raises :class:`Error` listing every unknown, duplicate, missing or non-finite row.
+        """
+        node = np.ascontiguousarray(np.asarray(voltages["node"]), dtype="<i8")
+        terminal = [str(t) for t in np.asarray(voltages["terminal"])]
+        voltage = np.ascontiguousarray(np.asarray(voltages["voltage"]), dtype="<c16")
+        return Solution(self._native.check(node.tobytes(), terminal, voltage.tobytes(), symmetry))
+
     def solve_batch(
         self,
         updates: str | Mapping[str, _UpdateSpec],
@@ -1025,16 +1131,34 @@ class Grid:
         tolerance: float = 1e-8,
         max_iterations: int | None = None,
         pseudo_sigma: float = 0.5,
+        taps: bool | Sequence[int] = False,
     ) -> Estimate:
         """Estimate the state from the grid's measurements (weighted least squares).
 
         Loads and generators without a power measurement enter with their scheduled power,
         uncertain by ``pseudo_sigma`` (relative; at least 100 VA per connection). ``auto`` is
-        asymmetric when the grid needs it or a measurement names a phase. Raises
-        :class:`Error` (kind ``not_observable``) when the measurements do not determine the
-        state.
+        asymmetric when the grid needs it or a measurement names a phase. ``taps`` estimates
+        transformer tap positions too: True for every transformer that qualifies, or a list of
+        transformer ids (see :attr:`Estimate.taps`). Raises :class:`Error` (kind
+        ``not_observable``) when the measurements do not determine the state.
         """
-        return Estimate(self._native.estimate(symmetry, tolerance, max_iterations, pseudo_sigma))
+        ids = _tap_ids(taps)
+        native = self._native.estimate(
+            symmetry, tolerance, max_iterations, pseudo_sigma, ids or None, taps is True
+        )
+        return Estimate(native)
+
+    def observability(
+        self,
+        taps: bool | Sequence[int] = True,
+        symmetry: Symmetry = "auto",
+        pseudo_sigma: float = 0.5,
+    ) -> Observability:
+        """What the measurements leave undetermined, without estimating: sources whose voltage
+        they do not determine, and the transformers of ``taps`` (as in :meth:`estimate`) whose
+        tap they do not determine."""
+        native = self._native.observability(symmetry, pseudo_sigma, _tap_ids(taps))
+        return native  # type: ignore[return-value]
 
     def estimate_batch(
         self,
@@ -1379,12 +1503,94 @@ def _simbench(source: str | os.PathLike[str] | Mapping[str, str]) -> list[tuple[
     return [(name, read_text(path)) for name, path in paths.items() if os.path.isfile(path)]
 
 
-def load(path: str | os.PathLike[str]) -> Grid:
-    """Read a grid: a file of gridflow JSON, Power Grid Model input JSON or pandapower JSON, or
-    a folder of SimBench tables (detected)."""
+def _limit_error(size: int) -> Error:
+    error = Error(f"input has {size} bytes, more than the limit of {_MAX_BYTES}")
+    error.kind = "limit"
+    error.problems = []
+    return error
+
+
+def _unzip(data: bytes, depth: int, budget: list[int]) -> list[str]:
+    """The XML documents of a zip archive, nested archives `depth` levels deep, inflating at
+    most ``budget[0]`` bytes in all: an archive's stated sizes are not trusted."""
+    import io
+    import zipfile
+
+    out = []
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for info in sorted(archive.infolist(), key=lambda i: i.filename):
+            name = info.filename.lower()
+            if info.is_dir() or not name.endswith((".xml", ".zip")):
+                continue
+            with archive.open(info) as member:
+                content = member.read(budget[0] + 1)
+            if len(content) > budget[0]:
+                raise _limit_error(_MAX_BYTES - budget[0] + len(content))
+            budget[0] -= len(content)
+            if name.endswith(".zip"):
+                if depth > 0:
+                    out += _unzip(content, depth - 1, budget)
+            else:
+                out.append(content.decode("utf-8"))
+    return out
+
+
+def _cgmes_documents(source: str | os.PathLike[str]) -> list[str]:
+    """The XML documents of a CGMES model in a folder, a zip archive or one file."""
+    path = os.fspath(source)
+    paths = (
+        sorted(os.path.join(path, n) for n in os.listdir(path)) if os.path.isdir(path) else [path]
+    )
+    budget = [_MAX_BYTES]
+    documents = []
+    for p in paths:
+        lower = p.lower()
+        if lower.endswith(".zip"):
+            if os.path.getsize(p) > budget[0]:
+                raise _limit_error(os.path.getsize(p))
+            with open(p, "rb") as f:
+                documents += _unzip(f.read(), 1, budget)
+        elif lower.endswith(".xml") or not os.path.isdir(path):
+            text = read_text(p)
+            if len(text) > budget[0]:
+                raise _limit_error(_MAX_BYTES - budget[0] + len(text))
+            budget[0] -= len(text)
+            documents.append(text)
+    if not documents:
+        raise FileNotFoundError(f"{path}: no CGMES documents (.xml or .zip)")
+    return documents
+
+
+def _is_cgmes(path: str) -> bool:
+    """A CGMES model: a zip archive, or XML text that declares RDF."""
     if os.path.isdir(path):
+        return any(n.lower().endswith((".xml", ".zip")) for n in os.listdir(path))
+    if path.lower().endswith(".zip"):
+        return True
+    with open(path, "rb") as f:
+        head = f.read(4096)
+    return head.lstrip().startswith(b"<") and b"rdf:RDF" in head
+
+
+def _is_matpower(text: str) -> bool:
+    """A MATPOWER case: no JSON, assignments to ``mpc.bus`` and ``mpc.branch``."""
+    head = text.lstrip()[:1]
+    return head not in ("{", "[") and "mpc.bus" in text and "mpc.branch" in text
+
+
+def load(path: str | os.PathLike[str]) -> Grid:
+    """Read a grid: a file of gridflow JSON, Power Grid Model input JSON, pandapower JSON or a
+    MATPOWER case, a CGMES model (XML file, zip archive or folder), or a folder of SimBench
+    tables (detected from the content)."""
+    if os.path.isdir(path) and os.path.isfile(os.path.join(path, "Node.csv")):
         return Grid.from_simbench_csv(path)
+    if _is_cgmes(os.fspath(path)):
+        return Grid.from_cgmes(path)
+    if os.path.isdir(path):
+        return Grid.from_simbench_csv(path)  # raises FileNotFoundError naming Node.csv
     text = read_text(path)
+    if _is_matpower(text):
+        return Grid.from_matpower(text)
     try:
         head = json.loads(text)
     except json.JSONDecodeError:

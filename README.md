@@ -42,12 +42,12 @@ state estimation and `gridflow.example("substation")` for a tap regulator and
 battery. Rust exposes their JSON as `gridflow::examples::MEASURED` and
 `gridflow::examples::SUBSTATION`.
 
-`gridflow.load` also opens Power Grid Model input, pandapower JSON files and folders of SimBench CSV
-tables; `grid.names` and `grid.id(table, name)` keep the file's names, and `grid.assumptions` lists
-what an import filled in, such as a vector group SimBench leaves open. In Rust: `Grid::from_pgm_json`, `from_pandapower_json` and `from_simbench_csv`.
-`grid.four_wire(10.0)` turns such a three-wire grid's low-voltage part into four-wire TN-C-S, so
-single-phase loads raise the neutral as they do in the street; `solution.u_neutral_pu(node, "a")` and
-`solution.loading(line, "to", "n")` read a customer's voltage and a cable's neutral.
+Other formats open with `gridflow.load` in Python and the command line, or `Grid::from_*` in
+Rust: Power Grid Model and pandapower JSON, MATPOWER case files, CGMES 2.4.15 and 3.0 models
+(folders, zip archives, XML) and SimBench CSV tables. `grid.names` keeps the file's names and
+`grid.assumptions` lists what an import filled in. `grid.four_wire(10.0)` turns a three-wire
+grid's low-voltage part into four-wire TN-C-S, so single-phase loads raise the neutral as they
+do in the street.
 
 ## What it does
 
@@ -59,13 +59,15 @@ single-phase loads raise the neutral as they do in the street; `solution.u_neutr
 | [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/) | on-load tap changers with line-drop compensation and cascades |
 | [Batches](https://hupe1980.github.io/gridflow/docs/batches/) | a year of profiles, switching states or cable types, all at once or in bounded chunks |
 | [Simulation over time](https://hupe1980.github.io/gridflow/docs/simulation/) | your own control between steps; tap delays, batteries, transformer ageing after IEC 60076-7 |
-| [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/) | weighted least squares from smart-meter and feeder measurements, with bad-data detection |
+| [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/) | weighted least squares from smart-meter and feeder measurements; unmetered transformer taps, observability and bad-data tests |
 | [Short circuit](https://hupe1980.github.io/gridflow/docs/short-circuit/) | IEC 60909 currents at every node for every fault type, with inverters and machines |
 | [Hosting capacity](https://hupe1980.github.io/gridflow/docs/hosting-capacity/) | the largest PV system, heat pump or charging point per node |
 | [Operating envelopes](https://hupe1980.github.io/gridflow/docs/envelopes/) | import and export limits of flexible connections per forecast step |
 | [Contingencies](https://hupe1980.github.io/gridflow/docs/contingencies/) | N-1: every line and transformer out of service in turn |
 | [Sensitivities](https://hupe1980.github.io/gridflow/docs/sensitivities/) | voltage and loading per watt, var and tap position |
 | [pandapower](https://hupe1980.github.io/gridflow/docs/pandapower/) | drop-in `runpp`, `run_timeseries` and `calc_sc` |
+| [MATPOWER](https://hupe1980.github.io/gridflow/docs/matpower/) | case files read as MATPOWER defines them |
+| [CGMES](https://hupe1980.github.io/gridflow/docs/cgmes/) | CGMES 2.4.15 and 3.0 models (IEC 61970 CIM/XML) with the specification's transformer and phase-shifter equivalents |
 | [Command line](https://hupe1980.github.io/gridflow/docs/cli/) | every study on a grid file, as a table, CSV or JSON |
 
 ## Model solar growth
@@ -105,11 +107,44 @@ assert limits["import_limit"][1] == "unsupplied"
 A disconnected selection gets zero common import and export. A failed base solve reports
 `not_converged`. The two directions test equal simultaneous dispatch at every selected connection.
 
-## Verification
+## Status
 
-The [verification guide](https://hupe1980.github.io/gridflow/docs/verification/)
-covers comparisons with Power Grid Model, pandapower and OpenDSS, numerical
-tolerances and reproducible benchmarks. The Rust core forbids unsafe code.
+gridflow is before 1.0: the API may change between minor versions, noted in the
+[changelog](CHANGELOG.md).
+
+What the [verification guide](https://hupe1980.github.io/gridflow/docs/verification/) shows:
+
+- The same results as Power Grid Model, pandapower and OpenDSS on the same grids: 58 of
+  pandapower's bundled networks and 20 SimBench grids within 1e-8 in every result column,
+  four-wire feeders, inverter control, phase shifters and tap delays against OpenDSS.
+- MATPOWER's cases from case4gs to case2869pegase read from their `.m` files give the voltages
+  of MATPOWER's equations within 3e-13 pu; with reactive limits every generator keeps the
+  complementarity conditions within 1e-14 pu, and ENTSO-E's RealGrid (6,051 nodes) converges.
+- The ENTSO-E CGMES conformity models gridflow can represent, MicroGrid's remote voltage
+  regulation and static var compensator included, agree with their published results within
+  1.4e-4 pu where the results follow the model's own steady-state hypothesis.
+- pandapower's own voltages meet gridflow's network equations within 2.5e-12 on those 78
+  networks, checked with `gridflow.pandapower.check`.
+- Every solution reports Kirchhoff's current law per supplied island, independent of the
+  solver's stopping test, and `Grid::check` does the same for another tool's voltages.
+- Tap estimation recovers the taps of 3,332 of 3,333 MV/LV transformers on a synthetic grid
+  with smart meters, and matches an exhaustive search over all positions on small grids.
+- 180 operating points of generated weak, meshed, inverter-heavy low-voltage grids either
+  converge or stop as `unsolvable` near the collapse point, naming the terminal.
+- The same bits on Linux, macOS, Windows and WebAssembly for any number of threads. The Rust
+  core forbids unsafe code.
+
+What is not shown yet:
+
+- Grids exported by distribution system operators: the stress corpus and the tap-estimation
+  grids are synthetic.
+- Comparison with field measurements.
+- Unbalanced results against pandapower's three-phase power flow; unbalanced grids are compared
+  with Power Grid Model and OpenDSS.
+- CGMES models with HVDC, several units at different nodes regulating one node, or controllers
+  that move taps during the power flow: refused by name, or held at their steady-state step.
+
+The [scope](https://hupe1980.github.io/gridflow/docs/scope/) lists what gridflow does not model.
 
 ## License
 

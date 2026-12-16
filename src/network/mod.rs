@@ -18,7 +18,7 @@ pub(crate) mod hold;
 use crate::dense::Dense;
 use crate::error::{Error, Problem};
 use crate::math;
-use crate::model::{ElementKind, Id, Model, Side, Terminal};
+use crate::model::{Control, ElementKind, Id, Load, Model, Side, Terminal};
 use num_complex::Complex64 as C;
 use std::collections::HashMap;
 
@@ -78,6 +78,9 @@ pub(crate) struct Topology {
     pub count: usize,
     /// Per topological node: connected to a source.
     pub energized: Vec<bool>,
+    /// Per topological node: its energized island (the first topological node reached), or
+    /// `usize::MAX` when not energized.
+    pub island: Vec<usize>,
 }
 
 struct UnionFind(Vec<usize>);
@@ -109,10 +112,11 @@ impl Topology {
         let n = model.nodes.len();
         let mut uf = UnionFind::new(n);
         for l in &model.links {
-            if l.from_status && l.to_status {
-                if let (Some(&a), Some(&b)) = (index.get(&l.from), index.get(&l.to)) {
-                    uf.union(a, b);
-                }
+            if l.from_status
+                && l.to_status
+                && let (Some(&a), Some(&b)) = (index.get(&l.from), index.get(&l.to))
+            {
+                uf.union(a, b);
             }
         }
         let mut dense = vec![usize::MAX; n];
@@ -139,24 +143,30 @@ impl Topology {
         for t in model.transformers.iter().filter(|t| t.from_status && t.to_status) {
             edge(t.from, t.to);
         }
-        let mut energized = vec![false; count];
-        let mut stack: Vec<usize> = model
-            .sources
-            .iter()
-            .filter(|s| s.status)
-            .filter_map(|s| index.get(&s.node).map(|&i| topo[i]))
-            .collect();
-        while let Some(t) = stack.pop() {
-            if !energized[t] {
-                energized[t] = true;
-                stack.extend(adj[t].iter().copied().filter(|&x| !energized[x]));
+        let mut island = vec![usize::MAX; count];
+        let starts =
+            model.sources.iter().filter(|s| s.status).filter_map(|s| index.get(&s.node).map(|&i| topo[i]));
+        for start in starts {
+            let mut stack = vec![start];
+            while let Some(t) = stack.pop() {
+                if island[t] == usize::MAX {
+                    island[t] = start;
+                    stack.extend(adj[t].iter().copied().filter(|&x| island[x] == usize::MAX));
+                }
             }
         }
-        Topology { index, topo, count, energized }
+        let energized = island.iter().map(|&i| i != usize::MAX).collect();
+        Topology { index, topo, count, energized, island }
     }
 
     pub fn node_energized(&self, node: Id) -> bool {
         self.index.get(&node).is_some_and(|&i| self.energized[self.topo[i]])
+    }
+
+    /// Whether two nodes are energized in one island.
+    pub fn same_island(&self, a: Id, b: Id) -> bool {
+        let of = |n: Id| self.index.get(&n).map(|&i| self.island[self.topo[i]]);
+        matches!((of(a), of(b)), (Some(x), Some(y)) if x == y && x != usize::MAX)
     }
 }
 
@@ -404,13 +414,12 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
         }
     }
     // A phase earthed at a node is a connection a positive-sequence model cannot hold.
-    if mode == Mode::Symmetric {
-        if let Some(node) = model.nodes.iter().find(|n| n.earthing.keys().any(|t| t.phase_index().is_some()))
-        {
-            return Err(Error::Unsupported {
-                what: format!("node {} earths a phase terminal; solve asymmetric", node.id),
-            });
-        }
+    if mode == Mode::Symmetric
+        && let Some(node) = model.nodes.iter().find(|n| n.earthing.keys().any(|t| t.phase_index().is_some()))
+    {
+        return Err(Error::Unsupported {
+            what: format!("node {} earths a phase terminal; solve asymmetric", node.id),
+        });
     }
     // Terminals solidly earthed at any member of a topological node.
     let mut solid: Vec<Vec<Terminal>> = vec![Vec::new(); topology.count];
@@ -519,6 +528,7 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
     }
     let mut controls = Vec::new();
     let mut holds = hold::Collector::default();
+    let mut hold_problems = Vec::new();
     for (kind, list) in [(ElementKind::Load, &model.loads), (ElementKind::Generator, &model.generators)] {
         for (element, l) in list.iter().enumerate() {
             let live = pins.energized(l.node);
@@ -527,7 +537,25 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
                 appliance::injections(&pins, l, kind == ElementKind::Generator, &mut injections);
                 if let (ElementKind::Generator, Some(u)) = (kind, l.held_voltage()) {
                     let own = start..injections.len();
-                    holds.add(&injections, l, u, own, appliances.len(), mode == Mode::Symmetric);
+                    let mut sense = Vec::new();
+                    if let Some(Control::Voltage { node: Some(held), .. }) = l.control
+                        && held != l.node
+                    {
+                        if topology.same_island(l.node, held) {
+                            appliance::injections(&pins, &Load { node: held, ..l.clone() }, true, &mut sense);
+                        } else {
+                            hold_problems.push(crate::validate::held_elsewhere(l.id, held));
+                        }
+                    }
+                    let per_phase = mode == Mode::Symmetric;
+                    let held = match l.control {
+                        Some(Control::Voltage { node: Some(n), .. }) => n,
+                        _ => l.node,
+                    };
+                    let rated = topology.index.get(&held).and_then(|&k| model.nodes.get(k));
+                    let u_rated = rated.map_or(f64::NAN, |n| n.u_rated.0);
+                    let at = appliances.len();
+                    hold_problems.extend(holds.add(&injections, l, u, own, sense, u_rated, at, per_phase));
                 } else if let (ElementKind::Generator, Some(c)) = (kind, &l.control) {
                     controls.extend(control::Control::new(
                         c,
@@ -632,6 +660,9 @@ pub(crate) fn build(model: &Model, topology: &Topology, mode: Mode) -> Result<Ne
         }
     }
 
+    if !hold_problems.is_empty() {
+        return Err(Error::Invalid(hold_problems));
+    }
     let holds = holds.holds;
     let flat = if holds.is_empty() { Vec::new() } else { hold::flat(&pins) };
     Ok(Network {

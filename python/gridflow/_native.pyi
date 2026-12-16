@@ -40,6 +40,10 @@ class Grid:
     @staticmethod
     def from_pandapower_json(text: str, enforce_q_lims: bool, tap_control: bool) -> Grid: ...
     @staticmethod
+    def from_matpower(text: str, enforce_q_lims: bool) -> Grid: ...
+    @staticmethod
+    def from_cgmes(documents: list[str], enforce_q_lims: bool) -> Grid: ...
+    @staticmethod
     def from_simbench(tables: list[tuple[str, str]], enforce_q_lims: bool) -> Grid: ...
     @staticmethod
     def from_pandapower(
@@ -153,6 +157,9 @@ class Grid:
         acceleration: bool,
         taps: str,
     ) -> Solution: ...
+    def check(
+        self, nodes: bytes, terminals: list[str], voltages: bytes, symmetry: str
+    ) -> Solution: ...
     def simulation(
         self,
         symmetry: str,
@@ -168,7 +175,12 @@ class Grid:
         tolerance: float,
         max_iterations: int | None,
         pseudo_sigma: float,
+        taps: list[int] | None,
+        all_taps: bool,
     ) -> Estimate: ...
+    def observability(
+        self, symmetry: str, pseudo_sigma: float, taps: list[int] | None
+    ) -> dict[str, list[int]]: ...
     def estimate_batch_arrays(
         self,
         count: int,
@@ -291,6 +303,8 @@ class Estimate:
     @property
     def degrees_of_freedom(self) -> int: ...
     def measurements(self) -> _Columns: ...
+    def taps(self) -> _Columns: ...
+    def bad_data(self, confidence: float) -> dict[str, float | int | bool | None]: ...
 
 @final
 class Solution:

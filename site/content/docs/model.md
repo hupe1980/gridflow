@@ -341,9 +341,9 @@ lists the fields. Every other calculation takes its `p_w` as it is, negative whi
 
 ### Voltage control
 
-A generator with the `voltage` control holds the voltage at its connection and produces the
-reactive power that takes (a PV node): a synchronous machine, a compensator, a converter
-station. Its active power is `p_w`; `q_var` is left out.
+A generator with the `voltage` control holds the voltage at its connection, or at another
+node, and produces the reactive power that takes (a PV node): a synchronous machine, a
+compensator, a converter station. Its active power is `p_w`; `q_var` is left out.
 
 ```json
 {"id": 54, "node": 3, "p_w": 200000, "control": {"mode": "voltage", "u_pu": 1.01, "q_min_var": -100000, "q_max_var": 150000}}
@@ -351,11 +351,19 @@ station. Its active power is `p_w`; `q_var` is left out.
 
 | Field | Unit | Default | |
 |---|---|---|---|
-| `u_pu` | pu | required | set point, over the nominal voltage of its connections |
+| `u_pu` | pu | required | set point, over the nominal voltage of the node it holds |
+| `node` | | its own | the node whose voltage it holds, in its island |
+| `slope_v_per_var` | V/var | 0 | voltage drop per reactive power produced (a static var compensator's slope) |
 | `q_min_var`, `q_max_var` | var | no limit | total reactive power; absorbed is negative |
 
 - The voltage held is the same mean over the connections as for Q(U), with equal reactive
   power on each connection. A symmetric solve holds the positive sequence.
+- With `node` it holds that node's voltage over the same connections, for example the
+  high-voltage busbar of a power station. The node must be energized in the generator's
+  island (`held_elsewhere`), and no generator at another node may hold it (`shared_hold`).
+- With a slope it holds `u_pu − slope·Q/U_n` instead of `u_pu`: the voltage drops by
+  `slope_v_per_var` volts for each var it produces (Kundur 1994, §11.2.2). Generators that
+  share a hold have the same slope (`conflicting_slopes`).
 - At a limit the generator stays there with `limited` true, and the voltage settles below
   `u_pu` at `q_max_var` or above it at `q_min_var`. In a result every generator either holds
   its voltage within its limits or is at the limit that explains the difference.

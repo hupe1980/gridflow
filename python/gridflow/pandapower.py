@@ -24,12 +24,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from . import Error, Grid, _native
+from . import Error, Grid, Solution, _native
 
 if TYPE_CHECKING:
     import pandas
 
-__all__ = ["OFFSETS", "calc_sc", "element_id", "from_net", "run_timeseries", "runpp"]
+__all__ = ["OFFSETS", "calc_sc", "check", "element_id", "from_net", "run_timeseries", "runpp"]
 
 _STRIDE = 10**9
 OFFSETS: Mapping[str, int] = dict(_native.pandapower_offsets())
@@ -298,22 +298,9 @@ _RESULTS = {
 }
 
 
-def runpp(net: Any, **options: Any) -> None:
-    """gridflow's power flow in place of ``pandapower.runpp``: converts ``net``, solves it
-    (balanced, external grids ideal as in pandapower) and writes pandapower's result table
-    of every table it converts.
-
-    Options that do not change the answer are accepted; ``enforce_q_lims=True`` keeps
-    generators within ``min_q_mvar`` and ``max_q_mvar``, also where pandapower leaves one at
-    a limit it could leave; ``voltage_depend_loads=False`` makes every load constant
-    power; ``trafo3w_losses`` is the side (hv, mv or lv) of the iron losses of three-winding
-    transformers without a ``loss_side``; ``distributed_slack=True``,
-    ``enforce_p_lims=True``, ``calculate_voltage_angles`` other than True and
-    ``trafo_loading="power"`` are refused (``ValueError``),
-    unknown options too (``TypeError``). On any error the result tables are removed and
-    ``net.converged`` is False."""
-    import pandas as pd
-
+def _power_flow_options(options: Mapping[str, Any]) -> tuple[bool, str, bool]:
+    """``runpp``'s options: constant power of every load, side of three-winding iron losses,
+    reactive limits."""
     constant_power, losses, limits = False, "hv", False
     for key, value in options.items():
         if key in _NO_EFFECT:
@@ -346,6 +333,26 @@ def runpp(net: Any, **options: Any) -> None:
                 )
         else:
             raise TypeError(f"runpp() got an unknown option {key!r}")
+    return constant_power, losses, limits
+
+
+def runpp(net: Any, **options: Any) -> None:
+    """gridflow's power flow in place of ``pandapower.runpp``: converts ``net``, solves it
+    (balanced, external grids ideal as in pandapower) and writes pandapower's result table
+    of every table it converts.
+
+    Options that do not change the answer are accepted; ``enforce_q_lims=True`` keeps
+    generators within ``min_q_mvar`` and ``max_q_mvar``, also where pandapower leaves one at
+    a limit it could leave; ``voltage_depend_loads=False`` makes every load constant
+    power; ``trafo3w_losses`` is the side (hv, mv or lv) of the iron losses of three-winding
+    transformers without a ``loss_side``; ``distributed_slack=True``,
+    ``enforce_p_lims=True``, ``calculate_voltage_angles`` other than True and
+    ``trafo_loading="power"`` are refused (``ValueError``),
+    unknown options too (``TypeError``). On any error the result tables are removed and
+    ``net.converged`` is False."""
+    import pandas as pd
+
+    constant_power, losses, limits = _power_flow_options(options)
     try:
         grid = _convert(net, limits=limits, power_flow=(constant_power, losses))
         model = json.loads(grid.to_json())
@@ -375,6 +382,39 @@ def runpp(net: Any, **options: Any) -> None:
     for table, frame in results.items():
         net[table] = frame
     net["converged"] = True
+
+
+def check(net: Any, **options: Any) -> Solution:
+    """pandapower's own result checked on gridflow's model of ``net``: run
+    ``pandapower.runpp(net)`` first, then this reads ``net.res_bus`` (``vm_pu``, ``va_degree``
+    of every supplied bus), converts ``net`` as :func:`runpp` does (same options) and returns
+    :meth:`gridflow.Grid.check`'s solution: branch flows recomputed from pandapower's voltages
+    and :attr:`gridflow.Solution.islands`, how well Kirchhoff's current law holds at them.
+    Buses where a generator holds the voltage count as unchecked: their reactive power is an
+    unknown of the solve."""
+    constant_power, losses, limits = _power_flow_options(options)
+    grid = _convert(net, limits=limits, power_flow=(constant_power, losses))
+    res, bus = net["res_bus"], net["bus"]
+    vm = res["vm_pu"].to_numpy(dtype=float, na_value=math.nan)
+    va = np.radians(res["va_degree"].to_numpy(dtype=float, na_value=math.nan))
+    vn = bus["vn_kv"].reindex(res.index).to_numpy(dtype=float) * 1e3 / math.sqrt(3.0)
+    supplied = np.isfinite(vm) & np.isfinite(va)
+    voltage = (vm * vn * np.exp(1j * va))[supplied]
+    nodes = np.asarray(res.index, dtype=np.int64)[supplied]
+    # The internal node of an extended ward holds a voltage: pandapower reports it per ward.
+    xward = net.get("res_xward")
+    if xward is not None and len(xward) and "vm_internal_pu" in xward:
+        vm_x = xward["vm_internal_pu"].to_numpy(dtype=float, na_value=math.nan)
+        va_x = np.radians(xward["va_internal_degree"].to_numpy(dtype=float, na_value=math.nan))
+        buses = net["xward"]["bus"].reindex(xward.index).to_numpy()
+        vn_x = bus["vn_kv"].reindex(buses).to_numpy(dtype=float) * 1e3 / math.sqrt(3.0)
+        live = np.isfinite(vm_x) & np.isfinite(va_x)
+        voltage = np.concatenate([voltage, (vm_x * vn_x * np.exp(1j * va_x))[live]])
+        ids = element_id("xward_node", np.asarray(xward.index, dtype=np.int64))
+        nodes = np.concatenate([nodes, ids[live]])
+    return grid.check(
+        {"node": nodes, "terminal": ["a"] * len(nodes), "voltage": voltage}, symmetry="symmetric"
+    )
 
 
 # calc_sc options: accepted because they do not change the answer. A topology of "auto" or

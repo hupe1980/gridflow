@@ -308,6 +308,7 @@ impl Simulation {
                 self.options.tolerance,
                 converged,
                 regulators,
+                &[],
             );
 
             // The time to the next movement, or to the end.

@@ -203,7 +203,7 @@ impl Options {
             SolveMethod::FixedPoint => 100,
             SolveMethod::Newton => 20,
             SolveMethod::Wls => 30,
-            SolveMethod::ShortCircuit => 1,
+            SolveMethod::ShortCircuit | SolveMethod::Given => 1,
         })
     }
 }
@@ -395,6 +395,7 @@ pub(crate) fn attempt(
     iterations: u32,
     residual: f64,
     worst: usize,
+    mismatch: Option<(usize, f64)>,
 ) -> Attempt {
     let reason = match state {
         State::Failed(r) => r,
@@ -422,7 +423,11 @@ pub(crate) fn attempt(
                 .collect()
         })
         .unwrap_or_default();
-    Attempt { method, reason, iterations, residual, worst, controls }
+    let mismatch = mismatch.and_then(|(pin, pu)| match (net.free_owner.get(pin), net.free_base.get(pin)) {
+        (Some(Owner::Node(id, t)), Some(base)) => Some((pu * crate::network::S_BASE / base, *id, *t)),
+        _ => None,
+    });
+    Attempt { method, reason, iterations, residual, worst, controls, mismatch, at_limit: Vec::new() }
 }
 
 /// The no-load solution `Y_LL⁻¹·b`.
@@ -442,6 +447,8 @@ fn singular(options: &Options, method: SolveMethod) -> Error {
             residual: f64::INFINITY,
             worst: None,
             controls: Vec::new(),
+            mismatch: None,
+            at_limit: Vec::new(),
         }],
     }))
 }
@@ -515,7 +522,10 @@ pub(crate) fn newton_attempt(
         });
     }
     let last = out.residuals.last().copied().unwrap_or(f64::INFINITY);
-    attempts.push(attempt(net, SolveMethod::Newton, out.state, out.iterations, last, out.worst));
+    let mut failed =
+        attempt(net, SolveMethod::Newton, out.state, out.iterations, last, out.worst, out.mismatch);
+    failed.at_limit = hold::at_limit(net, &targets, &case.status, &out.x, &case.fixed);
+    attempts.push(failed);
     Err(Error::NotConverged(Box::new(NotConverged { tolerance: options.tolerance, attempts })))
 }
 
@@ -548,6 +558,8 @@ pub(crate) fn run(prep: &Prepared, case: &Case, options: &Options) -> Result<Con
                     residual: f64::INFINITY,
                     worst: None,
                     controls: Vec::new(),
+                    mismatch: None,
+                    at_limit: Vec::new(),
                 }],
             )
         } else {
@@ -581,6 +593,7 @@ pub(crate) fn run(prep: &Prepared, case: &Case, options: &Options) -> Result<Con
         column.iterations,
         column.last_residual(),
         column.worst,
+        None,
     );
     if options.method == Method::Auto {
         newton_attempt(prep, case, options, vec![failed])

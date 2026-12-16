@@ -265,10 +265,10 @@ pub(super) fn network(text: &str, limits: &Limits) -> Result<Network, Error> {
     let frequency = tables.get("f_hz").map(plain).and_then(Value::as_f64);
     let mut net = Network::new(frequency.unwrap_or(50.0));
     for &name in READ {
-        if let Some(found) = tables.get(name) {
-            if let Some(frame) = frame(name, found)? {
-                net = net.table(name, table(frame));
-            }
+        if let Some(found) = tables.get(name)
+            && let Some(frame) = frame(name, found)?
+        {
+            net = net.table(name, table(frame));
         }
     }
     if let Some(found) = tables.get("controller") {

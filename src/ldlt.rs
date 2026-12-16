@@ -583,6 +583,50 @@ impl Ldlt<'_> {
         }
     }
 
+    /// The diagonal entries of `A⁻¹` for unknowns `vars`: `eᵀ·A⁻¹·e = yᵀ·D⁻¹·y` with
+    /// `y = L⁻¹·e`, whose nonzero blocks are the reach of the unknown's block, its path to the
+    /// root of the elimination tree (Gilbert 1994, SIAM J. Matrix Anal. Appl. 15(1)), so each
+    /// costs that path rather than a whole solve.
+    pub fn inverse_diagonal(&self, vars: &[usize]) -> Vec<f64> {
+        let p = self.pattern;
+        let mut y = vec![[0.0; B]; p.n];
+        let mut marked = vec![false; p.n];
+        let mut touched = Vec::new();
+        let mut pending = std::collections::BinaryHeap::new();
+        vars.iter()
+            .map(|&var| {
+                let Some(&at) = p.place.get(var) else { return f64::NAN };
+                let (k, i) = (at as usize / B, at as usize % B);
+                y[k][i] = 1.0;
+                marked[k] = true;
+                touched.push(k);
+                pending.push(core::cmp::Reverse(k));
+                let mut total = 0.0;
+                while let Some(core::cmp::Reverse(j)) = pending.pop() {
+                    let yj = y[j];
+                    let range = p.l_col_ptr[j]..p.l_col_ptr[j + 1];
+                    for (&r, b) in p.l_rows[range.clone()].iter().zip(&self.l[range]) {
+                        let r = r as usize;
+                        sub_mul(&mut y[r], b, &yj, false);
+                        if !marked[r] {
+                            marked[r] = true;
+                            touched.push(r);
+                            pending.push(core::cmp::Reverse(r));
+                        }
+                    }
+                    let mut dy = [0.0; B];
+                    sub_mul(&mut dy, &self.dinv[j], &yj, false);
+                    total -= dy.iter().zip(&yj).map(|(a, b)| a * b).sum::<f64>();
+                }
+                for j in touched.drain(..) {
+                    y[j] = [0.0; B];
+                    marked[j] = false;
+                }
+                total
+            })
+            .collect()
+    }
+
     /// `r = b − A·x` in the block order.
     fn residual(&self, b: &[Segment], x: &[Segment], r: &mut [Segment]) {
         let p = self.pattern;
@@ -808,6 +852,14 @@ mod tests {
             for i in 0..n {
                 let ax: f64 = (0..n).map(|j| a[i][j] * x[j]).sum();
                 assert!((ax - b[i]).abs() < 1e-9, "{order:?} row {i}: {ax} vs {}", b[i]);
+            }
+            // The diagonal of the inverse against full solves.
+            let vars: Vec<usize> = (0..n).collect();
+            for (v, d) in vars.iter().zip(ldlt.inverse_diagonal(&vars)) {
+                let mut e = vec![0.0; n];
+                e[*v] = 1.0;
+                assert!(ldlt.solve_vec(&mut e, 0.0));
+                assert!((d - e[*v]).abs() < 1e-9 * (1.0 + d.abs()), "{v}: {d} vs {}", e[*v]);
             }
         }
     }

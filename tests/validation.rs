@@ -603,3 +603,25 @@ fn phase_shifts_and_tap_angles_are_checked() {
         ]
     );
 }
+
+/// A line within one voltage class (IEC 60038: 220 and 225 kV) is continuous in volts: with
+/// nothing drawn both ends are at the source's voltage in volts. Further apart than 10 % a
+/// transformer is missing.
+#[test]
+fn a_line_within_one_voltage_class_is_continuous_in_volts() {
+    let grid = |u2: u32| {
+        format!(
+            r#"{{"nodes": [{{"id": 1, "u_rated_v": 220000}}, {{"id": 2, "u_rated_v": {u2}}}],
+              "sources": [{{"id": 3, "node": 1, "u_ref_pu": 1.02}}],
+              "lines": [{{"id": 4, "from": 1, "to": 2, "sequence": {{"r1_ohm": 1, "x1_ohm": 8}}}}]}}"#
+        )
+    };
+    let g = Grid::from_json(&grid(225_000)).unwrap();
+    let sol = g.solve(&Options::default()).unwrap();
+    let volts = |n: i64| {
+        let row = sol.nodes().node.iter().position(|&m| m == n).unwrap();
+        sol.nodes().voltage[row].norm_sqr().sqrt()
+    };
+    assert!((volts(2) / volts(1) - 1.0).abs() < 1e-9, "{} V against {} V", volts(2), volts(1));
+    assert_eq!(rules(&grid(250_000)), vec![("line".to_owned(), Some(4), "voltage_mismatch")]);
+}

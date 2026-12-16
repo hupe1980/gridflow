@@ -39,6 +39,25 @@ conversion included, and `calc_sc` 4.4 ms against 25 ms. A quarter-hour year of 
 year of hourly steps within reactive limits 0.43 s against about 105 s (see the
 [benchmark](@/docs/verification.md#performance)).
 
+## Check pandapower's result {#check}
+
+`gpp.check(net)` takes the voltages pandapower's own `runpp` left in `net.res_bus` and puts
+them into gridflow's network equations: it returns a gridflow solution whose `islands` table
+says how well Kirchhoff's current law holds at every bus, and whose other tables are the branch
+flows recomputed from those voltages.
+
+```python
+import pandapower as pp
+
+pp.runpp(net)
+checked = gpp.check(net)
+checked.islands["relative"].max()      # about 1e-12 when both model the same grid
+```
+
+Buses of external grids and of generators that hold a voltage are counted `unchecked`: their
+power is an unknown of the solve. A large mismatch points at the bus where the two models
+differ.
+
 ## Without pandapower
 
 The file `pandapower.to_json(net, "net.json")` writes is all gridflow needs, in Rust, on the command

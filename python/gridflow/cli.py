@@ -7,6 +7,7 @@
     gridflow contingencies grid.json --violated    # N-1: outages that break a limit
     gridflow envelopes grid.json --batch day.json  # import and export envelopes per step
     gridflow solve simbench-folder --four-wire 10  # four-wire, 10 ohm earthing per customer
+    gridflow check grid.json --voltages v.csv      # another tool's voltages: islands balance?
 
 A grid is a file of gridflow, Power Grid Model or pandapower JSON, or a folder of SimBench CSV
 tables.
@@ -43,7 +44,15 @@ from . import (
 )
 
 _BATCH_TABLES = ("nodes", "voltages", "loadings", "branches", "appliances", "regulators")
-_SOLUTION_TABLES = ("nodes", "branches", "conductors", "appliances", "connections", "regulators")
+_SOLUTION_TABLES = (
+    "nodes",
+    "branches",
+    "conductors",
+    "appliances",
+    "connections",
+    "regulators",
+    "islands",
+)
 
 
 def _records(table: Table) -> tuple[list[str], Iterator[tuple[Any, ...]]]:
@@ -184,7 +193,9 @@ def _parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def grid(c: argparse.ArgumentParser) -> argparse.ArgumentParser:
-        c.add_argument("grid", metavar="GRID", help="grid file or SimBench folder")
+        c.add_argument(
+            "grid", metavar="GRID", help="grid file, CGMES folder or zip, or SimBench folder"
+        )
         c.add_argument("-q", "--quiet", action="store_true", help="no notes on what was assumed")
         c.add_argument(
             "--four-wire",
@@ -220,7 +231,21 @@ def _parser() -> argparse.ArgumentParser:
         "name", choices=get_args(_ExampleName), nargs="?", default="feeder", help="default: feeder"
     )
 
-    grid(sub.add_parser("check", help="validate a grid and report every problem"))
+    c = command(
+        "check",
+        "validate a grid and report every problem; with --voltages, check voltages computed "
+        "elsewhere against it (Kirchhoff's current law per island)",
+    )
+    c.add_argument(
+        "--voltages",
+        metavar="CSV",
+        help=(
+            "phase-to-earth voltages to check, one row per conductor: node, terminal and "
+            "voltage_re, voltage_im (as solve --table nodes writes them) or u, angle_deg"
+        ),
+    )
+    c.add_argument("--table", choices=_SOLUTION_TABLES, default="islands")
+    c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
 
     c = command("solve", "solve the power flow and print a result table")
     c.add_argument("--table", choices=(*_SOLUTION_TABLES, "voltages", "loadings"), default="nodes")
@@ -240,9 +265,23 @@ def _parser() -> argparse.ArgumentParser:
     solver(c)
 
     c = command("estimate", "estimate the state from the grid's measurements")
-    c.add_argument("--table", choices=("measurements", *_SOLUTION_TABLES), default="measurements")
+    c.add_argument(
+        "--table", choices=("measurements", "taps", *_SOLUTION_TABLES), default="measurements"
+    )
     c.add_argument("--pseudo-sigma", type=float, default=0.5, help="relative (default 0.5)")
+    c.add_argument(
+        "--taps",
+        nargs="?",
+        const="all",
+        metavar="IDS",
+        help="estimate tap positions too: of every transformer that qualifies, or these ids",
+    )
     solver(c, method=False, taps=False)
+
+    c = command("observability", "sources and taps the measurements do not determine")
+    c.add_argument("--taps", type=_ids, metavar="IDS", help="transformer ids (default: all)")
+    c.add_argument("--pseudo-sigma", type=float, default=0.5, help="relative (default 0.5)")
+    c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
 
     c = command("short-circuit", "IEC 60909 short-circuit currents at every node")
     c.add_argument("--case", choices=("max", "min"), default="max")
@@ -322,6 +361,9 @@ def _run(args: argparse.Namespace) -> Table | None:
         grid = grid.four_wire(args.four_wire)
     if grid.assumptions and not args.quiet:
         print("gridflow: assumed:", *notes(grid.assumptions), sep="\n", file=sys.stderr)
+    if args.command == "check" and args.voltages:
+        checked = grid.check(_voltages(read_text(args.voltages)), symmetry=args.symmetry)
+        return getattr(checked, args.table)  # type: ignore[no-any-return]
     if args.command == "check":
         model = json.loads(grid.to_json())
         counts = ", ".join(f"{len(v)} {k}" for k, v in model.items() if isinstance(v, list) and v)
@@ -338,6 +380,49 @@ def _run(args: argparse.Namespace) -> Table | None:
         if k == key:
             columns["name"] = np.array([names.get(int(i), "") for i in table[k]], dtype=object)
     return Table(columns)
+
+
+def _voltages(text: str) -> dict[str, Any]:
+    """Phase-to-earth voltages from CSV: ``node,terminal`` and either ``voltage_re,voltage_im``
+    in volts, as ``solve --table nodes`` writes them, or ``u,angle_deg``, magnitude in volts and
+    angle in degrees, as other tools export them. Other columns are ignored."""
+    reader = csv.DictReader(text.splitlines())
+    columns = reader.fieldnames or []
+    if "voltage_re" in columns and "voltage_im" in columns:
+        wanted, polar = ("node", "terminal", "voltage_re", "voltage_im"), False
+    else:
+        wanted, polar = ("node", "terminal", "u", "angle_deg"), True
+    missing = [c for c in wanted if c not in columns]
+    if missing:
+        raise Error(
+            "voltages CSV needs the columns node, terminal and either voltage_re, voltage_im or "
+            f"u, angle_deg; missing {', '.join(missing)}"
+        )
+    nodes: list[int] = []
+    terminals: list[str] = []
+    values: list[complex] = []
+    for line, row in enumerate(reader, start=2):
+        try:
+            nodes.append(int(row["node"]))
+            x, y = float(row[wanted[2]]), float(row[wanted[3]])
+        except (TypeError, ValueError):
+            fields = ",".join(_printable(str(row.get(c))) for c in wanted)
+            raise Error(
+                f"voltages CSV line {line}: not a node id and two numbers: {fields}"
+            ) from None
+        terminal = str(row["terminal"]).strip().lower()
+        if terminal not in ("a", "b", "c", "n"):
+            raise Error(
+                f"voltages CSV line {line}: terminal must be a, b, c or n, "
+                f"not {_printable(terminal)!r}"
+            )
+        terminals.append(terminal)
+        if polar:
+            angle = math.radians(y)
+            values.append(complex(x * math.cos(angle), x * math.sin(angle)))
+        else:
+            values.append(complex(x, y))
+    return {"node": nodes, "terminal": terminals, "voltage": np.asarray(values, dtype=complex)}
 
 
 def _profiles(text: str) -> dict[str, dict[str, Any]]:
@@ -396,12 +481,29 @@ def _compute(args: argparse.Namespace, grid: Grid) -> Table:
             return Table({**table, "ok": ok})
         return getattr(grid.solve(**options), args.table)  # type: ignore[no-any-return]
     if args.command == "estimate":
+        taps: bool | list[int] = False
+        if args.taps is not None:
+            taps = True if args.taps == "all" else _ids(args.taps)
         est = grid.estimate(
-            symmetry=args.symmetry, tolerance=args.tolerance, pseudo_sigma=args.pseudo_sigma
+            symmetry=args.symmetry,
+            tolerance=args.tolerance,
+            pseudo_sigma=args.pseudo_sigma,
+            taps=taps,
         )
         if args.table == "measurements":
             return est.measurements
+        if args.table == "taps":
+            return est.taps
         return getattr(est.solution, args.table)  # type: ignore[no-any-return]
+    if args.command == "observability":
+        obs = grid.observability(
+            taps=True if args.taps is None else args.taps,
+            symmetry=args.symmetry,
+            pseudo_sigma=args.pseudo_sigma,
+        )
+        kinds = ["source"] * len(obs["sources"]) + ["transformer"] * len(obs["taps"])
+        ids = obs["sources"] + obs["taps"]
+        return Table({"kind": np.array(kinds, dtype=object), "id": np.array(ids, dtype=np.int64)})
     if args.command == "short-circuit":
         return grid.short_circuit(
             case=args.case, nodes=args.nodes, lv_tolerance_percent=args.lv_tolerance

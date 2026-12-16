@@ -278,13 +278,16 @@ pub struct Network {
     frequency_hz: f64,
     tables: BTreeMap<String, Table>,
     controllers: Vec<Controller>,
+    /// Lines join buses of different `vn_kv` continuous in volts (CGMES), not refused as
+    /// pandapower's implicit ratio of base voltages.
+    pub(crate) continuous_lines: bool,
 }
 
 impl Network {
     /// A network without tables.
     #[must_use]
     pub fn new(frequency_hz: f64) -> Network {
-        Network { frequency_hz, tables: BTreeMap::new(), controllers: Vec::new() }
+        Network { frequency_hz, tables: BTreeMap::new(), controllers: Vec::new(), continuous_lines: false }
     }
 
     /// Add a table.

@@ -381,6 +381,8 @@ pub(crate) fn input(text: &str, limits: &Limits) -> Result<(Model, Vec<VoltageRe
                             generator,
                             Control::Voltage {
                                 u_pu: row.f64("u_ref")?,
+                                node: None,
+                                slope_v_per_var: None,
                                 q_min_var: limit("q_min")?,
                                 q_max_var: limit("q_max")?,
                             },

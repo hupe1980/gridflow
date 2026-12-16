@@ -74,6 +74,68 @@ impl NodeTable {
     pub fn angle(&self) -> Vec<f64> {
         self.voltage.iter().map(|&v| math::arg(v)).collect()
     }
+    /// `(node, terminal, voltage)` per row, as [`crate::Grid::check`] takes them.
+    pub fn voltages(&self) -> impl Iterator<Item = (Id, Terminal, Complex64)> + '_ {
+        self.node.iter().zip(&self.terminal).zip(&self.voltage).map(|((&n, &t), &v)| (n, t, v))
+    }
+}
+
+/// Kirchhoff's current law per supplied island: one row per island, in ascending island id.
+///
+/// The mismatch is the residual of the network equations at the reported voltages,
+/// `F(V) = Y·V − b − i(V)` per conductor and star point (the current-injection mismatch of
+/// Garcia, Pereira, Carneiro, da Costa & Martins 2000, IEEE TPWRS 15(2)), evaluated element by
+/// element: branches, shunts and earthing by their admittance, loads and generators by their
+/// voltage-dependent currents and controls, sources by their own impedance. It does not use the
+/// solver's convergence test (the largest voltage step), so it shows how well the equations hold.
+/// A node held by an ideal source (no impedance) is the island's slack and has no equation.
+///
+/// The relative mismatch is componentwise: at each conductor the mismatch over the sum of the
+/// magnitudes of the terms that meet there (`Σ|y|·|v|` per element, `|i|` per load or generator),
+/// the backward error of Oettli & Prager (1964, Numer. Math. 6, Theorem 1). Rounding alone keeps
+/// it near 1e-16 even beside a stiff source, whose large terms cancel.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IslandTable {
+    /// The island: its lowest node id.
+    pub island: Vec<Id>,
+    /// Nodes in it.
+    pub nodes: Vec<u32>,
+    /// Switched-on sources in it.
+    pub sources: Vec<u32>,
+    /// Conductors whose equation was not evaluated: those of a node where a generator holds the
+    /// voltage, when the voltages are given ([`crate::Grid::check`]), because that generator's
+    /// reactive power is an unknown of the solve.
+    pub unchecked: Vec<u32>,
+    /// The current mismatch (A) at the conductor with the largest relative mismatch.
+    pub mismatch: Vec<f64>,
+    /// Where it is: [`ElementKind::Node`], or [`ElementKind::Transformer`] for the internal star
+    /// point of a winding without earthing or neutral.
+    pub kind: Vec<ElementKind>,
+    /// That node or transformer.
+    pub id: Vec<Id>,
+    /// The node's terminal; `None` for a star point.
+    pub terminal: Vec<Option<Terminal>>,
+    /// The largest relative mismatch of a conductor of the island: its mismatch over the sum of
+    /// the magnitudes of the currents that meet there (at least 1 mA).
+    pub relative: Vec<f64>,
+}
+
+impl IslandTable {
+    /// Number of rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.island.len()
+    }
+    /// Whether the table has no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.island.is_empty()
+    }
+    /// The largest relative mismatch of any island; 0 without islands.
+    #[must_use]
+    pub fn worst(&self) -> f64 {
+        self.relative.iter().copied().fold(0.0, f64::max)
+    }
 }
 
 /// Branch flows: one row per line, link and transformer.
@@ -238,6 +300,7 @@ pub struct Solution {
     pub(crate) appliances: ApplianceTable,
     pub(crate) connections: ConnectionTable,
     pub(crate) regulators: crate::regulate::RegulatorTable,
+    pub(crate) islands: IslandTable,
     pub(crate) losses: f64,
     pub(crate) lookup: Lookup,
 }
@@ -295,6 +358,11 @@ impl Solution {
     #[must_use]
     pub fn symmetry(&self) -> Symmetry {
         self.symmetry
+    }
+    /// Kirchhoff's current law per supplied island at these voltages; empty for a fault.
+    #[must_use]
+    pub fn islands(&self) -> &IslandTable {
+        &self.islands
     }
     /// The method that converged.
     #[must_use]
@@ -684,6 +752,9 @@ pub(crate) struct Tables {
     pub appliances: ApplianceTable,
     pub connections: ConnectionTable,
     pub losses: f64,
+    /// Per free pin: the current balance of every element at it, and the sum of the magnitudes
+    /// of the terms that meet there (A).
+    pub balance: Vec<(f64, f64)>,
 }
 
 struct Flow {
@@ -728,6 +799,10 @@ pub(crate) fn tables(
 
     // Currents of every stamp, and the current leaving each free pin into non-source elements.
     let mut leaving = vec![Complex64::new(0.0, 0.0); net.free_base.len()];
+    // Currents into sources' own stamps, and per pin the sum of the magnitudes of the terms
+    // that meet there, `Σ|y|·|v|` per stamp row and `|i|` per load or generator (per unit).
+    let mut into_sources = vec![Complex64::new(0.0, 0.0); net.free_base.len()];
+    let mut scale_of = vec![0.0f64; net.free_base.len()];
     let mut at_node: IdMap<(Id, Terminal), Complex64> = IdMap::default();
     let track_nodes = !model.links.is_empty();
     // Stamp currents, flat: stamp `k` owns `currents[offsets[k]..offsets[k + 1]]`.
@@ -739,10 +814,14 @@ pub(crate) fn tables(
         for (row, &p) in s.y.data.chunks(m.max(1)).zip(&s.pins) {
             let i: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * volt(q)).sum();
             currents.push(i);
-            if s.kind != ElementKind::Source {
-                if let Pin::Free(f) = p {
+            if let Pin::Free(f) = p {
+                if s.kind == ElementKind::Source {
+                    into_sources[f] += i;
+                } else {
                     leaving[f] += i;
                 }
+                scale_of[f] +=
+                    row.iter().zip(&s.pins).map(|(y, &q)| math::abs(*y) * math::abs(volt(q))).sum::<f64>();
             }
         }
         if track_nodes && s.kind != ElementKind::Source {
@@ -782,9 +861,11 @@ pub(crate) fn tables(
             parts.push((k, inj.at.0, inj.at.1, part * sign));
             if let Pin::Free(f) = inj.from {
                 leaving[f] += i;
+                scale_of[f] += math::abs(i);
             }
             if let Pin::Free(f) = inj.to {
                 leaving[f] -= i;
+                scale_of[f] += math::abs(i);
             }
             if track_nodes {
                 *at_node.entry((a.node, inj.at.0)).or_default() += i * S_BASE / base;
@@ -828,10 +909,11 @@ pub(crate) fn tables(
             if let Port::Conductor { terminal, .. } = *port {
                 parts.push((k, terminal, None, part));
             }
-            if track_nodes && a.kind == ElementKind::Source {
-                if let Port::Conductor { node, terminal, .. } = *port {
-                    *at_node.entry((node, terminal)).or_default() -= current * S_BASE / stamp.bases[j];
-                }
+            if track_nodes
+                && a.kind == ElementKind::Source
+                && let Port::Conductor { node, terminal, .. } = *port
+            {
+                *at_node.entry((node, terminal)).or_default() -= current * S_BASE / stamp.bases[j];
             }
         }
         rows[k] = (s_total.re, s_total.im);
@@ -990,7 +1072,14 @@ pub(crate) fn tables(
             }
         }
     }
-    Tables { nodes, branches, conductors, appliances, connections, losses }
+    let balance = leaving
+        .iter()
+        .zip(&into_sources)
+        .zip(&scale_of)
+        .zip(&net.free_base)
+        .map(|(((l, s), m), base)| (math::abs(l + s) * S_BASE / base, m * S_BASE / base))
+        .collect();
+    Tables { nodes, branches, conductors, appliances, connections, losses, balance }
 }
 
 /// Branch loadings alone, in the rows of [`BranchTable`] (lines, links, transformers), on the
@@ -1081,10 +1170,10 @@ fn loading_terms(
             let a = math::abs(i * S_BASE / s.bases[j]);
             let da = if change.is_some() && a > 0.0 {
                 let mut di: Complex64 = row.iter().zip(&s.pins).map(|(y, &q)| y * dvolt(q)).sum();
-                if let Some((_, Some((changed, dy)))) = change {
-                    if changed == k {
-                        di += (0..m).map(|c| dy.get(j, c) * volt(s.pins[c])).sum::<Complex64>();
-                    }
+                if let Some((_, Some((changed, dy)))) = change
+                    && changed == k
+                {
+                    di += (0..m).map(|c| dy.get(j, c) * volt(s.pins[c])).sum::<Complex64>();
                 }
                 (i.conj() * di).re / math::abs(i) * (S_BASE / s.bases[j])
             } else {

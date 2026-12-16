@@ -464,3 +464,21 @@ fn messages_name_the_element() {
     let Err(Error::Import { problems, .. }) = Grid::from_pandapower_json(&file(&net)) else { panic!() };
     assert!(problems[0].message.starts_with("switch 0 \"S1\" is a closed"), "{}", problems[0].message);
 }
+
+/// pandapower treats a line between buses of different rated voltage as an ideal ratio, which
+/// gridflow does not model: refused by name.
+#[test]
+fn a_line_between_buses_of_different_rated_voltage_is_refused() {
+    let mut net = small();
+    net["bus"] = frame(&["vn_kv", "in_service"], &json!([[0.4, true], [0.42, true]]));
+    let Err(Error::Import { problems, .. }) = Grid::from_pandapower_json(&file(&net)) else {
+        panic!("not refused as an import")
+    };
+    assert!(
+        problems.iter().any(|p| p.table == "line"
+            && p.index == Some(0)
+            && p.rule == "voltage_mismatch"
+            && p.message.contains("ideal ratio")),
+        "{problems:?}"
+    );
+}

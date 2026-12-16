@@ -127,6 +127,107 @@ fn a_binding_limit_gives_exactly_the_limit_and_says_so() {
 }
 
 #[test]
+fn generators_at_one_node_all_at_their_limits_give_their_sum() {
+    // The solve without limits, where reactive limits start, needs more than both can give:
+    // the shares still add up to it there, and every generator ends at its own limit.
+    let total = reactive(&solve(ring(&plant(50, 5, 6e6, 1.03, [None, None])), Symmetry::Symmetric), 50).0;
+    let two = [
+        plant(50, 5, 2e6, 1.03, [Some(-1.0), Some(0.1 * total / 1e6)]),
+        plant(51, 5, 4e6, 1.03, [Some(-1.0), Some(0.3 * total / 1e6)]),
+    ];
+    let model = ring(&two.join(","));
+    let grid = Grid::new(model).unwrap();
+    let sol = grid.solve(&Options { tolerance: 1e-10, ..Options::default() }).unwrap();
+    common::check(&grid, &sol);
+    let q: Vec<_> = (50..52).map(|id| reactive(&sol, id)).collect();
+    assert!((q[0].0 - 0.1 * total).abs() < 1.0 && q[0].1, "{q:?}");
+    assert!((q[1].0 - 0.3 * total).abs() < 1.0 && q[1].1, "{q:?}");
+    assert!(held(&sol, 5) < 1.03 - 1e-6);
+}
+
+/// A generator at `node` that holds `held` at `u`.
+fn remote(id: u32, node: u32, held: u32, u: f64, q_max: Option<f64>) -> String {
+    let limit = q_max.map_or(String::new(), |q| format!(r#", "q_max_var": {}"#, q * 1e6));
+    format!(
+        r#"{{"id": {id}, "node": {node}, "p_w": 2e6, "control": {{"mode": "voltage", "u_pu": {u}, "node": {held}{limit}}}}}"#
+    )
+}
+
+#[test]
+fn a_generator_holds_the_voltage_of_another_node() {
+    for symmetry in BOTH {
+        // Node 5 holds node 4, across a line; the transformer's high side across a winding.
+        let sol = solve(ring(&remote(50, 5, 4, 1.02, None)), symmetry);
+        assert!((held(&sol, 4) - 1.02).abs() < 1e-9, "{}", held(&sol, 4));
+        assert!((held(&sol, 5) - 1.02).abs() > 1e-4);
+        let free = reactive(&sol, 50).0;
+        // At a limit the held node departs from its set point.
+        let limited = solve(ring(&remote(50, 5, 4, 1.02, Some(0.5 * free / 1e6))), symmetry);
+        assert!(reactive(&limited, 50).1 && held(&limited, 4) < 1.02 - 1e-6);
+    }
+    let sol = solve(ring(&remote(50, 2, 1, 1.0, None)), Symmetry::Symmetric);
+    assert!((held(&sol, 1) - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn holding_another_node_is_refused_where_it_cannot_hold() {
+    let problems = |generators: &str, cut: bool| {
+        let mut model = ring(generators);
+        if cut {
+            // Node 6 alone, without a source.
+            for l in &mut model.lines {
+                if l.from == 6 || l.to == 6 {
+                    l.from_status = false;
+                }
+            }
+        }
+        let e = Grid::new(model).and_then(|g| g.solve(&Options::default())).unwrap_err();
+        assert_eq!(e.kind(), "invalid", "{e}");
+        e.to_string()
+    };
+    let shared =
+        problems(&[plant(51, 4, 1e6, 1.02, [None, None]), remote(50, 5, 4, 1.02, None)].join(","), false);
+    assert!(
+        shared.contains("shared_hold") || shared.contains("holds node 4, which generator 51"),
+        "{shared}"
+    );
+    let away = problems(&remote(50, 5, 6, 1.02, None), true);
+    assert!(away.contains("holds node 6, which is not energized in its island"), "{away}");
+    let unknown = problems(&remote(50, 5, 99, 1.02, None), false);
+    assert!(unknown.contains("node 99 does not exist"), "{unknown}");
+}
+
+/// A generator with a slope holds `u_pu − slope·Q/U_n` (Kundur 1994, §11.2.2); a negative
+/// slope, and two slopes in one hold, are refused by name.
+#[test]
+fn a_slope_lowers_the_held_voltage_by_the_reactive_power() {
+    let sloped = |slope: f64| {
+        format!(
+            r#"{{"id": 50, "node": 5, "p_w": 1e6, "control": {{"mode": "voltage", "u_pu": 1.03, "slope_v_per_var": {slope}}}}}"#
+        )
+    };
+    for symmetry in BOTH {
+        let slope = 2e-4;
+        let sol = solve(ring(&sloped(slope)), symmetry);
+        let q = reactive(&sol, 50).0;
+        let want = 1.03 - slope * q / 20_000.0;
+        assert!(
+            q > 0.0 && (held(&sol, 5) - want).abs() < 1e-9,
+            "{} against {want} at {q} var",
+            held(&sol, 5)
+        );
+    }
+    let refused = |generators: &str| {
+        let e = Grid::new(ring(generators)).and_then(|g| g.solve(&Options::default())).unwrap_err();
+        e.to_string()
+    };
+    let negative = refused(&sloped(-1e-4));
+    assert!(negative.contains("slope_v_per_var is not a finite non-negative number"), "{negative}");
+    let two = refused(&[sloped(1e-4), plant(51, 5, 1e6, 1.03, [None, None])].join(","));
+    assert!(two.contains("conflicting_slopes") || two.contains("another slope"), "{two}");
+}
+
+#[test]
 fn generators_at_one_node_share_equally_within_their_limits() {
     let total = reactive(&solve(ring(&plant(50, 5, 6e6, 1.03, [None, None])), Symmetry::Symmetric), 50).0;
     let three = [
@@ -181,8 +282,13 @@ fn contradictory_controls_are_refused_by_name() {
     assert_eq!(rules(ring(&plant(50, 5, 1e6, 0.0, [None, None]))).len(), 1);
     assert_eq!(rules(ring(&plant(50, 5, 1e6, 1.0, [Some(2.0), Some(1.0)]))).len(), 1);
     let mut model = ring(&plant(50, 5, 1e6, 1.0, [None, None]));
-    model.generators[0].control =
-        Some(Control::Voltage { u_pu: f64::NAN, q_min_var: None, q_max_var: Some(f64::NAN) });
+    model.generators[0].control = Some(Control::Voltage {
+        u_pu: f64::NAN,
+        node: None,
+        slope_v_per_var: None,
+        q_min_var: None,
+        q_max_var: Some(f64::NAN),
+    });
     assert!(rules(model).iter().all(|(id, _)| *id == Some(50)));
     let mut model = ring(&plant(50, 5, 1e6, 1.0, [None, None]));
     model.loads[0].control = model.generators[0].control.clone();
@@ -216,6 +322,35 @@ fn an_error_names_the_generator_that_holds_the_worst_node() {
 }
 
 #[test]
+fn an_unsolvable_case_names_the_generators_at_a_limit() {
+    // Without limits the generators carry the load; at 2 Mvar each the grid collapses.
+    let plants = [3, 4].map(|node| plant(50 + node, node, 1e6, 1.03, [Some(-2.0), Some(2.0)]));
+    let mut model = ring(&plants.join(","));
+    model.loads[0].q = PowerSpec::Total(40e6);
+    model.loads[1].q = PowerSpec::Total(40e6);
+    let free = {
+        let mut open = model.clone();
+        for g in &mut open.generators {
+            g.control = Some(Control::Voltage {
+                u_pu: 1.03,
+                node: None,
+                slope_v_per_var: None,
+                q_min_var: None,
+                q_max_var: None,
+            });
+        }
+        Grid::new(open).unwrap().solve(&Options::default())
+    };
+    let e = Grid::new(model).unwrap().solve(&Options::default()).unwrap_err();
+    assert_eq!(e.kind(), "not_converged", "{e}");
+    let text = e.to_string();
+    assert!(text.contains("unsolvable"), "{e}");
+    assert!(text.contains("at a reactive limit: generators 53, 54"), "{e}");
+    assert!(text.contains("raise the reactive limits named"), "{e}");
+    assert!(free.is_ok(), "without limits: {:?}", free.err());
+}
+
+#[test]
 fn a_batch_with_set_points_equals_single_solves() {
     let generators =
         [plant(50, 5, 4e6, 1.02, [Some(-3.0), Some(3.0)]), plant(51, 3, 2e6, 1.0, [None, None])].join(",");
@@ -241,8 +376,13 @@ fn a_batch_with_set_points_equals_single_solves() {
             for k in 0..n {
                 let mut single = model.clone();
                 let set = if u[k].is_nan() { 1.02 } else { u[k] };
-                single.generators[0].control =
-                    Some(Control::Voltage { u_pu: set, q_min_var: Some(-3e6), q_max_var: Some(3e6) });
+                single.generators[0].control = Some(Control::Voltage {
+                    u_pu: set,
+                    node: None,
+                    slope_v_per_var: None,
+                    q_min_var: Some(-3e6),
+                    q_max_var: Some(3e6),
+                });
                 single.generators[0].p = PowerSpec::Total(p[k]);
                 single.generators[1].status = on[k];
                 single.sources[0].angle_rad = angle[k];

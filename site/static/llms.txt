@@ -4,7 +4,9 @@
 
 - Install with `cargo add gridflow` or `pip install gridflow` (Python 3.11+).
 - Try `gridflow.example().solve()` in Python or `Grid::from_json(gridflow::examples::FEEDER)?` in Rust. Run `gridflow example` to print the JSON.
-- Import gridflow, Power Grid Model or pandapower JSON and SimBench CSV. Inspect assumptions after import.
+- Import gridflow, Power Grid Model or pandapower JSON, MATPOWER case files, CGMES 2.4.15 and 3.0 models and SimBench CSV with `gridflow.load`. Inspect assumptions after import.
+- Every solution has an island table of Kirchhoff mismatches; `Grid::check` evaluates another tool's voltages on the same model.
+- State estimation can estimate unmetered transformer taps (`grid.estimate(taps=True)`); `Grid::observability` and `Estimate::bad_data` are separate calls, and nothing is dropped automatically.
 - Check scenario success before reading results. Supply status, zero voltage and missing readings are distinct.
 - For independent profiles use `solve_batch_chunks` or `estimate_batch_chunks`. For evolving state use simulation.
 - Operating envelopes test equal simultaneous dispatch. An unsupplied selected connection gives zero common limits.
@@ -19,7 +21,7 @@
 - [Batches](https://hupe1980.github.io/gridflow/docs/batches/): profiles, inverter ratings per scenario, time series, switching states, comparing cable types, per-scenario results
 - [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/): regulators, line-drop compensation, strategies, batches
 - [Simulation over time](https://hupe1980.github.io/gridflow/docs/simulation/): steps with your own control, tap delays, batteries, transformer temperature and ageing
-- [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/): measurements, pseudo-measurements, bad data, time series
+- [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/): measurements, pseudo-measurements, transformer tap estimation, observability, bad data, time series
 - [Short circuit](https://hupe1980.github.io/gridflow/docs/short-circuit/): fault types, voltage factor, inverters and machines, peak and thermal currents, one fault in detail
 - [Hosting capacity](https://hupe1980.github.io/gridflow/docs/hosting-capacity/): limits, options, single-phase units, how the search works
 - [Operating envelopes](https://hupe1980.github.io/gridflow/docs/envelopes/): import and export limits per forecast step, the table, options and method
@@ -27,8 +29,10 @@
 - [Sensitivities](https://hupe1980.github.io/gridflow/docs/sensitivities/): voltage and loading derivatives per node and tap, how they are computed
 - [Power Grid Model input](https://hupe1980.github.io/gridflow/docs/power-grid-model/): which components and fields are read
 - [pandapower networks](https://hupe1980.github.io/gridflow/docs/pandapower/): loading a network, the drop-in runpp, run_timeseries and calc_sc, JSON files without pandapower, simulation with its batteries and tap controllers, ids, what is assumed, what is refused
+- [MATPOWER case files](https://hupe1980.github.io/gridflow/docs/matpower/): reading .m files, MATPOWER's branch model, reactive limits
+- [CGMES models](https://hupe1980.github.io/gridflow/docs/cgmes/): CIM/XML 2.4.15 and 3.0, transformers and phase shifters, voltage regulation, assumptions and refusals
 - [SimBench grids](https://hupe1980.github.io/gridflow/docs/simbench/): CSV folders in Rust, Python and on the command line, elements by name, what is assumed, four-wire
-- [Verification and performance](https://hupe1980.github.io/gridflow/docs/verification/): reference grids and numerical tolerances
+- [Verification and performance](https://hupe1980.github.io/gridflow/docs/verification/): agreement with Power Grid Model, pandapower, OpenDSS, MATPOWER and the CGMES conformity models; numerical tolerances
 - [Power flow benchmarks](https://hupe1980.github.io/gridflow/docs/verification/#performance): end-to-end time, peak memory and solver calls
 - [Scope](https://hupe1980.github.io/gridflow/docs/scope/): what is covered and what is not
 

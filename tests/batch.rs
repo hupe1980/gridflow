@@ -45,7 +45,7 @@ fn agrees_with_power_grid_model_batch() {
 
 /// Load scale of load `j` in scenario `k`, and its status.
 fn scale(k: usize, j: usize) -> (f64, bool) {
-    (0.3 + ((k * 7 + j * 13) % 17) as f64 / 10.0, (k + j) % 23 != 0)
+    (0.3 + ((k * 7 + j * 13) % 17) as f64 / 10.0, !(k + j).is_multiple_of(23))
 }
 
 fn source_pu(k: usize) -> f64 {

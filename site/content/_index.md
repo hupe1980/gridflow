@@ -49,7 +49,7 @@ link = "@/docs/batches.md"
 
 [[extra.features]]
 title = "State estimation"
-text = "Fit voltage, current and power measurements. Inspect residuals or compare a series of estimates."
+text = "Fit voltage, current and power measurements, estimate unmetered transformer taps, and test for bad data."
 link = "@/docs/estimation.md"
 
 [[extra.features]]

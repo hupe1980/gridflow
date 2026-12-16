@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.19.0 (2026-12-16)
+
+**Results change: yes, within the tolerance.** Newton's line search on grids with held
+voltages measures the mismatch per node in units of its admittance, so iterates and last
+digits differ; a hold next to an ideal source, which stalled, now converges. Where several
+generators hold one node with reactive limits, the limited solve starts from the unlimited
+one; such cases that hit the iteration limit now converge. A Newton attempt past the nose
+point fails as `unsolvable` instead of `iteration_limit` or `stagnation`. All other converged
+results, and every estimate at given taps, are unchanged.
+
+### Added
+
+- Tap positions in the state estimate: `Grid::estimate_taps`, `grid.estimate(taps=...)`,
+  `gridflow estimate --taps`. Each tap is a continuous unknown, rounded to the nearest step;
+  `Estimate::taps` reports position, standard deviation, observability and limit, and the
+  other tables are the state at the rounded taps.
+- `Grid::observability` (`gridflow observability`): sources and taps the measurements do not
+  determine, without estimating.
+- `Estimate::bad_data(confidence)`: the χ² test of `J` and the largest normalized residual;
+  nothing is removed.
+- `Solution::islands()` (`solution.islands`, `--table islands`): per island the largest
+  Kirchhoff current mismatch, where it is and its relative size, independent of the solver's
+  stopping test.
+- `Grid::check` (`grid.check`, `gridflow check GRID --voltages CSV`): another tool's voltages
+  evaluated on gridflow's model, every result table recomputed from them;
+  `gridflow.pandapower.check(net)` checks pandapower's `res_bus`.
+- Newton stops as `unsolvable` when the grid cannot carry the load and names the terminal
+  with the largest mismatch.
+- MATPOWER case files: `Grid::from_matpower`, `Grid.from_matpower`, `gridflow.load`; MATPOWER's
+  cases up to case2869pegase agree with MATPOWER's equations within 3e-13 pu.
+- CGMES 2.4.15 and 3.0 models (default feature `cim`): `Grid::from_cgmes`, `Grid.from_cgmes`,
+  `gridflow.load`, from folders, zip archives, XML files or texts. Elements keep their mRID;
+  everything that cannot be represented is listed in one error. Remote regulation, reactive
+  capability curves, static var compensator slopes, mixed node-breaker and bus-branch models
+  and phase shifters after Annex D are read; the ENTSO-E conformity models agree with their
+  published results.
+- A generator can hold another node of its island (`Control::Voltage::node`) along a slope
+  `U = U_set − slope·Q` (`slope_v_per_var`).
+- A line may join nodes of one voltage class whose rated voltages differ by up to 10 %.
+- A generated corpus of weak, meshed, inverter-heavy low-voltage grids, and a README status
+  section on what is verified and what is not.
+
+### Fixed
+
+- Several generators at one node lost the reactive power their hold needed beyond the sum of
+  their limits before limits applied, so Newton stalled and restarted flat. ENTSO-E's RealGrid
+  (6,051 nodes) now converges with limits in 10 iterations.
+
+### Changed
+
+- The estimator indexes nodes once instead of scanning them per voltage measurement: the first
+  estimate of a grid with thousands of meters is several times faster.
+- A failed solve with reactive limits names the generators at a limit (`Attempt::at_limit`).
+- Validation problems of an imported grid name the source rows (`(ACLineSegment 7009…)`).
+- Error text escapes bidirectional formatting characters, so a name cannot reorder a terminal.
+
+### Breaking changes
+
+- New variants `StopReason::Unsolvable` and `SolveMethod::Given`; new fields
+  `Control::Voltage::{node, slope_v_per_var}` and `Attempt::{mismatch, at_limit}`.
+- Shared holds from two nodes (`shared_hold`), holds outside the island (`held_elsewhere`) and
+  pandapower lines between buses of different `vn_kv` are refused.
+- `gridflow check` takes `-f`, `-o`, `--table` and `--symmetry`.
+- `gridflow.load` reads a folder with `.xml` or `.zip` files and no `Node.csv` as CGMES.
+- The minimum supported Rust version is 1.88.
+
 ## 0.18.0 (2026-12-14)
 
 ### Added

@@ -555,6 +555,22 @@ impl<'a> Converter<'a> {
                 seq.c0 = Farads(c0 * 1e-9 * length * n);
             }
             let (from, to) = (from as i64, to as i64);
+            if !self.net.continuous_lines
+                && let (Some(a), Some(b)) = (self.vn_kv(from), self.vn_kv(to))
+                && a != b
+            {
+                // pandapower's per unit joins the two base voltages: an ideal ratio a/b.
+                self.problem(
+                    ("line", i),
+                    None,
+                    "voltage_mismatch",
+                    format!(
+                        "line {i} joins buses of {a} kV and {b} kV, which pandapower treats as an ideal ratio"
+                    ),
+                    "give both buses the same vn_kv, or model the ratio as a transformer",
+                );
+                continue;
+            }
             let mut line = Line::with_sequence(id("line", i), from, to, seq);
             line.length = Some(Meters(length * 1e3));
             line.from_status = self.closed("line", i, from, on);
@@ -1124,8 +1140,13 @@ impl<'a> Converter<'a> {
                     let limits = self.options.enforce_q_lims;
                     let bound = |q: f64| (limits && q.is_finite()).then_some(q * 1e6);
                     let (low, high) = plant.limits_mvar;
-                    g.control =
-                        Some(Control::Voltage { u_pu: vm, q_min_var: bound(low), q_max_var: bound(high) });
+                    g.control = Some(Control::Voltage {
+                        u_pu: vm,
+                        node: None,
+                        slope_v_per_var: None,
+                        q_min_var: bound(low),
+                        q_max_var: bound(high),
+                    });
                 }
             }
             self.model.generators.push(g);

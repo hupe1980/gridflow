@@ -2,7 +2,7 @@
 name = "gridflow-python"
 version.workspace = true
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "The Python package gridflow: the crate behind a typed Python module"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hupe1980/gridflow"

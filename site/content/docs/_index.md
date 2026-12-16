@@ -1,6 +1,6 @@
 +++
 title = "Documentation"
-description = "Guides for power flow, state estimation, short circuit, hosting capacity, envelopes, N-1, sensitivities and time simulation in Rust and Python."
+description = "Guides for power flow, state estimation, short circuit, hosting capacity and N-1 in Rust and Python, and for pandapower, MATPOWER and CGMES models."
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
