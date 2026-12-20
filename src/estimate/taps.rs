@@ -20,12 +20,10 @@ use crate::model::{ElementKind, Id, Measurement, Model, Side};
 use crate::network::{Network, Pin, Port};
 use num_complex::Complex64 as C;
 
-/// An estimated tap: its transformer, its unknown and its prior.
+/// An estimated tap: its transformer's id, its unknown and its prior.
 #[derive(Clone, Debug)]
 pub(crate) struct TapVar {
     pub id: Id,
-    /// The transformer's index in the model.
-    pub transformer: usize,
     /// The position's unknown.
     pub var: usize,
     /// The given position, the lowest and the highest.
@@ -180,7 +178,6 @@ pub(crate) fn terms(
     let (low, high) = (f64::from(tp.min.min(tp.max)), f64::from(tp.min.max(tp.max)));
     let v = TapVar {
         id: t.id,
-        transformer: k,
         var,
         given,
         low,
@@ -257,6 +254,23 @@ pub struct TapTable {
 }
 
 impl TapTable {
+    /// The table of `taps` estimated at `estimated` with standard deviations `sigma`.
+    pub(crate) fn of(taps: &[TapVar], estimated: &[f64], sigma: &[f64]) -> TapTable {
+        let mut table = TapTable::default();
+        for ((t, &p), &sigma) in taps.iter().zip(estimated).zip(sigma) {
+            let observable = sigma < t.prior / 2.0;
+            let position = if observable { p.round().clamp(t.low, t.high) } else { t.given };
+            table.id.push(t.id);
+            table.given.push(t.given as i32);
+            table.estimated.push(p);
+            table.sigma.push(sigma);
+            table.observable.push(observable);
+            table.at_limit.push(p <= t.low + 1e-6 || p >= t.high - 1e-6);
+            table.position.push(position as i32);
+        }
+        table
+    }
+
     /// Number of rows.
     #[must_use]
     pub fn len(&self) -> usize {

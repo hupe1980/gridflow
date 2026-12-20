@@ -186,8 +186,8 @@ def _parser() -> argparse.ArgumentParser:
         prog="gridflow",
         description="Power flow, state estimation, short circuit, hosting capacity, "
         "contingencies, operating envelopes and sensitivities for distribution grids. "
-        "GRID is a file of gridflow, Power Grid Model or pandapower JSON, or a folder of SimBench "
-        "CSV tables (detected).",
+        "GRID is a file of gridflow, Power Grid Model or pandapower JSON, a MATPOWER case file, "
+        "a CGMES model (folder, zip or XML) or a folder of SimBench CSV tables (detected).",
     )
     p.add_argument("--version", action="version", version=f"gridflow {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -266,7 +266,9 @@ def _parser() -> argparse.ArgumentParser:
 
     c = command("estimate", "estimate the state from the grid's measurements")
     c.add_argument(
-        "--table", choices=("measurements", "taps", *_SOLUTION_TABLES), default="measurements"
+        "--table",
+        choices=("measurements", "taps", "held-out", "steps", *_SOLUTION_TABLES),
+        default="measurements",
     )
     c.add_argument("--pseudo-sigma", type=float, default=0.5, help="relative (default 0.5)")
     c.add_argument(
@@ -276,10 +278,27 @@ def _parser() -> argparse.ArgumentParser:
         metavar="IDS",
         help="estimate tap positions too: of every transformer that qualifies, or these ids",
     )
+    c.add_argument(
+        "--held-out",
+        type=_ids,
+        default=[],
+        metavar="IDS",
+        help="measurement ids kept out of the fit and compared with the estimate",
+    )
+    c.add_argument(
+        "--profiles",
+        metavar="JSON",
+        help="a recorded series: native profile arrays by component, measurements included "
+        "(NaN a missing reading); --taps then estimates each tap once from every step "
+        "(tables taps, held-out and steps)",
+    )
     solver(c, method=False, taps=False)
 
     c = command("observability", "sources and taps the measurements do not determine")
     c.add_argument("--taps", type=_ids, metavar="IDS", help="transformer ids (default: all)")
+    c.add_argument(
+        "--held-out", type=_ids, default=[], metavar="IDS", help="measurement ids that do not count"
+    )
     c.add_argument("--pseudo-sigma", type=float, default=0.5, help="relative (default 0.5)")
     c.add_argument("--symmetry", choices=("auto", "symmetric", "asymmetric"), default="auto")
 
@@ -484,22 +503,50 @@ def _compute(args: argparse.Namespace, grid: Grid) -> Table:
         taps: bool | list[int] = False
         if args.taps is not None:
             taps = True if args.taps == "all" else _ids(args.taps)
+        if args.profiles:
+            try:
+                updates = _profiles(read_text(args.profiles))
+            except ValueError as exc:
+                raise Error(f"invalid profiles: {str(exc)!r}") from exc
+            series = grid.estimate_batch(
+                updates,
+                symmetry=args.symmetry,
+                tolerance=args.tolerance,
+                pseudo_sigma=args.pseudo_sigma,
+                taps=taps,
+                held_out=args.held_out,
+            )
+            scenario = np.arange(len(series))
+            if args.table == "taps":
+                return series.estimated_taps
+            if args.table == "held-out":
+                return Table({"scenario": scenario, **series.held_out, "ok": series.ok})
+            if args.table == "steps":
+                return Table({"scenario": scenario, "ok": series.ok, "objective": series.objective})
+            raise Error("with --profiles, --table is taps, held-out or steps")
+        if args.table == "steps":
+            raise Error("--table steps needs --profiles")
         est = grid.estimate(
             symmetry=args.symmetry,
             tolerance=args.tolerance,
             pseudo_sigma=args.pseudo_sigma,
             taps=taps,
+            held_out=args.held_out,
         )
         if args.table == "measurements":
             return est.measurements
         if args.table == "taps":
             return est.taps
+        if args.table == "held-out":
+            errors = est.held_out
+            return Table({k: np.array([v]) for k, v in errors.items()})
         return getattr(est.solution, args.table)  # type: ignore[no-any-return]
     if args.command == "observability":
         obs = grid.observability(
             taps=True if args.taps is None else args.taps,
             symmetry=args.symmetry,
             pseudo_sigma=args.pseudo_sigma,
+            held_out=args.held_out,
         )
         kinds = ["source"] * len(obs["sources"]) + ["transformer"] * len(obs["taps"])
         ids = obs["sources"] + obs["taps"]

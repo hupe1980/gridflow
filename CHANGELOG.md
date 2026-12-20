@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.20.0 (2026-12-20)
+
+**Results change: yes, for estimates only.** NaN in a measurement profile is a missing
+reading (it was the grid's own reading). Tap estimates stop only on a step from a fresh gain:
+continuous positions move by up to 1e-5, rounded positions and states are unchanged in every
+test case. Power flows are unchanged.
+
+### Added
+
+- Taps from a recorded series: `Grid::estimate_batch_with` with taps (Python
+  `estimate_batch(taps=...)`, CLI `estimate --profiles JSON --taps`) estimates each tap once
+  from all steps; `BatchSolution::estimated_taps`. A failing step refuses the series by name.
+- Held-out meters: `Estimation::held_out` (Python `held_out=`, CLI `--held-out`) keeps readings
+  out of the fit and reports their error in volts (`HeldOutErrors`: count, mean absolute, RMS,
+  max) per estimate and per step.
+- Missing readings: NaN drops a reading from its step; a step without any voltage reading
+  fails alone as `not_observable`.
+- `BatchSolution::estimate(k)`: one step of a batch estimate in full.
+- `Grid::at_taps`: the grid at the positions an estimate chose, e.g. to stream a series in
+  chunks.
+- CGMES models with the equipment profile only: normal switch, tap and shunt states, zero
+  injections, controls off, a slack at nominal voltage; each filled value is an assumption.
+  Connectivity nodes in a bay take the bay's voltage level.
+
+### Changed
+
+- `Estimation { taps, held_out }` is the one settings value for `estimate_with`,
+  `estimate_batch_with`, `estimate_batch_chunks_with` and `observability`.
+  `Grid::estimate_taps` is removed.
+- A CGMES switch without an SSH position lists its normal position as a `switch_normal`
+  assumption.
+
 ## 0.19.0 (2026-12-16)
 
 **Results change: yes, within the tolerance.** Newton's line search on grids with held

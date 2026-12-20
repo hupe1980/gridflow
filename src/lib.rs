@@ -13,14 +13,17 @@
 //! ```
 //!
 //! A [`Grid`] is built from a [`Model`] or read from gridflow's JSON, Power Grid Model input,
-//! [`pandapower`] JSON or [`simbench`] CSV. It is validated once, every problem reported at
+//! [`pandapower`] JSON, [`simbench`] CSV, a MATPOWER case ([`Grid::from_matpower`]) or a
+//! CGMES model (`Grid::from_cgmes`, feature `cim`). It is validated once, every problem reported at
 //! once, and solved as often as needed: symmetric or asymmetric, one scenario or a [`Batch`],
 //! whose scenarios may also switch branches ([`BranchProfile`]) and change line parameters
 //! ([`LineProfile`]). Every node is a set of conductor terminals (a, b, c, n); neutral and
 //! earthing are modelled, never assumed. Generators can follow a grid-code
 //! [`Control`](model::Control) (cos φ, cos φ(P), Q(U), P(U)); a [`Regulator`] moves a
 //! transformer's tap to hold a voltage band ([`Taps`]). [`Grid::estimate`] finds the state
-//! that best fits the grid's measurements; [`Grid::short_circuit`] and [`Grid::fault`] give
+//! that best fits the grid's measurements, [`Grid::estimate_with`] also unmetered tap
+//! positions and the error at held-out meters, and [`Grid::estimate_batch_with`] the same
+//! over a recorded series, its taps estimated once from every step; [`Grid::short_circuit`] and [`Grid::fault`] give
 //! IEC 60909 short-circuit currents; [`Grid::hosting_capacity`] the largest generation or load
 //! per node within voltage and loading limits; [`Grid::envelopes`] the import and export
 //! power every flexible connection can use at once per forecast step;
@@ -83,7 +86,10 @@ pub use batch::{BatchChunks, BatchSolution};
 pub use contingency::{ContingencyOptions, ContingencyTable};
 pub use envelope::{EnvelopeOptions, EnvelopeTable};
 pub use error::{Attempt, Error, ImportProblem, NotConverged, Problem, SolveMethod, StopReason};
-pub use estimate::{BadData, Estimate, MeasurementTable, Observability, Quantity, TapTable};
+pub use estimate::{
+    BadData, Estimate, Estimation, HeldOutErrors, MeasurementTable, Observability, Quantity, TapSelection,
+    TapTable,
+};
 pub use four_wire::FourWire;
 pub use hosting::{Direction, HostingOptions, HostingTable, Limit};
 pub use import::{Assumption, Imported, Name};
@@ -546,91 +552,137 @@ impl Grid {
     /// scheduled powers of unmeasured loads and generators as pseudo-measurements
     /// ([`Options::pseudo_sigma`]). Generator controls do not apply: an estimate takes powers
     /// as measured or scheduled. A source's voltage magnitude is estimated; its angle is the
-    /// reference.
+    /// reference. The same as [`Grid::estimate_with`] with default [`Estimation`] settings.
     ///
     /// # Errors
     /// [`Error::NotObservable`] when the measurements do not determine the state (no voltage
     /// measurement); [`Error::NotConverged`] with method `wls`; the network errors of
     /// [`Grid::solve`].
     pub fn estimate(&self, options: &Options) -> Result<Estimate, Error> {
-        options.check()?;
-        let symmetry = self.estimation_symmetry(options.symmetry);
-        let est = self.estimator(symmetry)?;
-        self.estimate_on(&self.inner.model, &est, symmetry, options)
+        self.estimate_with(&Estimation::default(), options)
     }
 
-    /// Estimate the state together with the tap positions of `transformers` (`None`: every
-    /// transformer whose tap can be estimated), whose given positions become priors with half
-    /// the tap's range as standard deviation (at least one step). Each tap is a continuous
-    /// unknown within its range, rounded to the nearest step (Stieners, Numair & Vanin 2026,
-    /// arXiv 2612.06052, §2.2.2); [`Estimate::taps`] reports the continuous estimate, its
-    /// standard deviation and whether the measurements determine it, and the other tables
-    /// are the estimate at the rounded positions (an undetermined tap keeps its given one).
+    /// Estimate the state with `settings`: which transformer taps to estimate with it and which
+    /// measurements to hold out of the fit.
     ///
-    /// Two-winding transformers with an in-phase tap qualify; phase shifters, zigzag windings,
-    /// transformers open on a side and those whose own power or current is measured do not,
-    /// and `None` skips them.
+    /// **Held-out measurements** enter neither the fit, the tap estimate, the objective, the
+    /// degrees of freedom nor the bad-data test; [`Estimate::measurements`] reports them
+    /// against the estimate ([`MeasurementTable::held_out`]) and [`Estimate::held_out`] gives
+    /// their voltage errors in volts: a field comparison against meters the estimate did not
+    /// see. A connection whose own power reading is held out falls back to its schedule.
+    ///
+    /// **Taps** ([`TapSelection::All`] or [`TapSelection::Only`]): the given positions become
+    /// priors with half the tap's range as standard deviation (at least one step). Each tap is
+    /// a continuous unknown within its range, rounded to the nearest step (Stieners, Numair &
+    /// Vanin 2026, arXiv 2612.06052, §2.2.2); [`Estimate::taps`] reports the continuous
+    /// estimate, its standard deviation and whether the measurements determine it, and the
+    /// other tables are the estimate at the rounded positions (an undetermined tap keeps its
+    /// given one). Two-winding transformers with an in-phase tap qualify; phase shifters,
+    /// zigzag windings, transformers open on a side and those whose own power or current is
+    /// measured do not, and [`TapSelection::All`] skips them.
     ///
     /// # Errors
-    /// [`Error::Invalid`] naming each transformer of `transformers` that does not qualify and
-    /// why (`unknown_transformer`, `no_tap`, `phase_shifter`, `zigzag`, `measured_flow`,
-    /// `open_side`); the errors of [`Grid::estimate`].
-    pub fn estimate_taps(&self, transformers: Option<&[Id]>, options: &Options) -> Result<Estimate, Error> {
+    /// [`Error::Invalid`] naming each held-out id that is no measurement
+    /// (`unknown_measurement`) and each named transformer that does not qualify and why
+    /// (`unknown_transformer`, `no_tap`, `phase_shifter`, `zigzag`, `measured_flow`,
+    /// `open_side`); [`Error::NotObservable`] when every voltage reading is held out; the
+    /// errors of [`Grid::estimate`].
+    pub fn estimate_with(&self, settings: &Estimation, options: &Options) -> Result<Estimate, Error> {
         options.check()?;
+        let held = settings.held_out_mask(self.model())?;
         let symmetry = self.estimation_symmetry(options.symmetry);
+        if settings.taps == TapSelection::None {
+            let est = self.estimator(symmetry)?;
+            return self.estimate_on(&self.inner.model, &est, symmetry, options, &held);
+        }
+        let transformers = settings.taps.ids();
         let mode = Grid::estimation_mode(symmetry);
         let model = &self.inner.model;
         let est = estimate::Estimator::with_taps(model, &self.inner.topology, mode, transformers)?;
         let case = Case::base(&est.prep.network, model);
-        let values = est.values(model, &case, options.pseudo_sigma, &|_| (f64::NAN, f64::NAN));
+        let values = est.values(model, &case, options.pseudo_sigma, &|_| (None, None), &held);
         let out = est.run(model, &case, &values, options)?;
         let sigmas = est.tap_sigmas(&out.x, &values)?;
-        let mut table = TapTable::default();
-        let mut rounded = model.clone();
-        for (t, sigma) in est.taps().iter().zip(sigmas) {
-            let p = out.x[t.var];
-            let observable = sigma < t.prior / 2.0;
-            let position = if observable { p.round().clamp(t.low, t.high) } else { t.given };
-            table.id.push(t.id);
-            table.given.push(t.given as i32);
-            table.estimated.push(p);
-            table.sigma.push(sigma);
-            table.observable.push(observable);
-            table.at_limit.push(p <= t.low + 1e-6 || p >= t.high - 1e-6);
-            table.position.push(position as i32);
-            if let Some(tap) = rounded.transformers[t.transformer].tap.as_mut() {
-                tap.pos = position as i32;
-            }
-        }
-        let mut estimate = if table.position == table.given {
-            self.estimate(options)?
-        } else {
-            let est = Arc::new(estimate::Estimator::new(&rounded, &self.inner.topology, mode)?);
-            self.estimate_on(&rounded, &est, symmetry, options)?
-        };
+        let estimated: Vec<f64> = est.taps().iter().map(|t| out.x[t.var]).collect();
+        let table = TapTable::of(est.taps(), &estimated, &sigmas);
+        let grid = self.at_taps(&table)?;
+        let est = grid.estimator(symmetry)?;
+        let mut estimate = grid.estimate_on(grid.model(), &est, symmetry, options, &held)?;
         estimate.taps = table;
         Ok(estimate)
     }
 
-    /// What the grid's measurements leave undetermined, without estimating: sources whose
-    /// voltage they do not determine, and the taps of `transformers` (as in
-    /// [`Grid::estimate_taps`]; `Some(&[])` for none) they do not determine. Judged from the
-    /// estimate's covariance at its starting point (Schweppe & Wildes 1970).
+    /// The grid with each transformer of `taps` at its `position`: the positions an estimate
+    /// chose ([`Estimate::taps`], [`BatchSolution::estimated_taps`]), to solve or estimate at
+    /// them again, for example a long series in chunks. Only `id` and `position` are read.
     ///
     /// # Errors
-    /// As [`Grid::estimate_taps`], but an undetermined source is reported, not an error.
-    pub fn observability(
-        &self,
-        transformers: Option<&[Id]>,
-        options: &Options,
-    ) -> Result<Observability, Error> {
+    /// [`Error::Invalid`] naming each id that is no transformer with a tap in this grid
+    /// (`unknown_tap`) and each position outside its range (`tap_out_of_range`).
+    pub fn at_taps(&self, taps: &TapTable) -> Result<Grid, Error> {
+        let mut model = self.inner.model.clone();
+        let mut problems = Vec::new();
+        for (&id, &position) in taps.id.iter().zip(&taps.position) {
+            match model.transformers.iter_mut().find(|t| t.id == id).and_then(|t| t.tap.as_mut()) {
+                Some(tap) if (tap.min.min(tap.max)..=tap.min.max(tap.max)).contains(&position) => {
+                    tap.pos = position;
+                }
+                Some(tap) => problems.push(Problem::new(
+                    ElementKind::Transformer,
+                    Some(id),
+                    Some("tap_pos"),
+                    "tap_out_of_range",
+                    format!("position {position} is outside its range {}..={}", tap.min, tap.max),
+                    "give a position within tap_min and tap_max",
+                )),
+                None => problems.push(Problem::new(
+                    ElementKind::Transformer,
+                    Some(id),
+                    None,
+                    "unknown_tap",
+                    "is no transformer with a tap in this grid",
+                    "give the id of a transformer with a tap changer",
+                )),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(Error::Invalid(problems));
+        }
+        if model.transformers == self.inner.model.transformers {
+            return Ok(self.clone());
+        }
+        let inner = &self.inner;
+        Ok(Grid {
+            inner: Arc::new(Inner {
+                model,
+                topology: inner.topology.clone(),
+                symmetric: OnceLock::new(),
+                asymmetric: OnceLock::new(),
+                estimators: [OnceLock::new(), OnceLock::new()],
+                voltage_regulators: inner.voltage_regulators.clone(),
+                assumptions: inner.assumptions.clone(),
+                names: inner.names.clone(),
+            }),
+        })
+    }
+
+    /// What the grid's measurements leave undetermined, without estimating: sources whose
+    /// voltage they do not determine, and the taps of `settings` they do not determine.
+    /// Held-out measurements do not count. Judged from the estimate's covariance at its
+    /// starting point (Schweppe & Wildes 1970).
+    ///
+    /// # Errors
+    /// As [`Grid::estimate_with`], but an undetermined source is reported, not an error.
+    pub fn observability(&self, settings: &Estimation, options: &Options) -> Result<Observability, Error> {
         options.check()?;
+        let held = settings.held_out_mask(self.model())?;
         let symmetry = self.estimation_symmetry(options.symmetry);
         let mode = Grid::estimation_mode(symmetry);
         let model = &self.inner.model;
+        let transformers = settings.taps.ids();
         let est = estimate::Estimator::with_taps(model, &self.inner.topology, mode, transformers)?;
         let case = Case::base(&est.prep.network, model);
-        let values = est.values(model, &case, options.pseudo_sigma, &|_| (f64::NAN, f64::NAN));
+        let values = est.values(model, &case, options.pseudo_sigma, &|_| (None, None), &held);
         let (sources, sigmas) = est.observability(&case, &values, options)?;
         let taps = est
             .taps()
@@ -653,10 +705,24 @@ impl Grid {
         est: &Arc<estimate::Estimator>,
         symmetry: Symmetry,
         options: &Options,
+        held: &[bool],
     ) -> Result<Estimate, Error> {
         let case = Case::base(&est.prep.network, model);
-        let values = est.values(model, &case, options.pseudo_sigma, &|_| (f64::NAN, f64::NAN));
-        let out = est.run(model, &case, &values, options)?;
+        let values = est.values(model, &case, options.pseudo_sigma, &|_| (None, None), held);
+        self.estimate_case(model, est, symmetry, options, &case, values)
+    }
+
+    /// The estimate of `case` from `values` on `est`, with its solution and measurement table.
+    fn estimate_case(
+        &self,
+        model: &Model,
+        est: &Arc<estimate::Estimator>,
+        symmetry: Symmetry,
+        options: &Options,
+        case: &Case,
+        values: estimate::Values,
+    ) -> Result<Estimate, Error> {
+        let out = est.run(model, case, &values, options)?;
         let solution = Grid::solution_on(
             model,
             &self.inner.topology,

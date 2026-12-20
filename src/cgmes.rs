@@ -5,7 +5,8 @@
 //!
 //! - **Nodes** are connectivity nodes where a terminal names one (node-breaker), else
 //!   topological nodes (bus-branch); a model may mix both, a topological node then being one of
-//!   the connectivity nodes it contains. Nodes are at the nominal voltage of their base voltage. Switches of
+//!   the connectivity nodes it contains. Nodes are at the nominal voltage of their base voltage,
+//!   a node in a bay at its voltage level's (IEC 61970-301, `Bay.VoltageLevel`). Switches of
 //!   every kind are links in their steady-state position.
 //! - **Lines**, series compensators and symmetric equivalent branches are pi branches of their
 //!   series impedance and charging; a branch without impedance is a closed link.
@@ -31,6 +32,11 @@
 //!   The slack of an island is the regulating unit of lowest positive reference priority, else
 //!   the one at the island's angle reference node (SV), else the one of largest rating.
 //! - Tap changers and shunt sections stay at their steady-state steps.
+//! - **Equipment only**: when the documents' headers declare profiles and none a steady-state
+//!   hypothesis, switches take `normalOpen`, tap changers `normalStep`, shunts
+//!   `normalSections`, equipment `normallyInService`; injections are zero and controls off,
+//!   and each island's slack is its first unit by class (`SOURCES`) and rating at the nominal
+//!   voltage. Each filled value is an assumption under its rule.
 //!
 //! Elements are named by mRID in a table named after their CIM class:
 //! `grid.id("ACLineSegment", "17086487-56ba-4979-b8de-064025a6b4da")`.
@@ -58,6 +64,10 @@ const FREQUENCY_HZ: f64 = 50.0;
 
 /// Rated power taken for a transformer without one; only loadings depend on it.
 const RATED_MVA: f64 = 100.0;
+
+/// Units that may hold an island's voltage without a steady-state hypothesis, in order.
+const SOURCES: &[&str] =
+    &["ExternalNetworkInjection", "EquivalentInjection", "SynchronousMachine", "PowerElectronicsConnection"];
 
 /// Classes of equipment without effect on a balanced power flow. A wave trap and a surge
 /// arrester are auxiliary equipment on another's terminal (IEC 61970-301, `AuxiliaryEquipment`).
@@ -152,11 +162,23 @@ struct Cim<'a> {
     schema: &'static Schema,
     inverse: InverseIndex,
     attrs: RefCell<HashMap<(ClassId, &'static str), Option<AttrId>>>,
+    /// The documents' headers declare profiles, none of them a steady-state hypothesis.
+    equipment_only: bool,
 }
 
 impl<'a> Cim<'a> {
     fn new(data: &'a Dataset) -> Cim<'a> {
-        Cim { data, schema: data.schema(), inverse: InverseIndex::build(data), attrs: RefCell::default() }
+        let headers = data.headers();
+        let declared = headers.iter().flat_map(|h| &h.profiles);
+        let equipment_only = declared.clone().next().is_some()
+            && !declared.clone().any(|p| p.contains("SteadyStateHypothesis"));
+        Cim {
+            data,
+            schema: data.schema(),
+            inverse: InverseIndex::build(data),
+            attrs: RefCell::default(),
+            equipment_only,
+        }
     }
 
     fn attr(&self, class: ClassId, label: &'static str) -> Option<AttrId> {
@@ -238,8 +260,10 @@ impl<'a> Cim<'a> {
         }
     }
 
+    /// In service by the steady-state hypothesis; without one, by the equipment's normal state.
     fn in_service(&self, o: &'a Object) -> bool {
-        self.flag(o, "inService").unwrap_or(true)
+        let normal = || self.flag(o, "normallyInService").filter(|_| self.equipment_only);
+        self.flag(o, "inService").or_else(normal).unwrap_or(true)
     }
 }
 
@@ -453,8 +477,12 @@ impl<'a> Mapper<'a> {
     fn nominal(&self, o: &'a Object) -> Option<f64> {
         let cim = &self.cim;
         let base = |o: &'a Object| cim.target(o, "BaseVoltage").and_then(|b| cim.number(b, "nominalVoltage"));
+        // A node in a bay is at the bay's voltage level (IEC 61970-301, `Bay.VoltageLevel`).
         let level = |o: &'a Object| {
-            cim.target(o, "ConnectivityNodeContainer").filter(|c| cim.is_a(c, "VoltageLevel")).and_then(base)
+            let container = cim.target(o, "ConnectivityNodeContainer")?;
+            let container =
+                if cim.is_a(container, "Bay") { cim.target(container, "VoltageLevel")? } else { container };
+            Some(container).filter(|c| cim.is_a(c, "VoltageLevel")).and_then(base)
         };
         let from_node =
             level(o).or_else(|| base(o)).or_else(|| cim.target(o, "TopologicalNode").and_then(base));
@@ -603,6 +631,17 @@ impl<'a> Mapper<'a> {
         }
     }
 
+    /// Without a steady-state hypothesis, whether the element lacks every one of `labels`, its
+    /// operating values; listed as injecting nothing.
+    fn unset(&mut self, o: &'a Object, labels: &[&'static str]) -> bool {
+        let unset = self.cim.equipment_only && labels.iter().all(|l| self.cim.value(o, l).is_none());
+        if unset {
+            let message = "no steady-state hypothesis: injects nothing until a profile gives its power";
+            self.assume(o, "no_injection", "0".to_owned(), message);
+        }
+        unset
+    }
+
     fn open_end(&mut self, o: &'a Object, table: &'static str, kind: &str, row: i64, ends: &[End]) {
         for end in ends.iter().filter(|e| !e.connected) {
             let values = [("bus", end.bus as f64), ("element", row as f64), ("closed", 0.0)];
@@ -624,7 +663,13 @@ impl<'a> Mapper<'a> {
     fn switches(&mut self) {
         for o in self.cim.objects("Switch") {
             let terminals = self.by_equipment.get(o.mrid()).map_or(0, Vec::len);
-            let open = self.cim.flag(o, "open").or_else(|| self.cim.flag(o, "normalOpen")).unwrap_or(false);
+            let open = self.cim.flag(o, "open").unwrap_or_else(|| {
+                let open = self.cim.flag(o, "normalOpen").unwrap_or(false);
+                let state = if open { "open" } else { "closed" };
+                let message = format!("no position in the steady-state hypothesis; taken as normal, {state}");
+                self.assume(o, "switch_normal", state.to_owned(), &message);
+                open
+            });
             if terminals == 1 {
                 if !open && self.cim.in_service(o) {
                     let fix = "open it, or remove the grounded node from the model";
@@ -727,7 +772,7 @@ impl<'a> Mapper<'a> {
         if let Some(step) = self.cim.number(tc, "step") {
             return Some(step);
         }
-        let normal = self.needed(tc, "normalStep", "steady-state hypothesis (SSH)")?;
+        let normal = self.needed(tc, "normalStep", "equipment (EQ)")?;
         let message = format!("no step in the steady-state hypothesis; taken as the normal step, {normal}");
         self.assume(tc, "tap_step", normal.to_string(), &message);
         Some(normal)
@@ -1048,8 +1093,13 @@ impl<'a> Mapper<'a> {
         for o in consumers.into_iter().chain(machines) {
             let Some(ends) = self.ends(o, 1) else { continue };
             let Some(&end) = ends.first() else { continue };
-            let Some(p) = self.needed(o, "p", "steady-state hypothesis (SSH)") else { continue };
-            let Some(q) = self.needed(o, "q", "steady-state hypothesis (SSH)") else { continue };
+            let (p, q) = if self.unset(o, &["p", "q"]) {
+                (0.0, 0.0)
+            } else {
+                let Some(p) = self.needed(o, "p", "steady-state hypothesis (SSH)") else { continue };
+                let Some(q) = self.needed(o, "q", "steady-state hypothesis (SSH)") else { continue };
+                (p, q)
+            };
             let Some(shares) = self.response(o) else { continue };
             let on = self.cim.in_service(o) && end.connected;
             let mut first = true;
@@ -1149,7 +1199,9 @@ impl<'a> Mapper<'a> {
                 let Some(ends) = self.ends(o, 1) else { continue };
                 let Some(&end) = ends.first() else { continue };
                 let on = self.cim.in_service(o) && end.connected;
-                let (p, q) = if class == "StaticVarCompensator" {
+                let (p, q) = if self.unset(o, &["p", "q"]) {
+                    (0.0, 0.0)
+                } else if class == "StaticVarCompensator" {
                     let Some(q) = self.optional(o, "q", 0.0) else { continue };
                     (0.0, -q)
                 } else {
@@ -1182,6 +1234,16 @@ impl<'a> Mapper<'a> {
     /// The regulation of a unit, `Fixed` for a fixed injection, `None` after a problem.
     fn regulation(&mut self, o: &'a Object, class: &str, bus: i64) -> Option<Control> {
         let vn = self.vn_of(bus);
+        if self.cim.equipment_only {
+            let capable = self.cim.target(o, "RegulatingControl").is_some()
+                || self.cim.flag(o, "regulationCapability") == Some(true);
+            if capable {
+                let message = "no steady-state hypothesis, so no voltage target: its control is off and it \
+                               injects its power";
+                self.assume(o, "control_off", "off".to_owned(), message);
+            }
+            return Some(Control::Fixed);
+        }
         let limits = |cim: &Cim<'a>| {
             capability(cim, o).unwrap_or_else(|| {
                 [cim.number(o, "minQ").unwrap_or(f64::NAN), cim.number(o, "maxQ").unwrap_or(f64::NAN)]
@@ -1260,15 +1322,34 @@ impl<'a> Mapper<'a> {
             }
         }
         // An island without a regulating unit: its unit of highest reference priority holds
-        // the target of its control, disabled as it is, or the nominal voltage.
+        // the target of its control, disabled as it is, or the nominal voltage. Without a
+        // steady-state hypothesis (no priorities, no targets): the first of its units by class
+        // (`SOURCES`), then largest rating, then lowest mRID, at the nominal voltage.
+        let source = |u: &Unit<'a>| {
+            let class = self.cim.class_name(u.o);
+            let rank = SOURCES.iter().position(|c| *c == class);
+            (u.priority > 0.0, u.priority, rank.filter(|_| self.cim.equipment_only), u.rating, u.o.mrid())
+        };
+        let better = |u: &Unit<'a>, old: &Unit<'a>| {
+            let ((p, pu, r, s, m), (po, puo, ro, so, mo)) = (source(u), source(old));
+            match (p, po) {
+                (true, true) => pu < puo,
+                (true, false) | (false, true) => p,
+                (false, false) => {
+                    let (r, ro) = (r.unwrap_or(usize::MAX), ro.unwrap_or(usize::MAX));
+                    r.cmp(&ro).then(so.total_cmp(&s)).then(m.cmp(mo)).is_lt()
+                }
+            }
+        };
         let mut fallback: HashMap<usize, usize> = HashMap::new();
         for (k, u) in self.units.iter().enumerate() {
             let root = islands.root(u.bus);
-            if !u.on || u.priority <= 0.0 || slack.contains_key(&root) {
+            let (priority, _, rank, _, _) = source(u);
+            if !u.on || !(priority || rank.is_some()) || slack.contains_key(&root) {
                 continue;
             }
             match fallback.get(&root).and_then(|&j| self.units.get(j)) {
-                Some(old) if old.priority <= u.priority => {}
+                Some(old) if !better(u, old) => {}
                 _ => {
                     fallback.insert(root, k);
                 }
@@ -1276,14 +1357,19 @@ impl<'a> Mapper<'a> {
         }
         for &k in fallback.values() {
             let Some(u) = self.units.get(k) else { continue };
-            let (o, bus) = (u.o, u.bus);
+            let (o, bus, by_priority) = (u.o, u.bus, u.priority > 0.0);
             let target = self
                 .cim
                 .target(o, "RegulatingControl")
                 .and_then(|rc| Some(self.cim.number(rc, "targetValue")? * kilo(&self.cim, rc)))
-                .filter(|v| v.is_finite() && *v > 0.0);
+                .filter(|v| by_priority && v.is_finite() && *v > 0.0);
             let vm = target.map_or(1.0, |kv| kv / self.vn_of(bus));
             let message = match target {
+                None if !by_priority => {
+                    "no steady-state hypothesis: taken as the island's slack, the first unit \
+                                      by class and rating, holding the nominal voltage"
+                        .to_owned()
+                }
                 Some(kv) => format!(
                     "no unit of its island regulates a voltage; taken as the island's slack by its reference \
                      priority, holding its control's target of {kv} kV"
@@ -1313,12 +1399,13 @@ impl<'a> Mapper<'a> {
             });
         }
         let chosen: HashSet<usize> = slack.values().copied().collect();
+        let listed: HashSet<usize> = fallback.values().copied().collect();
         let units = std::mem::take(&mut self.units);
         for (k, u) in units.iter().enumerate() {
             let on = f64::from(u8::from(u.on));
             match u.regulation {
                 Some(r) if chosen.contains(&k) => {
-                    if u.priority <= 0.0 && !u.reference {
+                    if u.priority <= 0.0 && !u.reference && !listed.contains(&k) {
                         let message = "no unit of its island has a reference priority or is at its angle \
                                        reference node; taken as the island's slack, the regulating unit of \
                                        largest rating";
@@ -1609,6 +1696,7 @@ pub(crate) fn imported(documents: &[&str], options: Options, limits: &Limits) ->
     if !m.problems.is_empty() {
         return Err(Error::Import { format: FORMAT, problems: m.problems });
     }
+    let equipment_only = m.cim.equipment_only;
     let Mapper { rows, origin, assumptions, regulated, .. } = m;
     let mut net = Network::new(FREQUENCY_HZ);
     net.continuous_lines = true;
@@ -1660,6 +1748,20 @@ pub(crate) fn imported(documents: &[&str], options: Options, limits: &Limits) ->
         }
     }
     summarize_zero_sequence(&mut imported.assumptions);
+    if equipment_only {
+        imported.assumptions.push(Assumption {
+            table: "FullModel",
+            index: None,
+            field: None,
+            rule: "equipment_only",
+            value: "no SSH".to_owned(),
+            message:
+                "no document holds a steady-state hypothesis: every terminal is connected, equipment is in \
+                      service unless normallyInService says otherwise, and the operating values listed are \
+                      filled; give operating points as profiles"
+                    .to_owned(),
+        });
+    }
     imported.assumptions.extend(assumptions);
     let mut names = Vec::new();
     for ((table, row), o) in &origin {

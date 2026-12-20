@@ -136,7 +136,7 @@ fn fault_solutions_answer_the_same_lookups() {
     rows_agree(f.solution());
 }
 
-/// SC-003: every row of a 10 000-row solution by lookup in well under 10 ms (release build).
+/// Every row of a 10 000-row solution by lookup in well under 10 ms (release build).
 #[test]
 #[ignore = "timing: run with --release"]
 fn lookups_are_constant_time() {

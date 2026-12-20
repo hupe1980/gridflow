@@ -627,6 +627,72 @@ impl Ldlt<'_> {
             .collect()
     }
 
+    /// The block of `A⁻¹` for unknowns `vars` (row-major, `vars.len()` square):
+    /// `e_aᵀ·A⁻¹·e_b = y_aᵀ·D⁻¹·y_b` with `y = L⁻¹·e` on the unknown's path to the root of the
+    /// elimination tree, as [`Self::inverse_diagonal`]; two paths share the blocks from where
+    /// they meet to the root.
+    pub fn inverse_block(&self, vars: &[usize]) -> Vec<f64> {
+        let p = self.pattern;
+        let k = vars.len();
+        let mut y = vec![[0.0; B]; p.n];
+        let mut marked = vec![false; p.n];
+        let mut pending = std::collections::BinaryHeap::new();
+        // Per unknown, its path's blocks in increasing order with `y` there.
+        let paths: Vec<Vec<(usize, Segment)>> = vars
+            .iter()
+            .map(|&var| {
+                let Some(&at) = p.place.get(var) else { return Vec::new() };
+                let (k, i) = (at as usize / B, at as usize % B);
+                y[k][i] = 1.0;
+                marked[k] = true;
+                pending.push(core::cmp::Reverse(k));
+                let mut path = Vec::new();
+                while let Some(core::cmp::Reverse(j)) = pending.pop() {
+                    let yj = y[j];
+                    let range = p.l_col_ptr[j]..p.l_col_ptr[j + 1];
+                    for (&r, b) in p.l_rows[range.clone()].iter().zip(&self.l[range]) {
+                        let r = r as usize;
+                        sub_mul(&mut y[r], b, &yj, false);
+                        if !marked[r] {
+                            marked[r] = true;
+                            pending.push(core::cmp::Reverse(r));
+                        }
+                    }
+                    path.push((j, yj));
+                    y[j] = [0.0; B];
+                    marked[j] = false;
+                }
+                path
+            })
+            .collect();
+        let mut out = vec![f64::NAN; k * k];
+        for a in 0..k {
+            for b in a..k {
+                let (pa, pb) = (&paths[a], &paths[b]);
+                if pa.is_empty() || pb.is_empty() {
+                    continue;
+                }
+                let (mut i, mut j, mut total) = (0, 0, 0.0);
+                while i < pa.len() && j < pb.len() {
+                    match pa[i].0.cmp(&pb[j].0) {
+                        core::cmp::Ordering::Less => i += 1,
+                        core::cmp::Ordering::Greater => j += 1,
+                        core::cmp::Ordering::Equal => {
+                            let mut dy = [0.0; B];
+                            sub_mul(&mut dy, &self.dinv[pa[i].0], &pb[j].1, false);
+                            total -= dy.iter().zip(&pa[i].1).map(|(x, y)| x * y).sum::<f64>();
+                            i += 1;
+                            j += 1;
+                        }
+                    }
+                }
+                out[a * k + b] = total;
+                out[b * k + a] = total;
+            }
+        }
+        out
+    }
+
     /// `r = b − A·x` in the block order.
     fn residual(&self, b: &[Segment], x: &[Segment], r: &mut [Segment]) {
         let p = self.pattern;

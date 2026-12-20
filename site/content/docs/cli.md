@@ -36,8 +36,8 @@ file, a [CGMES](@/docs/cgmes.md) model (a folder, a zip archive or an XML file),
 | `example [NAME]` | built-in grid as JSON | `feeder` (default), `measured` or `substation` |
 | `check GRID` | whether the grid is valid, or every problem with its fix; with `--voltages`, how well voltages computed elsewhere meet the grid's equations | `--voltages CSV`, `--table islands\|nodes\|branches\|…`, `--symmetry` |
 | `solve GRID` | a result table of the power flow | `--table nodes\|voltages\|loadings\|branches\|conductors\|appliances\|connections\|regulators\|islands`, `--batch UPDATE` or `--profiles JSON`, `--symmetry`, `--method`, `--taps`, `--tolerance`, `--threads` |
-| `estimate GRID` | the measurements with their residuals, the estimated taps, or a table of the estimated state | `--table measurements\|taps\|nodes\|…`, `--taps [IDS]`, `--pseudo-sigma`, `--symmetry`, `--tolerance` |
-| `observability GRID` | the sources and transformer taps the measurements do not determine | `--taps IDS`, `--pseudo-sigma`, `--symmetry` |
+| `estimate GRID` | the measurements with their residuals, the estimated taps, the held-out errors, or a table of the estimated state; with `--profiles`, a recorded series: its taps estimated once from every step, the held-out errors or the objective per step | `--table measurements\|taps\|held-out\|steps\|nodes\|…`, `--taps [IDS]`, `--held-out IDS`, `--profiles JSON`, `--pseudo-sigma`, `--symmetry`, `--tolerance` |
+| `observability GRID` | the sources and transformer taps the measurements do not determine | `--taps IDS`, `--held-out IDS`, `--pseudo-sigma`, `--symmetry` |
 | `short-circuit GRID` | `I_k''`, `i_p`, `I_th` and the limiting impedance per node and fault type | `--case max\|min`, `--lv-tolerance 10\|6`, `--nodes` |
 | `hosting-capacity GRID` | the capacity per node and what limits it | `--direction`, `--phase`, `--cos-phi`, `--u-min`, `--u-max`, `--max-change`, `--max-loading`, `--nodes`, `--together`, `--taps` |
 | `envelopes GRID` | import and export envelope per forecast step and what limits each | `--batch UPDATE`, `--nodes`, `--cos-phi`, `--u-min`, `--u-max`, `--max-loading`, `--symmetry`, `--taps`, `--threads` |
@@ -108,14 +108,14 @@ the first failed scenario and why.
 | `json` | an array of records, NaN as `null` |
 
 `-o FILE` writes to a file. Complex columns (voltages, conductor currents) become two
-columns, `_re` and `_im`. A pandapower or SimBench grid adds a `name` column after `id` (or `node`)
+columns, `_re` and `_im`. An imported grid adds a `name` column after `id` (or `node`)
 with the element's name in the file; the aligned table escapes control characters in it.
 
 `--four-wire OHMS` first builds the grid's low-voltage part [four-wire](@/docs/model.md#four-wire-low-voltage-grids),
 the neutral earthed through `OHMS` at each customer (`10`, `10+2j`, or `none` for the substation only):
 `gridflow solve 1-LV-rural2--0-sw --four-wire 10`.
 
-A pandapower or SimBench grid notes on stderr what its import [assumed](@/docs/simbench.md#what-is-assumed)
+An imported grid notes on stderr what its import [assumed](@/docs/simbench.md#what-is-assumed)
 where the file is silent, and the four-wire build each neutral it took as large as a phase, one line per
 kind; `-q` (`--quiet`) leaves the notes out. The table on stdout is the same either way.
 

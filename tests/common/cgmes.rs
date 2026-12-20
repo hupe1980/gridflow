@@ -14,11 +14,34 @@ pub enum V<'a> {
 }
 
 /// A CGMES 3.0 document under construction.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Doc {
     body: String,
     next: u32,
+    /// The profiles its model header declares; no header when empty.
+    profiles: Vec<&'static str>,
 }
+
+/// The equipment and steady-state hypothesis profiles of CGMES 3.0.
+pub const EQ: &str = "http://iec.ch/TC57/ns/CIM/CoreEquipment-EU/3.0";
+pub const SSH: &str = "http://iec.ch/TC57/ns/CIM/SteadyStateHypothesis-EU/3.0";
+
+/// Attributes of the steady-state hypothesis among those the builders write.
+const OPERATING: &[&str] = &[
+    "ACDCTerminal.connected",
+    "EnergyConsumer.p",
+    "EnergyConsumer.q",
+    "ExternalNetworkInjection.p",
+    "ExternalNetworkInjection.q",
+    "ExternalNetworkInjection.referencePriority",
+    "RegulatingCondEq.controlEnabled",
+    "RegulatingControl.enabled",
+    "RegulatingControl.targetValue",
+    "RegulatingControl.targetValueUnitMultiplier",
+    "TapChanger.step",
+    "TapChanger.controlEnabled",
+    "Switch.open",
+];
 
 impl Doc {
     /// Add an object of `class` named `name`; returns its mRID.
@@ -145,12 +168,55 @@ impl Doc {
         line
     }
 
+    /// The document with a model header declaring `profiles`.
+    pub fn declaring(mut self, profiles: &[&'static str]) -> Doc {
+        self.profiles = profiles.to_vec();
+        self
+    }
+
+    /// The equipment profile alone: every steady-state hypothesis attribute dropped, the
+    /// header declaring only the equipment profile.
+    pub fn equipment_only(&self) -> Doc {
+        let mut body = String::new();
+        for line in
+            self.body.lines().filter(|l| !OPERATING.iter().any(|a| l.starts_with(&format!("<cim:{a}>"))))
+        {
+            let _ = writeln!(body, "{line}");
+        }
+        Doc { body, next: self.next, profiles: vec![EQ] }
+    }
+
+    /// The document without the attribute `label` of the object `id`.
+    pub fn without(&self, id: &str, label: &str) -> Doc {
+        let start = self.body.find(&format!("rdf:ID=\"_{id}\"")).expect("no such object");
+        let end = self.body[start + 1..].find(" rdf:ID=").map_or(self.body.len(), |k| start + 1 + k);
+        let tag = format!("<cim:{label}>");
+        let at = start + self.body[start..end].find(&tag).expect("no such attribute");
+        let close = at + self.body[at..].find('\n').expect("unterminated attribute") + 1;
+        let mut doc = self.clone();
+        doc.body.replace_range(at..close, "");
+        doc
+    }
+
     /// The document.
     pub fn text(&self) -> String {
+        let header = if self.profiles.is_empty() {
+            String::new()
+        } else {
+            let mut profiles = String::new();
+            for p in &self.profiles {
+                let _ = writeln!(profiles, "<md:Model.profile>{p}</md:Model.profile>");
+            }
+            format!(
+                "<md:FullModel rdf:about=\"urn:uuid:00000000-0000-4000-8000-000000000000\">\n{profiles}\
+                 </md:FullModel>\n"
+            )
+        };
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF \
              xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" \
-             xmlns:cim=\"http://iec.ch/TC57/CIM100#\">\n{}</rdf:RDF>\n",
+             xmlns:cim=\"http://iec.ch/TC57/CIM100#\" \
+             xmlns:md=\"http://iec.ch/TC57/61970-552/ModelDescription/1#\">\n{header}{}</rdf:RDF>\n",
             self.body
         )
     }

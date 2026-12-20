@@ -59,7 +59,7 @@ do in the street.
 | [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/) | on-load tap changers with line-drop compensation and cascades |
 | [Batches](https://hupe1980.github.io/gridflow/docs/batches/) | a year of profiles, switching states or cable types, all at once or in bounded chunks |
 | [Simulation over time](https://hupe1980.github.io/gridflow/docs/simulation/) | your own control between steps; tap delays, batteries, transformer ageing after IEC 60076-7 |
-| [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/) | weighted least squares from smart-meter and feeder measurements; unmetered transformer taps, observability and bad-data tests |
+| [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/) | weighted least squares from smart-meter and feeder measurements; unmetered transformer taps from a snapshot or a recorded series, missing readings, held-out meters, observability and bad-data tests |
 | [Short circuit](https://hupe1980.github.io/gridflow/docs/short-circuit/) | IEC 60909 currents at every node for every fault type, with inverters and machines |
 | [Hosting capacity](https://hupe1980.github.io/gridflow/docs/hosting-capacity/) | the largest PV system, heat pump or charging point per node |
 | [Operating envelopes](https://hupe1980.github.io/gridflow/docs/envelopes/) | import and export limits of flexible connections per forecast step |
@@ -67,7 +67,7 @@ do in the street.
 | [Sensitivities](https://hupe1980.github.io/gridflow/docs/sensitivities/) | voltage and loading per watt, var and tap position |
 | [pandapower](https://hupe1980.github.io/gridflow/docs/pandapower/) | drop-in `runpp`, `run_timeseries` and `calc_sc` |
 | [MATPOWER](https://hupe1980.github.io/gridflow/docs/matpower/) | case files read as MATPOWER defines them |
-| [CGMES](https://hupe1980.github.io/gridflow/docs/cgmes/) | CGMES 2.4.15 and 3.0 models (IEC 61970 CIM/XML) with the specification's transformer and phase-shifter equivalents |
+| [CGMES](https://hupe1980.github.io/gridflow/docs/cgmes/) | CGMES 2.4.15 and 3.0 models (IEC 61970 CIM/XML) with the specification's transformer and phase-shifter equivalents, also with the equipment profile only |
 | [Command line](https://hupe1980.github.io/gridflow/docs/cli/) | every study on a grid file, as a table, CSV or JSON |
 
 ## Model solar growth
@@ -128,17 +128,20 @@ What the [verification guide](https://hupe1980.github.io/gridflow/docs/verificat
 - Every solution reports Kirchhoff's current law per supplied island, independent of the
   solver's stopping test, and `Grid::check` does the same for another tool's voltages.
 - Tap estimation recovers the taps of 3,332 of 3,333 MV/LV transformers on a synthetic grid
-  with smart meters, and matches an exhaustive search over all positions on small grids.
+  with smart meters and matches an exhaustive search over all 25 positions of two
+  transformers; from a series of 96 steps with one meter per transformer it recovers all 30
+  taps of a feeder where single steps recover fewer than nine in ten.
 - 180 operating points of generated weak, meshed, inverter-heavy low-voltage grids either
   converge or stop as `unsolvable` near the collapse point, naming the terminal.
 - The same bits on Linux, macOS, Windows and WebAssembly for any number of threads. The Rust
   core forbids unsafe code.
 
-What is not shown yet:
+What is not shown:
 
 - Grids exported by distribution system operators: the stress corpus and the tap-estimation
   grids are synthetic.
-- Comparison with field measurements.
+- Comparison with field measurements of a real feeder (held-out meters give the comparison
+  for any data set).
 - Unbalanced results against pandapower's three-phase power flow; unbalanced grids are compared
   with Power Grid Model and OpenDSS.
 - CGMES models with HVDC, several units at different nodes regulating one node, or controllers

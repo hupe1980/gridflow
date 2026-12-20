@@ -301,7 +301,8 @@ impl LineProfile {
 }
 
 /// How a measurement changes over the scenarios of a [`Batch`] (for
-/// [`crate::Grid::estimate_batch`]); a NaN keeps the grid's value in that scenario.
+/// [`crate::Grid::estimate_batch`]); a NaN is a reading missing in that scenario: it drops out
+/// of that scenario's fit (a missing `q_var` drops only the reactive power).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeasurementProfile {
     /// The measurement.
@@ -1003,7 +1004,7 @@ impl Profiles {
                     "value",
                     "negative",
                     "a measured magnitude is negative".into(),
-                    "give non-negative voltage or current magnitudes; NaN keeps the grid's value",
+                    "give non-negative voltage or current magnitudes; NaN marks a missing reading",
                 ));
             }
             let has_q = matches!(
@@ -1036,7 +1037,7 @@ impl Profiles {
                         field,
                         "not_finite",
                         "a value is infinite".into(),
-                        "give finite values; NaN keeps the grid's value",
+                        "give finite values; NaN marks a missing reading",
                     ));
                 }
             }
@@ -1189,14 +1190,14 @@ impl Plan {
         cases
     }
 
-    /// The measured value and reactive power of measurement `index` in scenario `k`; NaN
-    /// keeps the grid's.
-    pub fn measured(&self, k: usize, index: usize) -> (f64, f64) {
+    /// The measured value and reactive power of measurement `index` in scenario `k`: `None`
+    /// keeps the grid's, NaN is missing.
+    pub fn measured(&self, k: usize, index: usize) -> (Option<f64>, Option<f64>) {
         let Some(p) = self.profiles.measured.get(&index).and_then(|&j| self.batch.measurements.get(j)) else {
-            return (f64::NAN, f64::NAN);
+            return (None, None);
         };
-        let q = p.q_var.as_ref().and_then(|q| q.get(k)).copied().unwrap_or(f64::NAN);
-        (p.value.get(k).copied().unwrap_or(f64::NAN), q)
+        let q = p.q_var.as_ref().and_then(|q| q.get(k)).copied();
+        (p.value.get(k).copied(), q)
     }
 
     /// Fixed pin voltages of scenario `k`.

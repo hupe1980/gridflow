@@ -3,7 +3,7 @@
 //! independent check.
 #![allow(clippy::disallowed_methods)]
 
-use gridflow::{Error, Grid, Options, Symmetry, Terminal};
+use gridflow::{Error, Estimation, Grid, Options, Symmetry, TapSelection, Terminal};
 
 /// An MV feeder with `taps.len()` MV/LV transformers (20/0.4 kV, tap on the MV side, ±2 steps
 /// of 2.5 %), each with two LV nodes and a load at each. `meters`: smart meters at every LV
@@ -136,6 +136,10 @@ fn measure(truth: &[i32], seed: u64, skip: &[usize]) -> (Vec<Meter>, String, Vec
     (meters, source, exact)
 }
 
+fn all_taps() -> Estimation {
+    Estimation::default().taps(TapSelection::All)
+}
+
 fn options() -> Options {
     Options::default().symmetry(Symmetry::Symmetric)
 }
@@ -157,7 +161,7 @@ fn smart_meters_recover_every_tap() {
     for seed in 1..=4 {
         let (meters, source, exact) = measure(&truth, seed, &[]);
         let grid = Grid::from_json(&grid_json(&given, &meters, &source)).unwrap();
-        let est = grid.estimate_taps(None, &options()).unwrap();
+        let est = grid.estimate_with(&all_taps(), &options()).unwrap();
         let taps = est.taps();
         assert_eq!(taps.len(), truth.len());
         for (k, &t) in truth.iter().enumerate() {
@@ -167,13 +171,13 @@ fn smart_meters_recover_every_tap() {
             total += 1;
             correct += usize::from(taps.position[r] == t);
         }
-        // SC-002: at the estimated taps the voltage error is at most half that at neutral.
+        // At the estimated taps the voltage error is at most half that at neutral.
         let fixed = grid.estimate(&options()).unwrap();
         let (with, without) = (error(est.solution(), &exact), error(fixed.solution(), &exact));
         assert!(with <= 0.5 * without, "seed {seed}: {with} V with taps, {without} V at neutral");
     }
-    // SC-001: at least 99 % of taps round to the true position.
-    assert!(correct * 100 >= 99 * total, "{correct} of {total}");
+    // Every tap of every seed rounds to its true position (the guide says so).
+    assert_eq!(correct, total);
 }
 
 #[test]
@@ -181,10 +185,10 @@ fn a_tap_without_meters_is_unobservable_and_kept() {
     let truth = [2, -1, 1];
     let (meters, source, _) = measure(&truth, 7, &[1]);
     let grid = Grid::from_json(&grid_json(&[0, 0, 0], &meters, &source)).unwrap();
-    let obs = grid.observability(None, &options()).unwrap();
+    let obs = grid.observability(&all_taps(), &options()).unwrap();
     assert_eq!(obs.taps, vec![60_001]);
     assert_eq!(obs.sources, Vec::<i64>::new());
-    let est = grid.estimate_taps(None, &options()).unwrap();
+    let est = grid.estimate_with(&all_taps(), &options()).unwrap();
     let taps = est.taps();
     let r = taps.row(60_001).unwrap();
     assert!(!taps.observable[r]);
@@ -193,7 +197,23 @@ fn a_tap_without_meters_is_unobservable_and_kept() {
     assert!(taps.at_limit[taps.row(60_000).unwrap()] || taps.estimated[0] < 2.0);
     assert_eq!(taps.position[taps.row(60_002).unwrap()], 1);
     // None asked for: none reported.
-    assert!(grid.observability(Some(&[]), &options()).unwrap().is_observable());
+    assert!(grid.observability(&Estimation::default(), &options()).unwrap().is_observable());
+}
+
+#[test]
+fn held_out_meters_inform_no_tap() {
+    let truth = [2, -1, 1];
+    let (meters, source, _) = measure(&truth, 7, &[]);
+    let grid = Grid::from_json(&grid_json(&[0, 0, 0], &meters, &source)).unwrap();
+    // The voltages behind transformer 60_001 held out: its tap is undetermined.
+    let settings = all_taps().held_out(vec![120_001, 130_001]);
+    assert_eq!(grid.observability(&settings, &options()).unwrap().taps, vec![60_001]);
+    let est = grid.estimate_with(&settings, &options()).unwrap();
+    let taps = est.taps();
+    let r = taps.row(60_001).unwrap();
+    assert!(!taps.observable[r]);
+    assert_eq!(taps.position[r], 0);
+    assert_eq!(est.held_out().count, 2);
 }
 
 #[test]
@@ -209,7 +229,7 @@ fn a_tap_beyond_its_range_stops_at_the_limit() {
     let u0 = sol.voltage(1, Terminal::A).unwrap().norm();
     let source = format!(r#"{{"kind": "voltage", "id": 9000, "node": 1, "u_v": {u0}, "sigma_v": 23}}"#);
     let grid = Grid::from_json(&grid_json(&[0], &meters, &source)).unwrap();
-    let est = grid.estimate_taps(None, &options()).unwrap();
+    let est = grid.estimate_with(&all_taps(), &options()).unwrap();
     let taps = est.taps();
     assert!(taps.at_limit[0], "{taps:?}");
     assert_eq!(taps.position[0], 2);
@@ -226,14 +246,16 @@ fn transformers_that_do_not_qualify_are_named() {
         1,
     );
     let grid = Grid::from_json(&json).unwrap();
-    let Err(Error::Invalid(problems)) = grid.estimate_taps(Some(&[60_000, 60_001, 40_000]), &options())
-    else {
+    let Err(Error::Invalid(problems)) = grid.estimate_with(
+        &Estimation::default().taps(TapSelection::Only(vec![60_000, 60_001, 40_000])),
+        &options(),
+    ) else {
         panic!("refused")
     };
     let codes: Vec<&str> = problems.iter().map(|p| p.rule).collect();
     assert_eq!(codes, ["phase_shifter", "measured_flow", "unknown_transformer"]);
     // The default selection skips them.
-    let est = grid.estimate_taps(None, &options()).unwrap();
+    let est = grid.estimate_with(&all_taps(), &options()).unwrap();
     assert!(est.taps().is_empty());
 }
 
@@ -248,7 +270,7 @@ fn parallel_transformers_share_one_observable_sum() {
            "tap": {"side": "from", "pos": 0, "min": -2, "max": 2, "size_v": 500}},"#,
     );
     let grid = Grid::from_json(&json).unwrap();
-    let mut taps = grid.observability(None, &options()).unwrap().taps;
+    let mut taps = grid.observability(&all_taps(), &options()).unwrap().taps;
     taps.sort_unstable();
     assert_eq!(taps, vec![60_000, 69_999]);
 }
@@ -259,7 +281,7 @@ fn the_estimate_finds_the_best_combination_of_positions() {
     let truth = [1, -2];
     let (meters, source, _) = measure(&truth, 11, &[]);
     let grid = Grid::from_json(&grid_json(&[0, 0], &meters, &source)).unwrap();
-    let est = grid.estimate_taps(None, &options()).unwrap();
+    let est = grid.estimate_with(&all_taps(), &options()).unwrap();
     let mut best = (f64::INFINITY, [0, 0]);
     for a in -2..=2 {
         for b in -2..=2 {
@@ -301,13 +323,25 @@ fn an_asymmetric_estimate_recovers_the_taps_too() {
     let truth = [2, -1, 1];
     let (meters, source, exact) = measure(&truth, 17, &[]);
     let grid = Grid::from_json(&grid_json(&[0, 0, 0], &meters, &source)).unwrap();
-    let est = grid.estimate_taps(None, &Options::default().symmetry(Symmetry::Asymmetric)).unwrap();
+    let est = grid.estimate_with(&all_taps(), &Options::default().symmetry(Symmetry::Asymmetric)).unwrap();
     assert_eq!(est.taps().position, truth.to_vec());
     assert!(error(est.solution(), &exact) < 2.0);
 }
 
-/// SC-003: on a grid of 10,000 nodes (3,333 transformers), the tap estimate against the
-/// fixed-tap one. `cargo test --release --test tap_estimation -- --ignored --nocapture`.
+/// On a grid of 10,000 nodes (3,333 transformers): every tap but one rounds to its true
+/// position, the figure the guide and the README state.
+#[test]
+fn three_thousand_taps_all_but_one_recovered() {
+    let truth: Vec<i32> = (0..3333).map(|k| [-2, 1, 0, 2, -1, 1][k % 6]).collect();
+    let (meters, source, _) = measure(&truth, 1, &[]);
+    let grid = Grid::from_json(&grid_json(&vec![0; truth.len()], &meters, &source)).unwrap();
+    let est = grid.estimate_with(&all_taps(), &options()).unwrap();
+    let wrong = est.taps().position.iter().zip(&truth).filter(|(a, b)| a != b).count();
+    assert_eq!(wrong, 1, "{wrong} of {} wrong", truth.len());
+}
+
+/// The tap estimate against the fixed-tap one on the grid above.
+/// `cargo test --release --test tap_estimation -- --ignored --nocapture`.
 #[test]
 #[ignore = "timing; run in release"]
 fn timing() {
@@ -335,9 +369,15 @@ fn timing() {
     });
     let wrong = std::cell::Cell::new(0);
     let taps = best(&|| {
-        let est = grid.estimate_taps(None, &options()).unwrap();
+        let est = grid.estimate_with(&all_taps(), &options()).unwrap();
         wrong.set(est.taps().position.iter().zip(&truth).filter(|(a, b)| a != b).count());
     });
+    let held: Vec<i64> = (0..100).map(|k| 100_000 + 20_000 + i64::from(k) * 30).collect();
+    let settings = Estimation::default().held_out(held);
+    let held_out = best(&|| {
+        grid.estimate_with(&settings, &options()).unwrap();
+    });
+    println!("held-out 100 meters {held_out:.3} s against {fixed:.3} s ({:.2}×)", held_out / fixed);
     println!("first fixed-tap estimate {:.3} s", cold - parse);
     println!(
         "fixed taps {fixed:.3} s, estimated taps {taps:.3} s ({:.2}×), {} of {} wrong",
@@ -353,7 +393,7 @@ fn a_tap_is_as_certain_as_the_meters_behind_it() {
     let sigma = |meter_sigma: f64| {
         let json = grid_json(&[0], &meters, &source)
             .replace(r#""sigma_v": 1}"#, &format!(r#""sigma_v": {meter_sigma}}}"#));
-        Grid::from_json(&json).unwrap().estimate_taps(None, &options()).unwrap().taps().sigma[0]
+        Grid::from_json(&json).unwrap().estimate_with(&all_taps(), &options()).unwrap().taps().sigma[0]
     };
     let (fine, coarse) = (sigma(1.0), sigma(4.0));
     assert!(fine < 0.2 && coarse > 2.0 * fine, "{fine} vs {coarse}");

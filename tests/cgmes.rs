@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::cgmes::{Doc, End, V};
+use common::cgmes::{Doc, EQ, End, SSH, V};
 use gridflow::{Complex64 as C, Error, Grid, Limits, Options, Solution};
 
 /// Node voltages in kV (line to line) by the node's mRID.
@@ -518,4 +518,157 @@ fn a_static_var_compensator_follows_its_slope() {
     let q = sol.appliances().q[row_of(&grid, &sol, "StaticVarCompensator")] / 1e6;
     assert!(q > 1.0, "it feeds in reactive power: {q} Mvar");
     assert!((u - (111.0 - slope * q)).abs() < 1e-7, "{u} kV against {} kV at {q} Mvar", 111.0 - slope * q);
+}
+
+/// An MV source holding 20 kV, a line to B with a load, a 20/0.4 kV transformer with a tap at
+/// its normal step 1 to C with a load, and a normally open breaker from C to E, which has a
+/// load. Returns the document and the three loads.
+fn published(d: &mut Doc) -> [String; 3] {
+    let a = d.node("A", 20.0);
+    let b = d.node("B", 20.0);
+    let c = d.node("C", 0.4);
+    let e = d.node("E", 0.4);
+    d.slack(&a, 20.0);
+    d.line(&a, &b, 0.5, 1.0, 1e-6);
+    let mv = d.load(&b, 1.0, 0.3, [1.0, 0.0, 0.0]);
+    let (_, ends) = d.transformer(&[
+        End { node: &b, u: 20.0, s: 0.63, z: (1.0, 6.0), y: (0.0, 0.0), clock: 0, connection: "D" },
+        End { node: &c, u: 0.4, s: 0.63, z: (0.0005, 0.002), y: (0.0, 0.0), clock: 5, connection: "Yn" },
+    ]);
+    d.add(
+        "RatioTapChanger",
+        "tap",
+        &[
+            ("RatioTapChanger.TransformerEnd", V::R(&ends[0])),
+            ("TapChanger.neutralStep", V::N(0.0)),
+            ("TapChanger.normalStep", V::N(1.0)),
+            ("TapChanger.lowStep", V::N(-2.0)),
+            ("TapChanger.highStep", V::N(2.0)),
+            ("TapChanger.neutralU", V::N(20.0)),
+            ("TapChanger.step", V::N(1.0)),
+            ("RatioTapChanger.stepVoltageIncrement", V::N(2.5)),
+        ],
+    );
+    let lv = d.load(&c, 0.2, 0.05, [1.0, 0.0, 0.0]);
+    let breaker =
+        d.add("Breaker", "breaker", &[("Switch.normalOpen", V::B(true)), ("Switch.open", V::B(true))]);
+    d.terminal(&breaker, &c, 1);
+    d.terminal(&breaker, &e, 2);
+    let behind = d.load(&e, 0.1, 0.02, [1.0, 0.0, 0.0]);
+    [mv, lv, behind]
+}
+
+/// The CIM classes of the assumptions under `rule`, sorted.
+fn assumed(grid: &Grid, rule: &str) -> Vec<&'static str> {
+    let mut tables: Vec<_> = grid.assumptions().iter().filter(|a| a.rule == rule).map(|a| a.table).collect();
+    tables.sort_unstable();
+    tables
+}
+
+/// An equipment-only model (header with the equipment profile alone) loads: the switch in
+/// its normal position, the tap at its normal step, nothing injected, the source's control
+/// off and the source the slack at the nominal voltage, each listed with its rule.
+#[test]
+fn an_equipment_model_lists_every_value_it_fills() {
+    let mut d = Doc::default();
+    published(&mut d);
+    let grid = Grid::from_cgmes(&[&d.equipment_only().text()]).unwrap();
+    assert_eq!(assumed(&grid, "switch_normal"), ["Breaker"]);
+    assert_eq!(assumed(&grid, "tap_step"), ["RatioTapChanger"]);
+    assert_eq!(
+        assumed(&grid, "no_injection"),
+        ["EnergyConsumer", "EnergyConsumer", "EnergyConsumer", "ExternalNetworkInjection"]
+    );
+    assert_eq!(assumed(&grid, "control_off"), ["ExternalNetworkInjection"]);
+    assert_eq!(assumed(&grid, "slack"), ["ExternalNetworkInjection"]);
+    assert_eq!(assumed(&grid, "equipment_only"), ["FullModel"]);
+    let switch = grid.assumptions().iter().find(|a| a.rule == "switch_normal").unwrap();
+    assert_eq!(switch.value, "open");
+    let sol = grid.solve(&Options::default()).unwrap();
+    for (u, energized) in sol.nodes().u_pu().iter().zip(&sol.nodes().energized) {
+        assert!(!energized || (u - 1.0).abs() < 0.03, "{u}");
+    }
+}
+
+/// With a steady-state hypothesis nothing is filled: the full model lists none of the
+/// equipment-only rules, and one without a load's power is refused naming the load.
+#[test]
+fn a_steady_state_hypothesis_fills_nothing() {
+    let mut d = Doc::default();
+    let [mv, ..] = published(&mut d);
+    let grid = Grid::from_cgmes(&[&d.clone().declaring(&[EQ, SSH]).text()]).unwrap();
+    for rule in ["switch_normal", "tap_step", "no_injection", "control_off", "slack", "equipment_only"] {
+        assert!(assumed(&grid, rule).is_empty(), "{rule}: {:?}", grid.assumptions());
+    }
+    let partial = d.without(&mv, "EnergyConsumer.p").declaring(&[EQ, SSH]);
+    let Err(Error::Import { problems, .. }) = Grid::from_cgmes(&[&partial.text()]) else {
+        panic!("a missing power was filled")
+    };
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!((problems[0].table, problems[0].rule), ("EnergyConsumer", "missing_value"));
+    assert!(problems[0].message.contains(&mv), "{}", problems[0].message);
+}
+
+/// The equipment-only grid with the hypothesis's powers as profiles solves as the full model.
+#[test]
+fn profiles_give_an_equipment_model_its_operating_point() {
+    let mut d = Doc::default();
+    let loads = published(&mut d);
+    let full = Grid::from_cgmes(&[&d.clone().declaring(&[EQ, SSH]).text()]).unwrap();
+    let grid = Grid::from_cgmes(&[&d.equipment_only().text()]).unwrap();
+    let mut batch = gridflow::Batch::new(1);
+    for (mrid, (p, q)) in loads.iter().zip([(1.0, 0.3), (0.2, 0.05), (0.1, 0.02)]) {
+        let id = grid.id("EnergyConsumer", mrid).unwrap();
+        batch = batch.load(gridflow::Profile::new(id).p_w(vec![p * 1e6]).q_var(vec![q * 1e6]));
+    }
+    let want = full.solve(&Options::default()).unwrap();
+    let got = grid.solve_batch(batch, &Options::default()).unwrap().solution(0).unwrap();
+    assert_eq!(want.nodes().node, got.nodes().node);
+    for (a, b) in want.nodes().u_pu().iter().zip(got.nodes().u_pu()) {
+        assert!((a - b).abs() < 1e-9 || a.is_nan() && b.is_nan(), "{a} vs {b}");
+    }
+}
+
+/// A connectivity node in a bay is at the nominal voltage of the bay's voltage level, so a
+/// node-breaker model needs no topology profile (IEC 61970-301, `Bay.VoltageLevel`).
+#[test]
+fn a_node_in_a_bay_takes_its_voltage_level() {
+    let mut d = Doc::default();
+    let base = d.add("BaseVoltage", "20 kV", &[("BaseVoltage.nominalVoltage", V::N(20.0))]);
+    let level = d.add("VoltageLevel", "level", &[("VoltageLevel.BaseVoltage", V::R(&base))]);
+    let bay = d.add("Bay", "bay", &[("Bay.VoltageLevel", V::R(&level))]);
+    let nodes: Vec<String> = (0..2)
+        .map(|k| {
+            d.add(
+                "ConnectivityNode",
+                &format!("N{k}"),
+                &[("ConnectivityNode.ConnectivityNodeContainer", V::R(&bay))],
+            )
+        })
+        .collect();
+    let grid_unit =
+        d.add("ExternalNetworkInjection", "grid", &[("ExternalNetworkInjection.maxP", V::N(10.0))]);
+    let line = d.add(
+        "ACLineSegment",
+        "line",
+        &[("ACLineSegment.r", V::N(0.5)), ("ACLineSegment.x", V::N(1.0)), ("ACLineSegment.bch", V::N(0.0))],
+    );
+    for (equipment, node, sequence) in
+        [(&grid_unit, &nodes[0], 1.0), (&line, &nodes[0], 1.0), (&line, &nodes[1], 2.0)]
+    {
+        d.add(
+            "Terminal",
+            "T",
+            &[
+                ("Terminal.ConductingEquipment", V::R(equipment)),
+                ("Terminal.ConnectivityNode", V::R(node)),
+                ("ACDCTerminal.sequenceNumber", V::N(sequence)),
+            ],
+        );
+    }
+    let grid = Grid::from_cgmes(&[&d.declaring(&[EQ]).text()]).unwrap();
+    assert_eq!(grid.model().nodes.len(), 2);
+    for node in &grid.model().nodes {
+        assert!((node.u_rated.0 - 20e3).abs() < 1e-9, "{:?}", node.u_rated);
+    }
 }

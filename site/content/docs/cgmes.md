@@ -1,6 +1,6 @@
 +++
 title = "CGMES models"
-description = "Open CGMES 2.4.15 and 3.0 models (IEC 61970 CIM/XML) in Rust, Python or from the command line, with the transformer and phase-shifter equivalents of the CGMES specification."
+description = "Open CGMES 2.4.15 and 3.0 models (IEC 61970 CIM/XML), equipment-only ones included, in Rust, Python or from the command line, with the transformer and phase-shifter equivalents of the CGMES specification."
 weight = 59
 
 [extra]
@@ -31,6 +31,9 @@ let grid = gridflow::Grid::from_cgmes(&[&eq, &ssh, &tp])?;
 gridflow solve MiniGrid/ --table nodes
 ```
 
+In Rust, CGMES reading is the `cim` feature, on by default; `default-features = false`
+leaves it and its CIM dependency out.
+
 Give every document of the model together: equipment (EQ), steady-state hypothesis (SSH),
 topology (TP) for a bus-branch model and, for CGMES 2.4.15, the boundary set (EQ_BD, TP_BD).
 State variables (SV), diagrams and geography are not needed and are ignored. Python reads zip
@@ -40,19 +43,49 @@ whatever the archive claims.
 On the ENTSO-E conformity models, the voltages agree with the published results within their
 precision: see [verification](@/docs/verification.md#against-cgmes-conformity-models).
 
+## Equipment only
+
+Operators often publish the equipment profile first (the GB distribution operators'
+CIM-based Long Term Development Statements, for example). When no document header names a
+steady-state hypothesis, the model loads with its operating values filled, each listed in
+`grid.assumptions` under its rule:
+
+| Rule | What is filled |
+|---|---|
+| `switch_normal` | a switch in its `normalOpen` position |
+| `tap_step` | a tap changer at its `normalStep` |
+| `shunt_sections` | a shunt at its `normalSections` |
+| `no_injection` | loads, machines and injections at zero power |
+| `control_off` | a unit's voltage control off, as there is no target |
+| `slack` | per island, the first external network injection, else equivalent injection, synchronous machine or power electronics connection, of largest rating, at the nominal voltage |
+| `equipment_only` | once for the model: terminals connected, equipment in service unless `normallyInService` says otherwise |
+
+The grid solves at no load; give the operating points as profiles, from measurements or a
+planning case:
+
+```python
+grid = gridflow.load("published_EQ.xml")
+load = grid.id("EnergyConsumer", "4f2a…")
+result = grid.solve_batch({"loads": {"id": [load], "p_w": [[180e3], [240e3]]}})
+```
+
+A model whose headers name a steady-state hypothesis is read as above: an element it leaves
+without its power is refused, not filled. A bus-branch model has its nodes in the topology
+profile, so give its TP with the EQ.
+
 ## What is read
 
 Nodes are connectivity nodes where a terminal names one (node-breaker), otherwise
 topological nodes (bus-branch); a model may mix both, as an assembled model of a node-breaker
 and a bus-branch area does. Each node is at the nominal voltage of its voltage level's base
-voltage, and a line may join two nodes of one voltage class (380 and 400 kV, 220 and 225 kV):
+voltage (a node in a bay, of the bay's voltage level), and a line may join two nodes of one voltage class (380 and 400 kV, 220 and 225 kV):
 it is continuous in volts. Elements are named by mRID in a table named after their CIM class:
 `grid.id("PowerTransformer", mrid)`.
 
 | CIM | gridflow |
 |---|---|
 | `ACLineSegment`, `SeriesCompensator`, symmetric `EquivalentBranch` | a pi branch: `r + jx`, charging `gch + j·bch` split at both ends; zero impedance joins the two nodes |
-| `Switch` and its subclasses (breakers, disconnectors, fuses, jumpers…) | a link, closed or open as the SSH `open` says (else `normalOpen`) |
+| `Switch` and its subclasses (breakers, disconnectors, fuses, jumpers…) | a link, closed or open as the SSH `open` says (else `normalOpen`, an assumption) |
 | `PowerTransformer` with two ends | the CGMES equivalent circuit (below) |
 | `PowerTransformer` with three ends | a star of the three ends' impedances at the high-voltage rating |
 | `EnergyConsumer`, `AsynchronousMachine` | a load of the SSH `p` and `q`, with its `LoadResponseCharacteristic`: constant power, current and impedance shares, or exponents 0, 1 and 2, split into one load per share |

@@ -11,8 +11,9 @@ head_title = "Documentation: power flow in Rust and Python"
 
 [Run a first power flow](@/docs/getting-started.md) with the built-in feeder.
 Use the [grid model](@/docs/model.md) to describe your own network or import
-[Power Grid Model](@/docs/power-grid-model.md), [pandapower](@/docs/pandapower.md)
-or [SimBench](@/docs/simbench.md) data.
+[Power Grid Model](@/docs/power-grid-model.md), [pandapower](@/docs/pandapower.md),
+[SimBench](@/docs/simbench.md), [MATPOWER](@/docs/matpower.md) or [CGMES](@/docs/cgmes.md)
+data.
 
 Choose [batches](@/docs/batches.md) for independent scenarios,
 [simulation](@/docs/simulation.md) for evolving state or

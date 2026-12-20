@@ -12,7 +12,10 @@ use crate::regulate::{self, RegulatorTable};
 use crate::results::{self, BatchFlows, BatchLoadings, BatchNodes, BatchVoltages};
 use crate::solve::batch::{BLOCK, Plan, Profiles, par_blocks, solve_subset};
 use crate::solve::{self, Case, Prepared};
-use crate::{Batch, ElementKind, Error, Grid, Limits, Options, Solution, SolveMethod, Symmetry};
+use crate::{
+    Batch, ElementKind, Error, Estimation, Grid, HeldOutErrors, Limits, Options, Solution, SolveMethod,
+    Symmetry, TapSelection,
+};
 use num_complex::Complex64;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -94,7 +97,8 @@ fn check_chunk_size(chunk_size: usize) -> Result<(), Error> {
 
 enum Engine {
     PowerFlow(Arc<Prepared>),
-    Estimate(Arc<Estimator>),
+    /// The estimator and the held-out mask of the settings.
+    Estimate(Arc<Estimator>, Arc<[bool]>),
 }
 
 /// An on-demand batch from [`Grid::solve_batch_chunks`] or [`Grid::estimate_batch_chunks`].
@@ -126,7 +130,7 @@ impl Iterator for BatchChunks {
         };
         let prep = match &self.engine {
             Engine::PowerFlow(prep) => prep,
-            Engine::Estimate(est) => &est.prep,
+            Engine::Estimate(est, _) => &est.prep,
         };
         let plan = Plan::resolved(prep, self.grid.model(), part, Arc::clone(&self.profiles));
         self.start = end;
@@ -134,7 +138,9 @@ impl Iterator for BatchChunks {
             Engine::PowerFlow(prep) => {
                 self.grid.solve_plan(plan, Arc::clone(prep), self.symmetry, &self.options)
             }
-            Engine::Estimate(est) => self.grid.estimate_plan(plan, est, self.symmetry, &self.options),
+            Engine::Estimate(est, held) => {
+                self.grid.estimate_plan(plan, est, held, self.symmetry, &self.options)
+            }
         };
         Some((start, result))
     }
@@ -361,6 +367,8 @@ impl Grid {
             threads: options.threads,
             results: Vec::with_capacity(n),
             estimated: Vec::new(),
+            taps: crate::TapTable::default(),
+            estimator: None,
             flows: OnceLock::new(),
         };
         let with_regulators = !self.inner.model.regulators.is_empty();
@@ -512,9 +520,12 @@ impl Grid {
     }
 
     /// Estimate the state of every scenario of a batch: measurement profiles change the
-    /// measured values, load and generator profiles the pseudo-measurements. The estimator is
-    /// built once; a scenario that fails does not fail the batch. Normalized residuals are
-    /// left to [`Grid::estimate`]; [`BatchSolution::objective`] flags scenarios with bad data.
+    /// measured values (NaN: a reading missing in that scenario, which drops out of its fit),
+    /// load and generator profiles the pseudo-measurements. The estimator is built once; a
+    /// scenario that fails does not fail the batch (a scenario left without any voltage
+    /// reading fails alone as not observable). Normalized residuals are left to
+    /// [`Grid::estimate`]; [`BatchSolution::objective`] flags scenarios with bad data. The
+    /// same as [`Grid::estimate_batch_with`] with default [`Estimation`] settings.
     ///
     /// # Errors
     /// [`Error::Invalid`] for profiles that refer to unknown elements or measurements or have
@@ -526,10 +537,145 @@ impl Grid {
         batch: impl Into<Arc<Batch>>,
         options: &Options,
     ) -> Result<BatchSolution, Error> {
+        self.estimate_batch_with(batch, &Estimation::default(), options)
+    }
+
+    /// [`Grid::estimate_batch`] with `settings`: held-out measurements are reported per
+    /// scenario ([`BatchSolution::held_out`]) and never fitted. Taps are estimated once from
+    /// every step, shared by all ([`BatchSolution::estimated_taps`]), and every step is
+    /// estimated at their positions.
+    ///
+    /// # Errors
+    /// As [`Grid::estimate_batch`]; [`Error::Invalid`] for held-out ids that are no
+    /// measurement, and with taps, naming every step that cannot be estimated with its cause
+    /// (no tap table from a subset of the steps); [`Error::NotConverged`] when the taps do
+    /// not settle within the iteration limit.
+    pub fn estimate_batch_with(
+        &self,
+        batch: impl Into<Arc<Batch>>,
+        settings: &Estimation,
+        options: &Options,
+    ) -> Result<BatchSolution, Error> {
         let batch = batch.into();
-        let (est, symmetry, profiles) = self.resolve_estimate(&batch, options)?;
-        let plan = Plan::resolved(&est.prep, self.model(), batch, Arc::new(profiles));
-        Ok(self.estimate_plan(plan, &est, symmetry, options))
+        let (est, held, symmetry, profiles) = self.resolve_estimate(&batch, settings, options)?;
+        let plan = Plan::resolved(&est.prep, self.model(), Arc::clone(&batch), Arc::new(profiles));
+        if settings.taps == TapSelection::None {
+            return Ok(self.estimate_plan(plan, &est, &held, symmetry, options));
+        }
+        let taps = self.series_taps(&est, &plan, &held, options)?;
+        let grid = self.at_taps(&taps)?;
+        let mut result =
+            grid.estimate_batch_with(batch, &settings.clone().taps(TapSelection::None), options)?;
+        result.taps = taps;
+        Ok(result)
+    }
+
+    /// The taps shared by every step of `plan`, by projected Gauss–Newton on the taps alone
+    /// (each step's state eliminated, see `estimate::series`): the step solves
+    /// `(Σₛ Hₛ + P⁻¹)·Δ = −(Σₛ gₛ + P⁻¹(p − p₀))` over the taps not held at an end of their
+    /// range by the gradient, then projects onto the range (Bertsekas 1982, *SIAM J. Control
+    /// Optim.* 20(2), §2). The standard deviations are those of `(Σₛ Hₛ + P⁻¹)⁻¹`.
+    fn series_taps(
+        &self,
+        est: &Estimator,
+        plan: &Plan,
+        held: &[bool],
+        options: &Options,
+    ) -> Result<crate::TapTable, Error> {
+        /// Converged when no tap moves by more than this (positions).
+        const STEP: f64 = 1e-5;
+        let model = self.model();
+        let taps = est.taps();
+        let k = taps.len();
+        let given: Vec<f64> = taps.iter().map(|t| t.given).collect();
+        let weight: Vec<f64> = taps.iter().map(|t| 1.0 / (t.prior * t.prior)).collect();
+        let mut p = given.clone();
+        // Each step's state, to start its next estimate from: the taps move little between
+        // iterations. As much memory as the per-step results.
+        let mut states: Vec<Vec<f64>> = vec![Vec::new(); plan.len()];
+        for _ in 0..options.limit(SolveMethod::Wls) {
+            let parts = par_blocks(plan.len(), options.threads, |range| {
+                let cases = plan.cases(&est.prep, range.clone());
+                let mut sum = (vec![0.0; k], vec![0.0; k * k]);
+                let mut failed = Vec::new();
+                let mut next = Vec::with_capacity(range.len());
+                for (step, case) in range.zip(&cases) {
+                    let mut values =
+                        est.values(model, case, options.pseudo_sigma, &|i| plan.measured(step, i), held);
+                    let from = Some(states[step].as_slice()).filter(|x| !x.is_empty());
+                    match est.tap_information(model, case, &mut values, &p, options, from) {
+                        Ok((g, h, x)) => {
+                            sum.0.iter_mut().zip(&g).for_each(|(a, b)| *a += b);
+                            sum.1.iter_mut().zip(&h).for_each(|(a, b)| *a += b);
+                            next.push((step, x));
+                        }
+                        Err(e) => failed.push((step, e)),
+                    }
+                }
+                vec![(sum, failed, next)]
+            });
+            let (mut gradient, mut info) = (vec![0.0; k], vec![0.0; k * k]);
+            let mut failed = Vec::new();
+            for ((g, h), f, next) in parts {
+                gradient.iter_mut().zip(&g).for_each(|(a, b)| *a += b);
+                info.iter_mut().zip(&h).for_each(|(a, b)| *a += b);
+                failed.extend(f);
+                for (step, x) in next {
+                    states[step] = x;
+                }
+            }
+            if !failed.is_empty() {
+                return Err(failing_steps(failed));
+            }
+            for t in 0..k {
+                info[t * k + t] += weight[t];
+            }
+            for t in 0..k {
+                gradient[t] += weight[t] * (p[t] - given[t]);
+            }
+            // Taps at an end of their range that the gradient pushes further stay there.
+            let free: Vec<usize> = (0..k)
+                .filter(|&t| {
+                    let (low, high) = (taps[t].low, taps[t].high);
+                    !((p[t] <= low && gradient[t] > 0.0) || (p[t] >= high && gradient[t] < 0.0))
+                })
+                .collect();
+            let n = free.len();
+            let info_ref = &info;
+            let reduced: Vec<f64> =
+                free.iter().flat_map(|&a| free.iter().map(move |&b| info_ref[a * k + b])).collect();
+            let mut step: Vec<f64> = free.iter().map(|&a| -gradient[a]).collect();
+            let factor = crate::estimate::cholesky(reduced, n).ok_or_else(|| Error::NotObservable {
+                message: "the series does not determine the taps' information matrix".into(),
+            })?;
+            crate::estimate::cholesky_solve(&factor, n, &mut step);
+            let mut largest = 0.0f64;
+            for (&t, d) in free.iter().zip(step) {
+                let next = (p[t] + d).clamp(taps[t].low, taps[t].high);
+                largest = largest.max((next - p[t]).abs());
+                p[t] = next;
+            }
+            if largest <= STEP {
+                let covariance = crate::estimate::inverse(info, k).ok_or_else(|| Error::NotObservable {
+                    message: "the series does not determine the taps' information matrix".into(),
+                })?;
+                let sigma: Vec<f64> = (0..k).map(|t| covariance[t * k + t].max(0.0).sqrt()).collect();
+                return Ok(crate::TapTable::of(taps, &p, &sigma));
+            }
+        }
+        Err(Error::NotConverged(Box::new(crate::error::NotConverged {
+            tolerance: STEP,
+            attempts: vec![crate::error::Attempt {
+                method: SolveMethod::Wls,
+                reason: crate::error::StopReason::IterationLimit,
+                iterations: options.limit(SolveMethod::Wls),
+                residual: f64::NAN,
+                worst: None,
+                controls: Vec::new(),
+                mismatch: None,
+                at_limit: Vec::new(),
+            }],
+        })))
     }
 
     /// Validate all measurement and schedule profiles now, then estimate independent
@@ -546,14 +692,33 @@ impl Grid {
         options: &Options,
         chunk_size: usize,
     ) -> Result<BatchChunks, Error> {
+        self.estimate_batch_chunks_with(batch, &Estimation::default(), options, chunk_size)
+    }
+
+    /// [`Grid::estimate_batch_chunks`] with `settings`, as [`Grid::estimate_batch_with`].
+    ///
+    /// # Errors
+    /// As [`Grid::estimate_batch_chunks`] and [`Grid::estimate_batch_with`].
+    pub fn estimate_batch_chunks_with(
+        &self,
+        batch: impl Into<Arc<Batch>>,
+        settings: &Estimation,
+        options: &Options,
+        chunk_size: usize,
+    ) -> Result<BatchChunks, Error> {
         check_chunk_size(chunk_size)?;
+        if settings.taps != TapSelection::None {
+            return Err(Error::Unsupported {
+                what: "taps in chunks: a chunk does not hold the series; estimate the taps with estimate_batch_with, then stream Grid::at_taps".into(),
+            });
+        }
         let batch = batch.into();
-        let (est, symmetry, profiles) = self.resolve_estimate(&batch, options)?;
+        let (est, held, symmetry, profiles) = self.resolve_estimate(&batch, settings, options)?;
         Ok(BatchChunks {
             grid: self.clone(),
             batch,
             profiles: Arc::new(profiles),
-            engine: Engine::Estimate(est),
+            engine: Engine::Estimate(est, held),
             options: *options,
             symmetry,
             start: 0,
@@ -561,12 +726,15 @@ impl Grid {
         })
     }
 
+    #[allow(clippy::type_complexity)]
     fn resolve_estimate(
         &self,
         batch: &Batch,
+        settings: &Estimation,
         options: &Options,
-    ) -> Result<(Arc<Estimator>, Symmetry, Profiles), Error> {
+    ) -> Result<(Arc<Estimator>, Arc<[bool]>, Symmetry, Profiles), Error> {
         options.check()?;
+        let held: Arc<[bool]> = settings.held_out_mask(self.model())?.into();
         Limits::check("scenarios", Limits::default().scenarios, batch.len())?;
         if batch.generators().iter().any(|p| p.sn_va.is_some() || p.q_max_var.is_some()) {
             return Err(Error::Unsupported {
@@ -590,15 +758,24 @@ impl Grid {
             });
         }
         let symmetry = self.estimation_symmetry(options.symmetry);
-        let est = self.estimator(symmetry)?;
+        let est = match settings.taps.ids() {
+            Some([]) => self.estimator(symmetry)?,
+            ids => Arc::new(Estimator::with_taps(
+                self.model(),
+                &self.inner.topology,
+                Grid::estimation_mode(symmetry),
+                ids,
+            )?),
+        };
         let profiles = Profiles::resolve(&est.prep, self.model(), batch)?;
-        Ok((est, symmetry, profiles))
+        Ok((est, held, symmetry, profiles))
     }
 
     fn estimate_plan(
         &self,
         plan: Plan,
-        est: &Estimator,
+        est: &Arc<Estimator>,
+        held: &Arc<[bool]>,
         symmetry: Symmetry,
         options: &Options,
     ) -> BatchSolution {
@@ -608,7 +785,8 @@ impl Grid {
             range
                 .zip(&cases)
                 .map(|(k, case)| {
-                    let values = est.values(model, case, options.pseudo_sigma, &|i| plan.measured(k, i));
+                    let values =
+                        est.values(model, case, options.pseudo_sigma, &|i| plan.measured(k, i), held);
                     est.run(model, case, &values, options)
                 })
                 .collect()
@@ -619,7 +797,7 @@ impl Grid {
             match part {
                 Ok(out) => {
                     results.push(Ok(out.converged));
-                    estimated.push(Some((out.case, out.objective)));
+                    estimated.push(Some((out.case, out.objective, HeldOutErrors::of(&out.table))));
                 }
                 Err(e) => {
                     results.push(Err(e));
@@ -643,9 +821,32 @@ impl Grid {
             threads: options.threads,
             results,
             estimated,
+            taps: crate::TapTable::default(),
+            estimator: Some((Arc::clone(est), Arc::clone(held), *options)),
             flows: OnceLock::new(),
         }
     }
+}
+
+/// The refusal of a series tap estimate with failing steps: one problem per step, its rule
+/// the step's error kind.
+fn failing_steps(mut failed: Vec<(usize, Error)>) -> Error {
+    failed.sort_by_key(|f| f.0);
+    Error::Invalid(
+        failed
+            .into_iter()
+            .map(|(step, e)| {
+                crate::error::Problem::new(
+                    ElementKind::Scenario,
+                    Some(step as crate::Id),
+                    None,
+                    e.kind(),
+                    format!("step {step} cannot be estimated: {e}"),
+                    "taps are estimated from every step: drop or repair this step",
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Node voltages (V, in the rows of [`BatchSolution::nodes`]) and branch loadings (in the
@@ -693,8 +894,12 @@ pub struct BatchSolution {
     tolerance: f64,
     threads: Option<usize>,
     results: Vec<Result<solve::Converged, Error>>,
-    /// Per scenario of an estimate: the estimated case and the objective.
-    estimated: Vec<Option<(Case, f64)>>,
+    /// Per scenario of an estimate: the estimated case, the objective and the held-out errors.
+    estimated: Vec<Option<(Case, f64, HeldOutErrors)>>,
+    /// Of an estimate with taps: the taps shared by every scenario.
+    taps: crate::TapTable,
+    /// Of an estimate: what re-estimates one scenario in full ([`Self::estimate`]).
+    estimator: Option<(Arc<Estimator>, Arc<[bool]>, Options)>,
     flows: OnceLock<BatchFlows>,
 }
 
@@ -844,7 +1049,7 @@ impl BatchSolution {
     /// The fixed pin voltages of scenario `k` on `net`.
     fn fixed(&self, net: &Net<'_>, k: usize) -> Vec<Complex64> {
         match self.estimated.get(k).and_then(|e| e.as_ref()) {
-            Some((case, _)) => case.fixed.clone(),
+            Some((case, ..)) => case.fixed.clone(),
             None if self.plan.changes_sources() => self.plan.fixed(k),
             None => net.base.fixed.clone(),
         }
@@ -892,6 +1097,44 @@ impl BatchSolution {
     #[must_use]
     pub fn objective(&self, k: usize) -> Option<f64> {
         self.estimated.get(k).and_then(|e| e.as_ref()).map(|e| e.1)
+    }
+
+    /// Scenario `k` of [`Grid::estimate_batch`] as the full estimate of that step alone: its
+    /// measurement table (a reading missing in the step has measured value NaN), degrees of
+    /// freedom, bad-data test and covariance. Estimated again on each call, at the cost of one
+    /// [`Grid::estimate`]; the batch keeps no per-step tables.
+    ///
+    /// # Errors
+    /// The scenario's own error when it failed; [`Error::Unsupported`] for `k` out of range or
+    /// a power flow.
+    pub fn estimate(&self, k: usize) -> Result<crate::Estimate, Error> {
+        let Some((est, held, options)) = &self.estimator else {
+            return Err(Error::Unsupported { what: "the estimate of a power flow scenario".into() });
+        };
+        let Some(result) = self.results.get(k) else {
+            return Err(Error::Unsupported { what: format!("scenario {k} of {}", self.results.len()) });
+        };
+        result.clone()?;
+        let model = self.grid.model();
+        let case = self.plan.cases(&est.prep, k..k + 1).swap_remove(0);
+        let values = est.values(model, &case, options.pseudo_sigma, &|i| self.plan.measured(k, i), held);
+        self.grid.estimate_case(model, est, self.symmetry, options, &case, values)
+    }
+
+    /// The taps estimated once from every scenario of [`Grid::estimate_batch_with`] asked for
+    /// taps; the scenarios are estimated at their positions ([`Self::grid`] has them set).
+    /// Empty otherwise.
+    #[must_use]
+    pub fn estimated_taps(&self) -> &crate::TapTable {
+        &self.taps
+    }
+
+    /// The errors at the held-out voltage readings of scenario `k` of
+    /// [`Grid::estimate_batch_with`], in volts (see [`crate::HeldOutErrors`]); `None` for a
+    /// power flow or a failed scenario.
+    #[must_use]
+    pub fn held_out(&self, k: usize) -> Option<HeldOutErrors> {
+        self.estimated.get(k).and_then(|e| e.as_ref()).map(|e| e.2)
     }
 
     fn branch_keys(&self) -> (Vec<crate::Id>, Vec<ElementKind>) {

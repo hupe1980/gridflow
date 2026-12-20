@@ -8,18 +8,20 @@ crate ``gridflow``.
     >>> round(sol.u_pu(3), 4)
     0.9551
 
-Grids load from gridflow JSON, Power Grid Model input JSON, pandapower JSON or a folder of
-SimBench tables; every problem of a grid is
-reported at once as a :class:`gridflow.Error`, and ``Grid.assumptions`` lists the values an
-import filled in where the file left them open. Tap regulators choose their positions in
-``Grid.solve``. ``Grid.estimate`` turns the grid's measurements into an :class:`Estimate`.
+Grids load from gridflow JSON, Power Grid Model input JSON, pandapower JSON, a folder of
+SimBench tables, a MATPOWER case or a CGMES model (:func:`load` detects the format); every
+problem of a grid is reported at once as a :class:`gridflow.Error`, and ``Grid.assumptions``
+lists the values an import filled in where the file left them open. Tap regulators choose
+their positions in ``Grid.solve``. ``Grid.estimate`` turns the grid's measurements into an
+:class:`Estimate`, with unmetered taps and held-out meters if asked; ``Grid.estimate_batch``
+does so for a recorded series, estimating its taps once from every step.
 ``Grid.short_circuit`` and ``Grid.fault`` compute short-circuit currents (IEC 60909);
-``Grid.hosting_capacity`` the largest generation or load per node; ``Grid.sensitivities`` how
-voltages and loadings respond to power at each node and to each tap; ``Grid.distances`` how
-far each node is from the source. ``Grid.simulation`` steps through time
-with tap changer delays, batteries and transformer temperatures. Results
-are :class:`Table` objects whose columns are NumPy arrays. ``Grid.from_pandapower`` reads a
-pandapower network; :mod:`gridflow.pandapower` also offers a drop-in ``runpp``.
+``Grid.hosting_capacity`` the largest generation or load per node; ``Grid.sensitivities``
+how voltages and loadings respond to power at each node and to each tap; ``Grid.distances``
+how far each node is from the source. ``Grid.simulation`` steps through time with tap
+changer delays, batteries and transformer temperatures. Results are :class:`Table` objects
+whose columns are NumPy arrays. ``Grid.from_pandapower`` reads a pandapower network;
+:mod:`gridflow.pandapower` also offers a drop-in ``runpp``.
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ __all__ = [
     "Estimate",
     "FaultSolution",
     "Grid",
+    "HeldOutErrors",
     "Observability",
     "Sensitivities",
     "Simulation",
@@ -95,6 +98,18 @@ class Observability(TypedDict):
 
     sources: list[int]
     taps: list[int]
+
+
+class HeldOutErrors(TypedDict):
+    """The errors of an estimate at its held-out voltage readings, in volts
+    (:attr:`Estimate.held_out`): how many were compared (``count``), the mean absolute
+    (``mean_abs_v``), root-mean-square (``rms_v``) and largest absolute error (``max_abs_v``);
+    NaN when ``count`` is 0."""
+
+    count: int
+    mean_abs_v: float
+    rms_v: float
+    max_abs_v: float
 
 
 class BadData(TypedDict):
@@ -308,6 +323,13 @@ class Solution:
         )
 
 
+def _ids(ids: Sequence[int]) -> list[int]:
+    """Integer ids; a string is refused rather than read as digits."""
+    if isinstance(ids, (str, bytes)):
+        raise TypeError("give a sequence of measurement ids, not a string")
+    return [int(i) for i in ids]
+
+
 def _tap_ids(taps: bool | Sequence[int]) -> list[int] | None:
     """The transformer ids of ``taps``: None for every qualifying one (True), [] for none."""
     if taps is True:
@@ -331,9 +353,16 @@ class Estimate:
     @property
     def measurements(self) -> Table:
         """id, quantity (u, angle, p, q, i), terminal ("" for balanced or total), measured,
-        estimated, sigma, residual and normalized (NaN for a critical measurement); SI units.
-        A normalized residual above about 3 points to a bad measurement."""
+        estimated, sigma, residual, normalized (NaN for a critical or held-out measurement) and
+        held_out; SI units. A normalized residual above about 3 points to a bad measurement. A
+        reading missing in a batch step has measured NaN."""
         return Table._from_native(self._native.measurements())
+
+    @property
+    def held_out(self) -> HeldOutErrors:
+        """The errors at the held-out voltage readings (``Grid.estimate(held_out=...)``), in
+        volts: the field comparison against meters the estimate did not see."""
+        return self._native.held_out()  # type: ignore[return-value]
 
     @property
     def taps(self) -> Table:
@@ -520,6 +549,13 @@ class BatchSolution:
         """Per scenario of an estimate: the objective J; NaN for a power flow or a failure."""
         return np.frombuffer(self._native.objective(), dtype="<f8")
 
+    @property
+    def held_out(self) -> Table:
+        """Per scenario of an estimate with ``held_out`` ids: count, mean_abs_v, rms_v and
+        max_abs_v over the held-out voltage readings present in that step (volts; NaN with
+        none, for a power flow or a failure)."""
+        return Table._from_native(self._native.held_out())
+
     def error(self, scenario: int) -> Error | None:
         """The error of a scenario that failed."""
         return self._native.error(scenario)
@@ -527,6 +563,19 @@ class BatchSolution:
     def solution(self, scenario: int) -> Solution:
         """The full solution of one scenario; raises its error if it failed."""
         return Solution(self._native.solution(scenario))
+
+    @property
+    def estimated_taps(self) -> Table:
+        """The taps estimated once from every step (``Grid.estimate_batch(taps=...)``), with
+        the columns of :attr:`Estimate.taps`; the steps are estimated at their positions.
+        Empty without tap estimation."""
+        return Table._from_native(self._native.estimated_taps())
+
+    def estimate(self, scenario: int) -> Estimate:
+        """One scenario of an estimate in full: its measurements (a reading missing in the step
+        has measured NaN), degrees of freedom, bad-data test and covariance. Estimated again
+        on each call, at the cost of one ``Grid.estimate``; raises its error if it failed."""
+        return Estimate(self._native.estimate(scenario))
 
     def voltages(self) -> Table:
         """Read just node, terminal, u_neutral_pu and energized, in node table order.
@@ -1132,6 +1181,7 @@ class Grid:
         max_iterations: int | None = None,
         pseudo_sigma: float = 0.5,
         taps: bool | Sequence[int] = False,
+        held_out: Sequence[int] = (),
     ) -> Estimate:
         """Estimate the state from the grid's measurements (weighted least squares).
 
@@ -1139,25 +1189,37 @@ class Grid:
         uncertain by ``pseudo_sigma`` (relative; at least 100 VA per connection). ``auto`` is
         asymmetric when the grid needs it or a measurement names a phase. ``taps`` estimates
         transformer tap positions too: True for every transformer that qualifies, or a list of
-        transformer ids (see :attr:`Estimate.taps`). Raises :class:`Error` (kind
-        ``not_observable``) when the measurements do not determine the state.
+        transformer ids (see :attr:`Estimate.taps`). ``held_out`` lists measurement ids kept out
+        of the fit and compared with the estimate (:attr:`Estimate.held_out`). Raises
+        :class:`Error` (kind ``not_observable``) when the measurements do not determine the
+        state, ``invalid`` for a held-out id that is no measurement.
         """
-        ids = _tap_ids(taps)
         native = self._native.estimate(
-            symmetry, tolerance, max_iterations, pseudo_sigma, ids or None, taps is True
+            symmetry, tolerance, max_iterations, pseudo_sigma, _tap_ids(taps), _ids(held_out)
         )
         return Estimate(native)
+
+    def at_taps(self, taps: Table | Mapping[str, Sequence[int]]) -> Grid:
+        """The grid with each transformer of ``taps`` at its ``position``: the taps an estimate
+        chose (:attr:`Estimate.taps`, :attr:`BatchSolution.estimated_taps`), to solve or
+        estimate at them again, for example a long series in chunks. Only the ``id`` and
+        ``position`` columns are read; an id that is no transformer with a tap, or a position
+        outside its range, raises :class:`Error` (kind ``invalid``) naming it."""
+        ids = [int(i) for i in taps["id"]]
+        positions = [int(p) for p in taps["position"]]
+        return Grid(self._native.at_taps(ids, positions))
 
     def observability(
         self,
         taps: bool | Sequence[int] = True,
         symmetry: Symmetry = "auto",
         pseudo_sigma: float = 0.5,
+        held_out: Sequence[int] = (),
     ) -> Observability:
         """What the measurements leave undetermined, without estimating: sources whose voltage
         they do not determine, and the transformers of ``taps`` (as in :meth:`estimate`) whose
-        tap they do not determine."""
-        native = self._native.observability(symmetry, pseudo_sigma, _tap_ids(taps))
+        tap they do not determine. ``held_out`` measurements do not count."""
+        native = self._native.observability(symmetry, pseudo_sigma, _tap_ids(taps), _ids(held_out))
         return native  # type: ignore[return-value]
 
     def estimate_batch(
@@ -1168,17 +1230,33 @@ class Grid:
         max_iterations: int | None = None,
         pseudo_sigma: float = 0.5,
         threads: int | None = None,
+        taps: bool | Sequence[int] = False,
+        held_out: Sequence[int] = (),
     ) -> BatchSolution:
         """Estimate many time steps; ``updates`` as for :meth:`solve_batch`, plus
         ``measurements`` with ``value`` (u_v, p_w or i_a by kind) and ``q_var``, shaped
-        (scenarios, ids) or (scenarios, ids, phases) for phase-resolved sensors. Loads and
-        generators change the pseudo-measurements; sources are refused (their voltage is
-        estimated). ``BatchSolution.objective`` flags steps with bad data.
+        (scenarios, ids) or (scenarios, ids, phases) for phase-resolved sensors. NaN is a
+        reading missing in that step: it drops out of that step's fit. Loads and generators
+        change the pseudo-measurements; sources are refused (their voltage is estimated).
+        ``held_out`` measurement ids are compared per step, never fitted
+        (``BatchSolution.held_out``). ``BatchSolution.objective`` flags steps with bad data.
+        ``taps`` (as in :meth:`estimate`) estimates each tap once from every step, each step
+        keeping its own state (:attr:`BatchSolution.estimated_taps`); the steps are then
+        estimated at those taps. A step that cannot be estimated refuses it (kind
+        ``invalid``, one problem per step), as the taps would come from a subset.
         """
         count, native = _arrays(updates)
         return BatchSolution(
             self._native.estimate_batch_arrays(
-                count, native, symmetry, tolerance, max_iterations, pseudo_sigma, threads
+                count,
+                native,
+                symmetry,
+                tolerance,
+                max_iterations,
+                pseudo_sigma,
+                threads,
+                _tap_ids(taps),
+                _ids(held_out),
             )
         )
 
@@ -1192,6 +1270,7 @@ class Grid:
         max_iterations: int | None = None,
         pseudo_sigma: float = 0.5,
         threads: int | None = None,
+        held_out: Sequence[int] = (),
     ) -> Iterator[tuple[int, BatchSolution]]:
         """Validate and snapshot all inputs now, then estimate one chunk per pull.
 
@@ -1211,6 +1290,7 @@ class Grid:
                 pseudo_sigma,
                 threads,
                 chunk_size,
+                _ids(held_out),
             )
         )
 

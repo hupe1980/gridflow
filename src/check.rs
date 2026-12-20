@@ -581,7 +581,7 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// SC-004: grouping the residual by island costs at most 5 % of a solve (release build:
+    /// Grouping the residual by island costs at most 5 % of a solve (release build:
     /// `cargo test --release --lib island_table_cost -- --ignored --nocapture`).
     #[test]
     #[ignore = "timing"]

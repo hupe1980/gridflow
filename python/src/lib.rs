@@ -8,11 +8,11 @@ use gridflow::pandapower::{self, Controller, Network, Purpose, Table, WindingSid
 use gridflow::simbench;
 use gridflow::{
     Batch, BatchSolution as RsBatch, BranchProfile, ContingencyOptions, Cooling, Direction, ElementKind,
-    EnvelopeOptions, Error as RsError, Estimate as RsEstimate, Fault, FaultCase, FaultKind,
-    FaultSolution as RsFaultSolution, Grid as RsGrid, HostingOptions, Limits, LineProfile,
+    EnvelopeOptions, Error as RsError, Estimate as RsEstimate, Estimation, Fault, FaultCase, FaultKind,
+    FaultSolution as RsFaultSolution, Grid as RsGrid, HeldOutErrors, HostingOptions, Limits, LineProfile,
     MeasurementProfile, Method, Model, Options, Profile, Sensitivities as RsSensitivities,
     SensitivityOptions, ShortCircuitOptions, Side, Simulation as RsSimulation, SitePhase,
-    Solution as RsSolution, SourceProfile, Step as RsStep, Symmetry, Taps, Terminal, Thermal,
+    Solution as RsSolution, SourceProfile, Step as RsStep, Symmetry, TapSelection, Taps, Terminal, Thermal,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -54,6 +54,41 @@ fn to_py(py: Python<'_>, e: &RsError) -> PyErr {
     }
     let _ = value.setattr("problems", problems);
     err
+}
+
+/// Estimation settings: `taps` `None` for every qualifying transformer, empty for none.
+fn estimation(taps: Option<Vec<i64>>, held_out: Vec<i64>) -> Estimation {
+    let taps = match taps {
+        None => TapSelection::All,
+        Some(ids) if ids.is_empty() => TapSelection::None,
+        Some(ids) => TapSelection::Only(ids),
+    };
+    Estimation { taps, held_out }
+}
+
+/// The columns of a tap table.
+fn tap_columns<'py>(py: Python<'py>, t: &gridflow::TapTable) -> Columns<'py> {
+    let col = |v: &Vec<f64>| f64_bytes(py, v.iter().copied()).into_any();
+    let int = |v: &Vec<i32>| i64_bytes(py, v.iter().map(|&x| i64::from(x))).into_any();
+    let flag = |v: &Vec<bool>| bool_bytes(py, v.iter().copied()).into_any();
+    vec![
+        ("id", "i8", i64_bytes(py, t.id.iter().copied()).into_any()),
+        ("given", "i8", int(&t.given)),
+        ("estimated", "f8", col(&t.estimated)),
+        ("sigma", "f8", col(&t.sigma)),
+        ("observable", "bool", flag(&t.observable)),
+        ("at_limit", "bool", flag(&t.at_limit)),
+        ("position", "i8", int(&t.position)),
+    ]
+}
+
+fn held_out_dict(py: Python<'_>, e: HeldOutErrors) -> PyResult<Bound<'_, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("count", e.count)?;
+    d.set_item("mean_abs_v", e.mean_abs_v)?;
+    d.set_item("rms_v", e.rms_v)?;
+    d.set_item("max_abs_v", e.max_abs_v)?;
+    Ok(d)
 }
 
 fn options(
@@ -787,6 +822,11 @@ mod _native {
             self.0.four_wire(&options).map(Grid).map_err(|e| to_py(py, &e))
         }
 
+        fn at_taps(&self, py: Python<'_>, ids: Vec<i64>, positions: Vec<i32>) -> PyResult<Grid> {
+            let taps = gridflow::TapTable { id: ids, position: positions, ..gridflow::TapTable::default() };
+            self.0.at_taps(&taps).map(Grid).map_err(|e| to_py(py, &e))
+        }
+
         fn element_count(&self) -> usize {
             self.0.model().element_count()
         }
@@ -858,7 +898,7 @@ mod _native {
             self.0.simulation(&o).map(Simulation).map_err(|e| to_py(py, &e))
         }
 
-        #[pyo3(signature = (symmetry, tolerance, max_iterations, pseudo_sigma, taps, all_taps))]
+        #[pyo3(signature = (symmetry, tolerance, max_iterations, pseudo_sigma, taps, held_out))]
         #[allow(clippy::too_many_arguments)]
         fn estimate(
             &self,
@@ -868,41 +908,37 @@ mod _native {
             max_iterations: Option<u32>,
             pseudo_sigma: f64,
             taps: Option<Vec<i64>>,
-            all_taps: bool,
+            held_out: Vec<i64>,
         ) -> PyResult<Estimate> {
             let o = Options {
                 pseudo_sigma,
                 ..options(symmetry, "auto", tolerance, max_iterations, true, None, "hold")?
             };
+            let settings = estimation(taps, held_out);
             let grid = self.0.clone();
-            py.detach(move || match &taps {
-                _ if all_taps => grid.estimate_taps(None, &o),
-                Some(ids) => grid.estimate_taps(Some(ids), &o),
-                None => grid.estimate(&o),
-            })
-            .map(Estimate)
-            .map_err(|e| to_py(py, &e))
+            py.detach(move || grid.estimate_with(&settings, &o)).map(Estimate).map_err(|e| to_py(py, &e))
         }
 
-        #[pyo3(signature = (symmetry, pseudo_sigma, taps))]
+        #[pyo3(signature = (symmetry, pseudo_sigma, taps, held_out))]
         fn observability<'py>(
             &self,
             py: Python<'py>,
             symmetry: &str,
             pseudo_sigma: f64,
             taps: Option<Vec<i64>>,
+            held_out: Vec<i64>,
         ) -> PyResult<Bound<'py, PyDict>> {
             let o = Options { pseudo_sigma, ..options(symmetry, "auto", 1e-8, None, true, None, "hold")? };
+            let settings = estimation(taps, held_out);
             let grid = self.0.clone();
-            let obs =
-                py.detach(move || grid.observability(taps.as_deref(), &o)).map_err(|e| to_py(py, &e))?;
+            let obs = py.detach(move || grid.observability(&settings, &o)).map_err(|e| to_py(py, &e))?;
             let d = PyDict::new(py);
             d.set_item("sources", obs.sources)?;
             d.set_item("taps", obs.taps)?;
             Ok(d)
         }
 
-        #[pyo3(signature = (count, updates, symmetry, tolerance, max_iterations, pseudo_sigma, threads))]
+        #[pyo3(signature = (count, updates, symmetry, tolerance, max_iterations, pseudo_sigma, threads, taps, held_out))]
         #[allow(clippy::too_many_arguments)]
         fn estimate_batch_arrays<'py>(
             &self,
@@ -914,6 +950,8 @@ mod _native {
             max_iterations: Option<u32>,
             pseudo_sigma: f64,
             threads: Option<usize>,
+            taps: Option<Vec<i64>>,
+            held_out: Vec<i64>,
         ) -> PyResult<BatchSolution> {
             let o = Options {
                 pseudo_sigma,
@@ -921,10 +959,13 @@ mod _native {
             };
             let batch = batch(self.0.model(), count, &updates)?;
             let grid = self.0.clone();
-            py.detach(move || grid.estimate_batch(batch, &o)).map(BatchSolution).map_err(|e| to_py(py, &e))
+            let settings = estimation(taps, held_out);
+            py.detach(move || grid.estimate_batch_with(batch, &settings, &o))
+                .map(BatchSolution)
+                .map_err(|e| to_py(py, &e))
         }
 
-        #[pyo3(signature = (count, updates, symmetry, tolerance, max_iterations, pseudo_sigma, threads, chunk_size))]
+        #[pyo3(signature = (count, updates, symmetry, tolerance, max_iterations, pseudo_sigma, threads, chunk_size, held_out))]
         #[allow(clippy::too_many_arguments)]
         fn estimate_batch_chunks<'py>(
             &self,
@@ -937,6 +978,7 @@ mod _native {
             pseudo_sigma: f64,
             threads: Option<usize>,
             chunk_size: usize,
+            held_out: Vec<i64>,
         ) -> PyResult<BatchChunks> {
             let o = Options {
                 pseudo_sigma,
@@ -944,7 +986,8 @@ mod _native {
             };
             let batch = batch(self.0.model(), count, &updates)?;
             let grid = self.0.clone();
-            py.detach(move || grid.estimate_batch_chunks(batch, &o, chunk_size))
+            let settings = estimation(Some(Vec::new()), held_out);
+            py.detach(move || grid.estimate_batch_chunks_with(batch, &settings, &o, chunk_size))
                 .map(BatchChunks)
                 .map_err(|e| to_py(py, &e))
         }
@@ -1526,20 +1569,11 @@ mod _native {
         fn degrees_of_freedom(&self) -> usize {
             self.0.degrees_of_freedom()
         }
-        fn taps<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
-            let t = self.0.taps();
-            let col = |v: &Vec<f64>| f64_bytes(py, v.iter().copied()).into_any();
-            let int = |v: &Vec<i32>| i64_bytes(py, v.iter().map(|&x| i64::from(x))).into_any();
-            let flag = |v: &Vec<bool>| bool_bytes(py, v.iter().copied()).into_any();
-            Ok(vec![
-                ("id", "i8", i64_bytes(py, t.id.iter().copied()).into_any()),
-                ("given", "i8", int(&t.given)),
-                ("estimated", "f8", col(&t.estimated)),
-                ("sigma", "f8", col(&t.sigma)),
-                ("observable", "bool", flag(&t.observable)),
-                ("at_limit", "bool", flag(&t.at_limit)),
-                ("position", "i8", int(&t.position)),
-            ])
+        fn taps<'py>(&self, py: Python<'py>) -> Columns<'py> {
+            tap_columns(py, self.0.taps())
+        }
+        fn held_out<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+            held_out_dict(py, self.0.held_out())
         }
         fn bad_data<'py>(&self, py: Python<'py>, confidence: f64) -> PyResult<Bound<'py, PyDict>> {
             let b = self.0.bad_data(confidence);
@@ -1568,6 +1602,7 @@ mod _native {
                 ("sigma", "f8", col(&t.sigma)),
                 ("residual", "f8", col(&t.residual)),
                 ("normalized", "f8", col(&t.normalized)),
+                ("held_out", "bool", bool_bytes(py, t.held_out.iter().copied()).into_any()),
             ])
         }
     }
@@ -1659,11 +1694,26 @@ mod _native {
         fn objective<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
             f64_bytes(py, (0..self.0.len()).map(|k| self.0.objective(k).unwrap_or(f64::NAN)))
         }
+        fn held_out<'py>(&self, py: Python<'py>) -> Columns<'py> {
+            let rows: Vec<_> = (0..self.0.len()).map(|k| self.0.held_out(k).unwrap_or_default()).collect();
+            vec![
+                ("count", "i8", i64_bytes(py, rows.iter().map(|e| e.count as i64)).into_any()),
+                ("mean_abs_v", "f8", f64_bytes(py, rows.iter().map(|e| e.mean_abs_v)).into_any()),
+                ("rms_v", "f8", f64_bytes(py, rows.iter().map(|e| e.rms_v)).into_any()),
+                ("max_abs_v", "f8", f64_bytes(py, rows.iter().map(|e| e.max_abs_v)).into_any()),
+            ]
+        }
         fn error(&self, py: Python<'_>, k: usize) -> Option<PyErr> {
             self.0.error(k).map(|e| to_py(py, e))
         }
         fn solution(&self, py: Python<'_>, k: usize) -> PyResult<Solution> {
             self.0.solution(k).map(Solution).map_err(|e| to_py(py, &e))
+        }
+        fn estimated_taps<'py>(&self, py: Python<'py>) -> Columns<'py> {
+            tap_columns(py, self.0.estimated_taps())
+        }
+        fn estimate(&self, py: Python<'_>, k: usize) -> PyResult<Estimate> {
+            py.detach(|| self.0.estimate(k)).map(Estimate).map_err(|e| to_py(py, &e))
         }
         fn voltages<'py>(&self, py: Python<'py>) -> PyResult<Columns<'py>> {
             let t = py.detach(|| self.0.voltages());

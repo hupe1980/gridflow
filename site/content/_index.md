@@ -49,8 +49,13 @@ link = "@/docs/batches.md"
 
 [[extra.features]]
 title = "State estimation"
-text = "Fit voltage, current and power measurements, estimate unmetered transformer taps, and test for bad data."
+text = "Fit smart-meter readings with gaps, estimate unmetered transformer taps from a recorded series, and check the fit against held-out meters."
 link = "@/docs/estimation.md"
+
+[[extra.features]]
+title = "Open any export"
+text = "Read pandapower, Power Grid Model, SimBench, MATPOWER and CGMES models, equipment-only ones included; every filled value is listed."
+link = "@/docs/cgmes.md"
 
 [[extra.features]]
 title = "Hosting capacity"
@@ -92,7 +97,19 @@ a = "After pip install gridflow, import gridflow in Python and run gridflow.exam
 
 [[extra.faq]]
 q = "Which grid formats can I open?"
-a = "Open gridflow JSON, Power Grid Model input, pandapower JSON or a SimBench CSV folder. Inspect grid.assumptions for values supplied during import."
+a = "Open gridflow JSON, Power Grid Model input, pandapower JSON, a SimBench CSV folder, a MATPOWER case file or a CGMES 2.4.15 or 3.0 model, also one with the equipment profile only. Inspect grid.assumptions for values supplied during import."
+
+[[extra.faq]]
+q = "Can gridflow estimate transformer tap positions from smart-meter data?"
+a = "Yes. grid.estimate(taps=True) estimates them from one snapshot; grid.estimate_batch(series, taps=True) estimates each off-load tap once from a whole recorded series. A voltage reading upstream of the transformers is needed, otherwise the tap is reported unobservable."
+
+[[extra.faq]]
+q = "How do I compare a state estimate with field measurements?"
+a = "Pass held_out=[meter ids]: those meters stay out of the fit and estimate.held_out reports the mean absolute, RMS and largest voltage error in volts."
+
+[[extra.faq]]
+q = "Can I open a CGMES model that has only the equipment profile?"
+a = "Yes. Switches, taps and shunts take their normal state, loads start at zero and every filled value is listed in grid.assumptions; supply operating points as batch profiles."
 
 [[extra.faq]]
 q = "How do I check neutral loading?"
@@ -112,6 +129,6 @@ a = "The vde_4105_2026_q_u preset models the static Q(U) curve in Figure 7 of th
 
 [[extra.faq]]
 q = "How are results checked?"
-a = "Tests compare common cases against Power Grid Model, pandapower and OpenDSS. The verification guide lists tolerances and the scope of each comparison."
+a = "Tests compare common cases against Power Grid Model, pandapower, OpenDSS, MATPOWER's equations and the ENTSO-E CGMES conformity models; tap estimation is checked against exhaustive search. The verification guide lists tolerances and the scope of each comparison."
 
 +++

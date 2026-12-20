@@ -32,7 +32,10 @@
 
 mod chi2;
 mod forms;
+mod series;
 mod taps;
+
+pub(crate) use series::{cholesky, cholesky_solve, inverse};
 
 pub use taps::TapTable;
 
@@ -103,9 +106,12 @@ pub struct MeasurementTable {
     /// `measured − estimated`.
     pub residual: Vec<f64>,
     /// Residual over its own standard deviation; NaN for a critical measurement (one whose
-    /// error no other measurement can reveal). The largest above about 3 points to a bad
-    /// measurement.
+    /// error no other measurement can reveal) and for a row out of the fit. The largest above
+    /// about 3 points to a bad measurement.
     pub normalized: Vec<f64>,
+    /// Whether the row was held out of the fit ([`Estimation::held_out`]): reported against
+    /// the estimate, never fitted. A missing reading has `measured` NaN and is not held out.
+    pub held_out: Vec<bool>,
 }
 
 impl MeasurementTable {
@@ -118,6 +124,11 @@ impl MeasurementTable {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.id.is_empty()
+    }
+    /// The errors of the held-out voltage readings ([`HeldOutErrors`]).
+    #[must_use]
+    pub fn held_out_errors(&self) -> HeldOutErrors {
+        HeldOutErrors::of(self)
     }
     /// The row with the largest normalized residual, if any is finite.
     #[must_use]
@@ -158,6 +169,130 @@ impl Observability {
     }
 }
 
+/// Which transformer taps an estimate solves for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TapSelection {
+    /// None: taps stay at their given positions.
+    #[default]
+    None,
+    /// Every transformer whose tap can be estimated.
+    All,
+    /// These transformers; one that cannot be estimated is refused with the reason.
+    Only(Vec<Id>),
+}
+
+impl TapSelection {
+    /// The transformers as `Estimator::with_taps` takes them: `None` for every qualifying one.
+    pub(crate) fn ids(&self) -> Option<&[Id]> {
+        match self {
+            TapSelection::None => Some(&[]),
+            TapSelection::All => None,
+            TapSelection::Only(ids) => Some(ids),
+        }
+    }
+}
+
+/// What an estimate solves for beyond the state, and which readings it holds out.
+///
+/// ```
+/// use gridflow::{Estimation, TapSelection};
+/// let settings = Estimation::default().taps(TapSelection::All).held_out(vec![52, 53]);
+/// assert_eq!(settings.held_out, [52, 53]);
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Estimation {
+    /// Transformer taps to estimate with the state.
+    pub taps: TapSelection,
+    /// Measurement ids held out of the fit: reported with their residuals against the
+    /// estimate ([`MeasurementTable::held_out`], [`HeldOutErrors`]), never fitted. Every
+    /// phase of a sensor with that id is held out.
+    pub held_out: Vec<Id>,
+}
+
+impl Estimation {
+    /// Estimate these taps.
+    #[must_use]
+    pub fn taps(mut self, taps: TapSelection) -> Estimation {
+        self.taps = taps;
+        self
+    }
+    /// Hold these measurements out of the fit.
+    #[must_use]
+    pub fn held_out(mut self, ids: Vec<Id>) -> Estimation {
+        self.held_out = ids;
+        self
+    }
+    /// Per measurement of `model`: whether it is held out. Refuses ids that are no
+    /// measurement of the model, naming each.
+    pub(crate) fn held_out_mask(&self, model: &Model) -> Result<Vec<bool>, Error> {
+        if self.held_out.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: std::collections::BTreeSet<Id> = self.held_out.iter().copied().collect();
+        let mask: Vec<bool> = model.measurements.iter().map(|m| wanted.contains(&m.id())).collect();
+        let known: std::collections::BTreeSet<Id> = model.measurements.iter().map(Measurement::id).collect();
+        let unknown: Vec<Problem> = wanted
+            .iter()
+            .filter(|id| !known.contains(id))
+            .map(|&id| {
+                Problem::new(
+                    ElementKind::Measurement,
+                    Some(id),
+                    Some("held_out"),
+                    "unknown_measurement",
+                    "is not a measurement of this grid, so it cannot be held out",
+                    "hold out the id of a measurement in the grid's measurements",
+                )
+            })
+            .collect();
+        if unknown.is_empty() { Ok(mask) } else { Err(Error::Invalid(unknown)) }
+    }
+}
+
+/// The errors of an estimate at the voltage readings it held out, in volts: the field
+/// comparison of an estimator against meters it did not see. Mean absolute, root-mean-square
+/// and largest absolute error, the metrics of Banaei et al. 2026 (arXiv 2609.29315, §5),
+/// over held-out voltage-magnitude rows with a reading; each on the reading's own reference
+/// (phase to neutral where the node has a neutral, else phase to earth). NaN when `count` is 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldOutErrors {
+    /// Held-out voltage readings compared.
+    pub count: usize,
+    /// Mean absolute error (V).
+    pub mean_abs_v: f64,
+    /// Root-mean-square error (V).
+    pub rms_v: f64,
+    /// Largest absolute error (V).
+    pub max_abs_v: f64,
+}
+
+impl Default for HeldOutErrors {
+    fn default() -> HeldOutErrors {
+        HeldOutErrors { count: 0, mean_abs_v: f64::NAN, rms_v: f64::NAN, max_abs_v: f64::NAN }
+    }
+}
+
+impl HeldOutErrors {
+    pub(crate) fn of(table: &MeasurementTable) -> HeldOutErrors {
+        let errors: Vec<f64> = (0..table.len())
+            .filter(|&k| {
+                table.held_out[k] && table.quantity[k] == Quantity::U && table.residual[k].is_finite()
+            })
+            .map(|k| table.residual[k].abs())
+            .collect();
+        if errors.is_empty() {
+            return HeldOutErrors::default();
+        }
+        let n = errors.len() as f64;
+        HeldOutErrors {
+            count: errors.len(),
+            mean_abs_v: errors.iter().sum::<f64>() / n,
+            rms_v: (errors.iter().map(|e| e * e).sum::<f64>() / n).sqrt(),
+            max_abs_v: errors.iter().copied().fold(0.0, f64::max),
+        }
+    }
+}
+
 /// The bad-data tests of an estimate, at a confidence: the χ² test of the objective and the
 /// largest normalized residual (Abur & Gómez Expósito 2004, *Power System State Estimation*,
 /// §5.4 and §5.7). Nothing is removed: which measurement to drop is the caller's decision.
@@ -177,10 +312,15 @@ pub struct BadData {
 }
 
 impl Estimate {
-    /// The estimated taps ([`crate::Grid::estimate_taps`]); empty for an estimate at given taps.
+    /// The estimated taps ([`Estimation::taps`]); empty for an estimate at given taps.
     #[must_use]
     pub fn taps(&self) -> &TapTable {
         &self.taps
+    }
+    /// The errors at the held-out voltage readings ([`Estimation::held_out`]), in volts.
+    #[must_use]
+    pub fn held_out(&self) -> HeldOutErrors {
+        HeldOutErrors::of(&self.table)
     }
     /// The χ² test of `J` at `confidence` (e.g. 0.99) and the largest normalized residual.
     /// A detection points at the worst row; the caller decides what to drop and estimates
@@ -252,12 +392,22 @@ struct Row {
     origin: Origin,
 }
 
-/// Measured values of a case: one value and one standard deviation per row (per unit).
+/// Measured values of a case: one value, one standard deviation and whether the row is in the
+/// fit, per row (per unit). A row out of the fit (a held-out or missing reading, or the
+/// schedule of a connection whose own reading is in the fit) has weight zero: it enters
+/// neither `J`, the Gauss–Newton system, the degrees of freedom nor the bad-data test
+/// (Abur & Gómez Expósito 2004, *Power System State Estimation*, §2.6: a measurement enters
+/// the WLS problem through its weight alone).
 #[derive(Clone)]
 pub(crate) struct Values {
     z: Vec<f64>,
     sigma: Vec<f64>,
+    on: Vec<bool>,
 }
+
+/// A measured value supplied per estimate: `None` keeps the model's value, `Some(NaN)` is a
+/// missing reading.
+pub(crate) type Reading = Option<f64>;
 
 /// The estimator of a grid in one mode: unknowns, measurement rows, constraints and the KKT
 /// pattern, built once.
@@ -286,6 +436,9 @@ pub(crate) struct Estimator {
     /// Connections measured alone: (injection, P row, Q row, row factor). The starting power
     /// flow takes their measured powers.
     metered: Vec<(usize, usize, Option<usize>, f64)>,
+    /// (schedule row, reading row) of connections measured alone: a schedule is in the fit
+    /// only while none of its readings is.
+    cover: Vec<(usize, usize)>,
     /// Generators that hold a voltage and whose reactive power is not measured: (appliance,
     /// id).
     unmetered_holds: Vec<(usize, Id)>,
@@ -511,6 +664,18 @@ impl Estimator {
         // Per injection: covered alone by a P (and a Q) measurement.
         let mut covered = vec![(false, false); ninj];
         let mut metered = Vec::new();
+        // Per injection: the rows of its P and Q schedule, once placed next to a reading.
+        let mut scheduled: Vec<[Option<usize>; 2]> = vec![[None; 2]; ninj];
+        // A connection measured alone keeps its schedule out of the fit while its own reading
+        // is in it, and falls back to the schedule when that reading is held out or missing; a
+        // switched-off appliance keeps its schedule in the fit (at zero).
+        let mut in_service = vec![false; ninj];
+        for a in &net.appliances {
+            for j in a.injections.clone() {
+                in_service[j] = a.status;
+            }
+        }
+        let mut cover: Vec<(usize, usize)> = Vec::new();
         let mut voltage_measured = false;
         for (index, m) in model.measurements.iter().enumerate() {
             match *m {
@@ -586,6 +751,7 @@ impl Estimator {
                 }
                 Measurement::Power { element, side, terminal, q, .. } => {
                     let total = if symmetric && terminal.is_none() { 3.0 } else { 1.0 };
+                    let mut alone = None;
                     let mut pairs: Vec<(Lin, Lin)> = Vec::new();
                     let mut sign = 1.0;
                     if let Some(&k) = appliance.get(&element) {
@@ -607,6 +773,7 @@ impl Estimator {
                                     covered[j].1 |= q.is_some();
                                     let row = rows.len();
                                     metered.push((j, row, q.map(|_| row + 1), sign * total));
+                                    alone = Some(j);
                                 }
                                 pairs = own.iter().map(|&j| (layout.across(j), layout.current(j))).collect();
                             }
@@ -629,12 +796,32 @@ impl Estimator {
                         factor,
                         Origin::Measured { index, quantity: Quantity::P, terminal, unit, shift: 0.0 },
                     ));
+                    let p_row = rows.len() - 1;
                     if q.is_some() {
                         rows.push((
                             Form::Power { pairs, imag: true },
                             factor,
                             Origin::Measured { index, quantity: Quantity::Q, terminal, unit, shift: 0.0 },
                         ));
+                    }
+                    // The connection's schedule next to its reading (one run of gain entries):
+                    // out of the fit while the reading is in it.
+                    if let Some(j) = alone {
+                        let readings = [Some(p_row), q.map(|_| p_row + 1)];
+                        for (imag, reading) in [false, true].into_iter().zip(readings) {
+                            let Some(reading) = reading else { continue };
+                            let row = *scheduled[j][usize::from(imag)].get_or_insert_with(|| {
+                                rows.push((
+                                    Form::Power { pairs: vec![(layout.across(j), layout.current(j))], imag },
+                                    1.0,
+                                    Origin::Pseudo { injection: j, imag },
+                                ));
+                                rows.len() - 1
+                            });
+                            if in_service[j] {
+                                cover.push((row, reading));
+                            }
+                        }
                     }
                 }
                 Measurement::Current { element, side, terminal, .. } => {
@@ -727,17 +914,12 @@ impl Estimator {
             tap_rows.push(rows.len());
             rows.push((Form::Real(vec![(v.var, C::new(1.0, 0.0))]), 1.0, Origin::TapPrior { tap }));
         }
-        // Pseudo-measurements: the scheduled P and Q of every connection not measured alone.
-        // A switched-off appliance keeps them (at zero, they hold its current at zero).
-        let mut on = vec![false; ninj];
-        for a in &net.appliances {
-            for j in a.injections.clone() {
-                on[j] = a.status;
-            }
-        }
-        for (j, &(p, q)) in covered.iter().enumerate() {
-            for (imag, measured) in [(false, p), (true, q)] {
-                if on[j] && measured {
+        // Pseudo-measurements: the scheduled P and Q of every connection not placed next to its
+        // reading above. A switched-off appliance keeps them (at zero, they hold its current at
+        // zero).
+        for (j, placed) in scheduled.iter().enumerate() {
+            for imag in [false, true] {
+                if placed[usize::from(imag)].is_some() {
                     continue;
                 }
                 rows.push((
@@ -829,6 +1011,7 @@ impl Estimator {
             symmetric,
             voltage_measured,
             metered,
+            cover,
             unmetered_holds,
             taps: tap_vars,
             tap_rows,
@@ -837,17 +1020,20 @@ impl Estimator {
     }
 
     /// Measured values and standard deviations of a case (per unit). `overrides` replaces the
-    /// model's value and reactive power of measurement `k` where not NaN.
+    /// model's value and reactive power of measurement `k` where `Some` (NaN: missing in this
+    /// case); `held_out` marks measurements held out of the fit (empty: none).
     pub fn values(
         &self,
         model: &Model,
         case: &Case,
         pseudo_sigma: f64,
-        overrides: &dyn Fn(usize) -> (f64, f64),
+        overrides: &dyn Fn(usize) -> (Reading, Reading),
+        held_out: &[bool],
     ) -> Values {
         let net = &self.prep.network;
         let mut z = Vec::with_capacity(self.rows.len());
         let mut sigma = Vec::with_capacity(self.rows.len());
+        let mut active = Vec::with_capacity(self.rows.len());
         let floor = 100.0 / S_BASE;
         let on: Vec<bool> = {
             let mut on = vec![false; net.injections.len()];
@@ -859,20 +1045,25 @@ impl Estimator {
             on
         };
         for r in &self.rows {
+            let mut fit = true;
             let (value, s) = match r.origin {
                 Origin::Measured { index, quantity, unit, shift, .. } => {
                     let Some(m) = model.measurements.get(index) else {
                         z.push(0.0);
                         sigma.push(1.0);
+                        active.push(false);
                         continue;
                     };
                     let (over, over_q) = overrides(index);
-                    let pick = |own: f64, o: f64| if o.is_nan() { own } else { o };
+                    let pick = |own: f64, o: Reading| o.unwrap_or(own);
+                    fit = !held_out.get(index).copied().unwrap_or(false);
                     let (v, s) = match (*m, quantity) {
                         (Measurement::Voltage { u, sigma, .. }, Quantity::U) => (pick(u.0, over), sigma.0),
                         (Measurement::Voltage { u, sigma, angle_rad, .. }, _) => {
                             let u = pick(u.0, over);
-                            (angle_rad.unwrap_or_default() + shift, sigma.0 / u.max(sigma.0))
+                            let angle =
+                                if u.is_nan() { f64::NAN } else { angle_rad.unwrap_or_default() + shift };
+                            (angle, sigma.0 / u.max(sigma.0))
                         }
                         (Measurement::Power { p, sigma_p, .. }, Quantity::P) => (pick(p.0, over), sigma_p.0),
                         (Measurement::Power { q, sigma_p, sigma_q, .. }, _) => {
@@ -880,6 +1071,9 @@ impl Estimator {
                         }
                         (Measurement::Current { i, sigma, .. }, _) => (pick(i.0, over), sigma.0),
                     };
+                    if v.is_nan() {
+                        fit = false;
+                    }
                     (v / unit, s / unit)
                 }
                 Origin::Unbalance => (0.0, UNBALANCE),
@@ -896,8 +1090,22 @@ impl Estimator {
             };
             z.push(value);
             sigma.push(s);
+            active.push(fit);
         }
-        Values { z, sigma }
+        for &(schedule, reading) in &self.cover {
+            active[schedule] &= !active[reading];
+        }
+        Values { z, sigma, on: active }
+    }
+
+    /// Whether some energized node's voltage magnitude is in the fit of `values`.
+    fn voltage_in_fit(&self, values: &Values) -> bool {
+        self.voltage_measured
+            && self
+                .rows
+                .iter()
+                .zip(&values.on)
+                .any(|(r, &on)| on && matches!(r.origin, Origin::Measured { quantity: Quantity::U, .. }))
     }
 
     /// The right-hand side `[HᵀW·r; −α·C·x]` at `x` and, when `kkt` is given, the KKT values
@@ -925,6 +1133,9 @@ impl Estimator {
             block.clear();
             block.resize(m * (m + 1) / 2, 0.0);
             for k in run[0]..run[1] {
+                if !values.on[k] {
+                    continue;
+                }
                 let (r, z, s) = (&self.rows[k], values.z[k], values.sigma[k]);
                 local.clear();
                 local.extend(vars.iter().map(|&v| x[v]));
@@ -1012,7 +1223,7 @@ impl Estimator {
     fn variance(&self, solver: &mut Solver<'_>, kkt: &[f64], var: usize) -> Result<f64, Error> {
         let mut e = vec![0.0; self.n + 2 * self.free];
         e[var] = 1.0;
-        solver.solve(&mut e, self, kkt)?;
+        solver.solve_exact(&mut e, self, kkt)?;
         Ok(e[var])
     }
 
@@ -1047,7 +1258,7 @@ impl Estimator {
         values: &Values,
         options: &Options,
     ) -> Result<(Vec<Id>, Vec<f64>), Error> {
-        if !self.voltage_measured {
+        if !self.voltage_in_fit(values) {
             return Ok((self.sources.iter().map(|e| e.id).collect(), vec![f64::INFINITY; self.taps.len()]));
         }
         let (_, x) = self.start(case, values, options);
@@ -1107,8 +1318,10 @@ impl Estimator {
         let mut start = case.clone();
         for &(j, p, q, factor) in &self.metered {
             if let Some(s) = start.s.get_mut(j) {
-                s.re = values.z[p] / factor;
-                if let Some(q) = q {
+                if values.on[p] {
+                    s.re = values.z[p] / factor;
+                }
+                if let Some(q) = q.filter(|&q| values.on[q]) {
                     s.im = values.z[q] / factor;
                 }
             }
@@ -1170,7 +1383,9 @@ impl Estimator {
         self.rows
             .iter()
             .zip(values.z.iter().zip(&values.sigma))
-            .map(|(r, (&z, &s))| {
+            .zip(&values.on)
+            .filter(|(_, on)| **on)
+            .map(|((r, (&z, &s)), _)| {
                 local.clear();
                 local.extend(r.vars.iter().map(|&v| x[v]));
                 let h = r.factor * r.form.value(local, None);
@@ -1188,9 +1403,40 @@ impl Estimator {
         values: &Values,
         options: &Options,
     ) -> Result<Outcome, Error> {
+        self.run_from(model, case, values, options, None)
+    }
+
+    /// [`Self::run`] from the state `from` (a converged state of a neighbouring problem on
+    /// the same network) instead of the power flow of the measured powers.
+    pub(crate) fn run_from(
+        &self,
+        model: &Model,
+        case: &Case,
+        values: &Values,
+        options: &Options,
+        from: Option<&[f64]>,
+    ) -> Result<Outcome, Error> {
+        self.run_kept(model, case, values, options, from).map(|(out, _)| out)
+    }
+
+    /// [`Self::run_from`] with the last factorised gain (fresh when taps are estimated) and its
+    /// values.
+    fn run_kept(
+        &self,
+        model: &Model,
+        case: &Case,
+        values: &Values,
+        options: &Options,
+        from: Option<&[f64]>,
+    ) -> Result<(Outcome, Option<Kept<'_>>), Error> {
         if !self.voltage_measured {
             return Err(Error::NotObservable {
                 message: "no voltage is measured, so the voltage level is unknown; measure the voltage at the source (transformer secondary) or any node".into(),
+            });
+        }
+        if !self.voltage_in_fit(values) {
+            return Err(Error::NotObservable {
+                message: "every voltage reading is held out or missing, so the voltage level is unknown; keep at least one voltage reading in the fit".into(),
             });
         }
         let unknown: Vec<Problem> = self
@@ -1212,7 +1458,10 @@ impl Estimator {
             return Err(Error::Invalid(unknown));
         }
         let (n, free) = (self.n, self.free);
-        let (start, mut x) = self.start(case, values, options);
+        let (start, mut x) = match from {
+            Some(x) => (self.measured_case(case, values), x.to_vec()),
+            None => self.start(case, values, options),
+        };
         let case = &start;
         // Taps held at a limit get a tight prior there.
         let mut values = values.clone();
@@ -1235,6 +1484,7 @@ impl Estimator {
         let mut j_now = self.merit(&x, values, mu, &mut scratch);
         let mut restored = false;
         for iteration in 1..=limit {
+            let fresh = refresh || gain.is_none();
             let solver = if let Some((solver, alpha)) = gain.as_mut().filter(|_| !refresh) {
                 self.system(&x, values, Some(*alpha), &mut rhs, None, &mut scratch);
                 solver
@@ -1284,8 +1534,10 @@ impl Estimator {
                 for (xi, (x0, d)) in trial.iter_mut().zip(x.iter().zip(dx)) {
                     *xi = x0 + t * d;
                 }
-                for tap in &self.taps {
-                    trial[tap.var] = trial[tap.var].clamp(tap.low, tap.high);
+                for (tap, &row) in self.taps.iter().zip(&self.tap_rows) {
+                    if values.sigma[row] > series::PIN {
+                        trial[tap.var] = trial[tap.var].clamp(tap.low, tap.high);
+                    }
                 }
                 j_new = self.merit(&trial, values, mu, &mut scratch);
                 let rises = j_new > j_now * (1.0 + 1e-12) + 1e-18;
@@ -1331,7 +1583,10 @@ impl Estimator {
                 largest = dx[..first].iter().fold(0.0f64, |m, d| m.max(d.abs()));
                 for (k, tap) in self.taps.iter().enumerate() {
                     let wanted = x[tap.var] + t * dx[tap.var];
-                    let over = wanted < tap.low - 1e-9 || wanted > tap.high + 1e-9;
+                    // A tap pinned by a series estimate is held by its prior, not clamped: the
+                    // series keeps the range.
+                    let pinned = values.sigma[self.tap_rows[k]] <= series::PIN;
+                    let over = !pinned && (wanted < tap.low - 1e-9 || wanted > tap.high + 1e-9);
                     if over && clamped[k] {
                         let row = self.tap_rows[k];
                         values.z[row] = trial[tap.var];
@@ -1347,13 +1602,18 @@ impl Estimator {
             core::mem::swap(&mut x, &mut trial);
             j_now = j_new;
             steps.push(t * largest);
-            if largest <= options.tolerance {
-                return Ok(self.outcome(model, case, values, x, j_now, steps, iteration));
+            // With estimated taps Kirchhoff's law is bilinear in tap and voltage: from a stale
+            // gain the chord iteration is slow in the taps' direction, and its steps fall below
+            // the tolerance while a tap is still off its optimum. There only a step from a
+            // fresh gain ends the iteration.
+            if largest <= options.tolerance && (fresh || self.taps.is_empty()) {
+                let out = self.outcome(model, case, values, x, j_now, steps, iteration);
+                return Ok((out, gain.map(|g| (g.0, kkt))));
             }
             // Keep the gain while the steps contract fast (the chord method; Kelley 1995,
             // *Iterative Methods for Linear and Nonlinear Equations*, ch. 5); refresh it when
             // they stall or need damping.
-            refresh = held || t < 1.0 || largest > 0.25 * previous;
+            refresh = held || t < 1.0 || largest > 0.25 * previous || largest <= options.tolerance;
             previous = largest;
         }
         let residual = steps.last().copied().unwrap_or(f64::INFINITY);
@@ -1436,6 +1696,7 @@ impl Estimator {
             let h = r.factor * r.form.value(&local, Some(&mut grad));
             let (z, s) = (values.z[k], values.sigma[k]);
             let e = residual(&r.form, z, h);
+            table.held_out.push(!values.on[k] && !z.is_nan());
             table.id.push(model.measurements.get(index).map_or(0, Measurement::id));
             table.quantity.push(quantity);
             table.terminal.push(terminal);
@@ -1445,7 +1706,7 @@ impl Estimator {
             table.residual.push(e * unit);
             table.normalized.push(f64::NAN);
         }
-        let measured_rows = self.rows.len();
+        let measured_rows = values.on.iter().filter(|&&on| on).count();
         let unknowns = self.n - 2 * free;
         Outcome {
             case: estimated,
@@ -1487,6 +1748,10 @@ impl Gain {
         let mut columns = Vec::new();
         for (k, r) in est.rows.iter().enumerate() {
             let Origin::Measured { unit, .. } = r.origin else { continue };
+            if !self.values.on[k] {
+                columns.push((Vec::new(), 0.0, unit));
+                continue;
+            }
             let local: Vec<f64> = r.vars.iter().map(|&v| self.x[v]).collect();
             let mut grad = vec![0.0; local.len()];
             r.form.value(&local, Some(&mut grad));
@@ -1516,17 +1781,37 @@ impl Gain {
 
 /// The factorised Lagrangian system of a Gauss–Newton step: the block `LDLᵀ`, or the LU
 /// when refinement of the former does not converge.
+/// A factorised gain and the values it was factorised from.
+type Kept<'a> = (Solver<'a>, Vec<f64>);
+
 enum Solver<'a> {
     Ldlt(Ldlt<'a>),
     Lu(Factor<f64>),
 }
 
 impl Solver<'_> {
-    /// Solve in place; `kkt` are the values the solver was factorised from.
+    /// Solve a Gauss–Newton step in place, to the forcing term; `kkt` are the values the
+    /// solver was factorised from.
     fn solve(&mut self, b: &mut [f64], estimator: &Estimator, kkt: &[f64]) -> Result<(), Error> {
+        self.solve_to(b, estimator, kkt, FORCING)
+    }
+
+    /// Solve in place to a backward error of `1e-12` (no forcing term): for covariances,
+    /// whose entries are read, not iterated.
+    fn solve_exact(&mut self, b: &mut [f64], estimator: &Estimator, kkt: &[f64]) -> Result<(), Error> {
+        self.solve_to(b, estimator, kkt, 0.0)
+    }
+
+    fn solve_to(
+        &mut self,
+        b: &mut [f64],
+        estimator: &Estimator,
+        kkt: &[f64],
+        forcing: f64,
+    ) -> Result<(), Error> {
         if let Solver::Ldlt(ldlt) = self {
             let rhs = b.to_vec();
-            if ldlt.solve_vec(b, FORCING) {
+            if ldlt.solve_vec(b, forcing) {
                 return Ok(());
             }
             b.copy_from_slice(&rhs);

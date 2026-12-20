@@ -80,7 +80,8 @@ print(batch.appliances["q"][:, batch.appliances["id"] == 50])  # −1200, −180
 import gridflow
 
 measured = gridflow.example("measured")
-estimate = measured.estimate()  # taps=True also estimates unmetered transformer taps
+estimate = measured.estimate(held_out=[51])  # keep meter 51 out of the fit
+estimate.held_out  # its voltage error: count, mean_abs_v, rms_v, max_abs_v
 estimate.measurements  # residuals and normalized residuals
 estimate.bad_data(0.99)  # chi-square test and the worst reading; nothing is dropped
 
@@ -90,6 +91,9 @@ for start, part in measured.estimate_batch_chunks(readings, chunk_size=2):
     for k, objective in enumerate(part.objective):
         print(start + k, objective if ok[k] else part.error(k))
 ```
+
+Unmetered transformer taps, from one snapshot or once from a recorded series, are in the
+[estimation guide](https://hupe1980.github.io/gridflow/docs/estimation/#tap-positions).
 
 [Study guides](https://hupe1980.github.io/gridflow/docs/) cover short circuits,
 hosting capacity, operating envelopes, N-1 outages, sensitivities and simulation.

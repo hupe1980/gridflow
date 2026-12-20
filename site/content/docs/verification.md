@@ -75,6 +75,13 @@ exhaustive search, the fixed-tap estimate at all 25 combinations of positions wi
 `J`. The transformer model at a continuous position agrees with one rebuilt at the next step
 within 1e-12. With 3,333 transformers, 3,332 taps are recovered.
 
+Taps from a series are checked the same way: on the 30-transformer feeder with one meter
+behind each, 96 steps round every tap to its true position for two seeds, where single steps
+of the same series get fewer than nine in ten, and each tap's standard deviation is smaller
+than any single step's. On two transformers the series estimate matches the exhaustive
+search over all 25 combinations of the series objective; a one-step series equals the snapshot
+estimate within 1e-5 positions; every step equals the batch estimate at the estimated taps.
+
 ### Tap regulation
 
 Power Grid Model's automatic tap changing on MV/LV grids with a regulated distribution

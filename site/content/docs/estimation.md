@@ -1,10 +1,10 @@
 +++
 title = "State estimation"
-description = "Estimate voltages, loads and unmetered transformer taps of a distribution grid from smart-meter and feeder measurements, with observability and bad-data tests."
+description = "Estimate voltages, loads and unmetered transformer taps of a distribution grid from smart-meter series with gaps, checked against held-out meters, with observability and bad-data tests."
 weight = 45
 
 [extra]
-head_title = "State estimation for low-voltage grids"
+head_title = "State estimation and tap estimation for distribution grids"
 +++
 
 A **state estimate** finds the grid state that best fits the measurements: voltages,
@@ -68,11 +68,13 @@ voltage magnitude is estimated, and its angle is the reference.
 ## Tap positions
 
 MV/LV transformers rarely report their tap. A wrong tap shifts every voltage behind it by a
-step, often 2.5 %, more than any meter error. `Grid::estimate_taps` estimates the taps
+step, often 2.5 %, more than any meter error. An estimate with taps estimates them
 together with the state:
 
 ```rust
-let estimate = grid.estimate_taps(None, &Options::default())?;   // or Some(&[20, 21])
+use gridflow::{Estimation, TapSelection};
+let settings = Estimation::default().taps(TapSelection::All);   // or TapSelection::Only(vec![20, 21])
+let estimate = grid.estimate_with(&settings, &Options::default())?;
 let taps = estimate.taps();      // id, given, estimated, sigma, observable, at_limit, position
 ```
 
@@ -92,7 +94,8 @@ Two-winding transformers with an in-phase tap qualify. Phase shifters, zigzag wi
 transformers open on a side and transformers whose own power or current is measured do
 not: naming one is refused with the reason, and `None` skips them. On a synthetic feeder
 with 3,333 MV/LV transformers and smart meters at every LV node (1 V, 2 %), all but one tap
-round to the true position; the estimate takes 60 ms (a first estimate at given taps: 15 ms).
+round to the true position; the estimate takes about 70 ms (a first estimate at given taps:
+15 ms).
 
 ## Bad data
 
@@ -122,7 +125,7 @@ needs a voltage measured near it or its power; otherwise the error names the sou
 undetermined.
 
 `Grid::observability` answers the same question without estimating: the sources and the
-taps the measurements do not determine.
+taps the measurements do not determine (Rust takes the same `Estimation` settings).
 
 ```python
 grid.observability()          # {"sources": [], "taps": [21]}
@@ -144,9 +147,50 @@ result.objective           # J per step: flags steps with bad data
 
 For a phase-resolved sensor, use a third axis in model phase order. Give `value`
 and `q_var` the same number of phases. Voltage and current magnitudes must be
-nonnegative. Powers can have either sign. NaN keeps the grid's reading.
+nonnegative. Powers can have either sign. **NaN is a missing reading**: it drops out of
+that step's fit, as recorded data has gaps (a missing `q_var` drops only the reactive
+power). A metered load whose reading is missing falls back to its schedule. A step left
+without any voltage reading fails alone as `not_observable`; the other steps are estimated.
+`batch.estimate(k)` gives one step in full, as a single estimate gives it: its measurement
+table (a missing reading has `measured` NaN), degrees of freedom and bad-data test. It
+estimates that step again, so call it for the steps you inspect, not for every step.
 Rust uses `Batch::measurement(MeasurementProfile::new(id, values))` with
 `.terminal(t)` on the profile to address one phase.
+
+### Taps from a recorded series
+
+Off-load tap changers do not move for weeks, so a recorded series estimates each tap once
+from all its steps, while every step keeps its own state. A single step with one meter per
+transformer leaves the tap and the meter noise hard to tell apart; the steps add up:
+
+```rust
+let settings = Estimation::default().taps(TapSelection::All);
+let result = grid.estimate_batch_with(batch, &settings, &Options::default())?;
+let taps = result.estimated_taps();     // the columns of Estimate::taps, from every step
+let step = result.solution(0)?;         // each step at the rounded taps
+```
+
+```python
+result = grid.estimate_batch(updates, taps=True)
+result.estimated_taps.to_pandas()
+```
+
+```bash
+gridflow estimate feeder.json --profiles week.json --taps --table taps
+```
+
+The taps minimise the sum of all steps' objectives and their prior; each step's state is
+eliminated, so memory grows with the taps squared, not the steps (Mojumdar, Cano & Orcajo
+2021; Stieners, Numair & Vanin 2026). The steps are then estimated at the rounded taps. On a
+feeder of 30 transformers with one meter each, 96 steps recover every tap where single steps
+recover fewer than nine in ten, at about ten times the cost of a batch at given taps.
+
+More steps reduce noise, not ambiguity: without a voltage reading upstream of the
+transformers (or a known tap), a tap and the MV voltage trade off in every step, so the tap
+is unobservable and keeps its given position. A step that cannot be estimated refuses the
+series (`invalid`, one problem per step). Chunked estimates take no taps; stream the grid at
+the estimated taps instead: `grid.at_taps(result.estimated_taps())` (Python
+`grid.at_taps(result.estimated_taps)`).
 
 ### Find the largest mismatch
 
@@ -178,6 +222,36 @@ The example keeps the earliest tie and returns `None` if no step succeeds.
 Inspect individual residuals with a single estimate to investigate the cause.
 Rust callers can extract the original inputs with `batch.scenario(k)`, including
 the measurement profiles.
+
+## Compare with meters the estimate did not see
+
+A field comparison holds some meters out of the estimate and compares the estimate with
+what they measured. Held-out readings enter neither the fit, the tap estimate, `J`, the
+degrees of freedom nor the bad-data test; the measurement table reports them with
+`held_out`, and the summary gives the mean absolute, root-mean-square and largest error of
+the held-out voltage readings in volts, the metrics field studies report (Banaei et al.
+2026, [arXiv 2609.29315](https://arxiv.org/abs/2609.29315): 0.641 V mean absolute error on a
+real 50-node Danish low-voltage feeder).
+
+```python
+estimate = grid.estimate(held_out=[51, 52])
+estimate.held_out        # {"count": 1, "mean_abs_v": …, "rms_v": …, "max_abs_v": …}
+estimate.measurements.to_pandas().query("held_out")
+
+result = grid.estimate_batch(readings, held_out=[51, 52])
+result.held_out.to_pandas()          # count, mean_abs_v, rms_v, max_abs_v per step
+```
+
+```rust
+let settings = Estimation::default().held_out(vec![51, 52]);
+let errors = grid.estimate_with(&settings, &Options::default())?.held_out();
+println!("{} meters, {:.2} V mean absolute error", errors.count, errors.mean_abs_v);
+```
+
+The command line prints the summary with `gridflow estimate GRID --held-out 51,52 --table
+held-out`. Errors are on each reading's own reference: phase to neutral where the node has
+a neutral, else phase to earth. Hold out a different set of meters in turn to see how the
+error depends on which meters the estimate has. An id that is no measurement is refused.
 
 ## Accuracy
 
