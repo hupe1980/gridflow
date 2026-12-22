@@ -335,6 +335,11 @@ solved by sparse LU instead. The factorised system is kept while the steps shrin
 chord method; Kelley 1995, *Iterative Methods for Linear and Nonlinear Equations*, ch. 5),
 so most estimates factorise once. Convergence is the same test as for a power flow.
 
+A line-to-line reading is the magnitude (or angle) of `u_t − u_t'`, `t'` the phase after `t`; with
+one conductor per node that is `(1 − a²)·u_a`, a = 1∠120°. Like a phase voltage it is a linear
+form of the unknowns under a magnitude, so its row of the Jacobian has the same formula (Abur &
+Gómez Expósito 2004, ch. 2).
+
 The normalized residual of measurement `i` is `r_i/√Ω_ii`, with `Ω = R − H·E·Hᵀ` and `E`
 the state block of the inverse Lagrangian matrix (Handschin, Schweppe, Kohlas & Fiechter
 1975, IEEE TPAS 94(2); Abur & Gómez Expósito 2004, ch. 5). It is computed when first asked

@@ -352,10 +352,10 @@ class Estimate:
 
     @property
     def measurements(self) -> Table:
-        """id, quantity (u, angle, p, q, i), terminal ("" for balanced or total), measured,
-        estimated, sigma, residual, normalized (NaN for a critical or held-out measurement) and
-        held_out; SI units. A normalized residual above about 3 points to a bad measurement. A
-        reading missing in a batch step has measured NaN."""
+        """id, quantity (u, u_ll line to line, angle, p, q, i), terminal ("" for balanced or
+        total), measured, estimated, sigma, residual, normalized (NaN for a critical or held-out
+        measurement) and held_out; SI units. A normalized residual above about 3 points to a bad
+        measurement. A reading missing in a batch step has measured NaN."""
         return Table._from_native(self._native.measurements())
 
     @property

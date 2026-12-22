@@ -524,6 +524,7 @@ fn sensor(row: &Row<'_>, out: &mut Vec<Measurement>) -> Result<(), Error> {
                     id,
                     node: object,
                     terminal: t,
+                    connection: Connection::Wye,
                     u: Volts(required(u, "u_measured")? * scale),
                     sigma: Volts(sigma),
                     angle_rad: angle,

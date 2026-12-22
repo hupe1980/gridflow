@@ -22,11 +22,11 @@ libm = "0.2"
 num-complex = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-# CGMES import (feature `cim`, on by default).
+# CGMES import (feature `cim`).
 cim-kit = { version = "0.6", optional = true, default-features = false, features = ["cgmes2", "cgmes3"] }
 
 [features]
-default = ["cim"]
+default = []
 # Read CGMES (IEC CIM) models: `Grid::from_cgmes`.
 cim = ["dep:cim-kit"]
 
@@ -62,4 +62,4 @@ must_use_candidate = "allow"
 members = ["python"]
 
 [workspace.package]
-version = "0.20.0"
+version = "0.21.0"

@@ -43,7 +43,7 @@ use crate::error::{Attempt, Error, NotConverged, Problem, SolveMethod, StopReaso
 use crate::ldlt::{Ldlt, Slots, Symmetric};
 use crate::lu::{Factor, Pattern};
 use crate::math;
-use crate::model::{ElementKind, Id, Measurement, Model, Side, Terminal};
+use crate::model::{Connection, ElementKind, Id, Measurement, Model, Side, Terminal};
 use crate::network::{self, IdMap, Mode, Network, Pin, Port, S_BASE, Topology};
 use crate::results::Solution;
 use crate::solve::{Case, Options, Prepared, load_current, pin_voltage};
@@ -55,8 +55,10 @@ use std::sync::{Arc, OnceLock};
 /// What a row of the measurement table measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Quantity {
-    /// Voltage magnitude (V).
+    /// Voltage magnitude, phase to neutral or to earth (V).
     U,
+    /// Voltage magnitude line to line, from the row's phase to the next (V).
+    Ull,
     /// Voltage angle (rad).
     Angle,
     /// Active power (W).
@@ -68,11 +70,17 @@ pub enum Quantity {
 }
 
 impl Quantity {
-    /// `u`, `angle`, `p`, `q` or `i`.
+    /// Whether it is a voltage magnitude, on either reference.
+    pub(crate) const fn is_voltage(self) -> bool {
+        matches!(self, Quantity::U | Quantity::Ull)
+    }
+
+    /// `u`, `u_ll`, `angle`, `p`, `q` or `i`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Quantity::U => "u",
+            Quantity::Ull => "u_ll",
             Quantity::Angle => "angle",
             Quantity::P => "p",
             Quantity::Q => "q",
@@ -275,9 +283,7 @@ impl Default for HeldOutErrors {
 impl HeldOutErrors {
     pub(crate) fn of(table: &MeasurementTable) -> HeldOutErrors {
         let errors: Vec<f64> = (0..table.len())
-            .filter(|&k| {
-                table.held_out[k] && table.quantity[k] == Quantity::U && table.residual[k].is_finite()
-            })
+            .filter(|&k| table.held_out[k] && table.quantity[k].is_voltage() && table.residual[k].is_finite())
             .map(|k| table.residual[k].abs())
             .collect();
         if errors.is_empty() {
@@ -679,7 +685,7 @@ impl Estimator {
         let mut voltage_measured = false;
         for (index, m) in model.measurements.iter().enumerate() {
             match *m {
-                Measurement::Voltage { node, terminal, angle_rad, .. } => {
+                Measurement::Voltage { node, terminal, connection, angle_rad, .. } => {
                     let node_rows: Vec<_> = rows_of
                         .get(&node)
                         .map_or(&[][..], Vec::as_slice)
@@ -706,21 +712,34 @@ impl Estimator {
                             .filter(|t| t.phase_index().is_some())
                             .collect(),
                     };
-                    for t in phases {
-                        let pin = if symmetric {
-                            node_rows.first().map_or(Pin::Open, |r| r.pin)
+                    let of = |t: Terminal| {
+                        let row = if symmetric {
+                            node_rows.first()
                         } else {
-                            node_rows.iter().find(|r| r.terminal == t).map_or(Pin::Open, |r| r.pin)
+                            node_rows.iter().find(|r| r.terminal == t)
                         };
-                        let mut a = layout.pin(pin);
-                        a.extend(neutral.iter().map(|&(v, c)| (v, -c)));
+                        layout.pin(row.map_or(Pin::Open, |r| r.pin))
+                    };
+                    let line = connection == Connection::Delta;
+                    for t in phases {
+                        // Line to line: u_t − u_next, symmetric (1 − a²)·u_a with a = 1∠120°.
+                        let mut a = of(t);
+                        if !line {
+                            a.extend(neutral.iter().map(|&(v, c)| (v, -c)));
+                        } else if symmetric {
+                            for (_, c) in &mut a {
+                                *c *= C::new(1.5, 0.5 * 3f64.sqrt());
+                            }
+                        } else if let Some(next) = t.next_phase() {
+                            a.extend(of(next).into_iter().map(|(v, c)| (v, -c)));
+                        }
                         let shown = terminal.map(|_| t).or((!symmetric).then_some(t));
                         rows.push((
                             Form::Magnitude(a.clone()),
                             1.0,
                             Origin::Measured {
                                 index,
-                                quantity: Quantity::U,
+                                quantity: if line { Quantity::Ull } else { Quantity::U },
                                 terminal: shown,
                                 unit: base,
                                 shift: 0.0,
@@ -1058,7 +1077,9 @@ impl Estimator {
                     let pick = |own: f64, o: Reading| o.unwrap_or(own);
                     fit = !held_out.get(index).copied().unwrap_or(false);
                     let (v, s) = match (*m, quantity) {
-                        (Measurement::Voltage { u, sigma, .. }, Quantity::U) => (pick(u.0, over), sigma.0),
+                        (Measurement::Voltage { u, sigma, .. }, Quantity::U | Quantity::Ull) => {
+                            (pick(u.0, over), sigma.0)
+                        }
                         (Measurement::Voltage { u, sigma, angle_rad, .. }, _) => {
                             let u = pick(u.0, over);
                             let angle =
@@ -1101,11 +1122,9 @@ impl Estimator {
     /// Whether some energized node's voltage magnitude is in the fit of `values`.
     fn voltage_in_fit(&self, values: &Values) -> bool {
         self.voltage_measured
-            && self
-                .rows
-                .iter()
-                .zip(&values.on)
-                .any(|(r, &on)| on && matches!(r.origin, Origin::Measured { quantity: Quantity::U, .. }))
+            && self.rows.iter().zip(&values.on).any(|(r, &on)| {
+                on && matches!(r.origin, Origin::Measured { quantity, .. } if quantity.is_voltage())
+            })
     }
 
     /// The right-hand side `[HᵀW·r; −α·C·x]` at `x` and, when `kkt` is given, the KKT values

@@ -13,7 +13,7 @@ neutral. Estimate grid state, calculate fault currents and test hosting capacity
 **[Documentation](https://hupe1980.github.io/gridflow/) · [API reference](https://docs.rs/gridflow) · [Python package](https://pypi.org/project/gridflow/)**
 
 ```sh
-cargo add gridflow      # Rust
+cargo add gridflow      # Rust; with CGMES models: cargo add gridflow --features cim
 pip install gridflow    # Python 3.11+
 ```
 
@@ -59,7 +59,7 @@ do in the street.
 | [Tap regulation](https://hupe1980.github.io/gridflow/docs/regulation/) | on-load tap changers with line-drop compensation and cascades |
 | [Batches](https://hupe1980.github.io/gridflow/docs/batches/) | a year of profiles, switching states or cable types, all at once or in bounded chunks |
 | [Simulation over time](https://hupe1980.github.io/gridflow/docs/simulation/) | your own control between steps; tap delays, batteries, transformer ageing after IEC 60076-7 |
-| [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/) | weighted least squares from smart-meter and feeder measurements; unmetered transformer taps from a snapshot or a recorded series, missing readings, held-out meters, observability and bad-data tests |
+| [State estimation](https://hupe1980.github.io/gridflow/docs/estimation/) | weighted least squares from smart-meter and feeder measurements, phase to neutral or line to line; unmetered transformer taps from a snapshot or a recorded series, missing readings, held-out meters, observability and bad-data tests |
 | [Short circuit](https://hupe1980.github.io/gridflow/docs/short-circuit/) | IEC 60909 currents at every node for every fault type, with inverters and machines |
 | [Hosting capacity](https://hupe1980.github.io/gridflow/docs/hosting-capacity/) | the largest PV system, heat pump or charging point per node |
 | [Operating envelopes](https://hupe1980.github.io/gridflow/docs/envelopes/) | import and export limits of flexible connections per forecast step |
@@ -70,27 +70,10 @@ do in the street.
 | [CGMES](https://hupe1980.github.io/gridflow/docs/cgmes/) | CGMES 2.4.15 and 3.0 models (IEC 61970 CIM/XML) with the specification's transformer and phase-shifter equivalents, also with the equipment profile only |
 | [Command line](https://hupe1980.github.io/gridflow/docs/cli/) | every study on a grid file, as a table, CSV or JSON |
 
-## Model solar growth
+## Long series
 
-Vary inverter ratings in one batch with `Profile::new(50).sn_va(vec![4000., f64::NAN, 10000.])`
-or Python’s `generators.sn_va`. The middle scenario uses the grid rating.
-VDE Q(U) scales its reactive limit with the rating unless you set `q_max_var`.
-See [inverter profiles](https://hupe1980.github.io/gridflow/docs/batches/#vary-inverter-ratings).
-
-## Read scenarios in chunks
-
-Read one part at a time with `Grid::solve_batch_chunks` in Rust or `grid.solve_batch_chunks` in Python.
-Each part retains the normal tables and errors. Add its starting offset to local indices to find
-the original scenario. The input profiles stay in memory. For voltage studies,
-`part.voltages()` in both languages reads just the node and terminal keys,
-phase-to-neutral magnitudes and supply flags. For thermal studies,
-`part.loadings()` reads branch IDs, kinds and fractions of rating without building
-the full flow tables. Check `part.ok` for failures and skip missing ratings.
-
-For a series of meter readings, use `Grid::estimate_batch_chunks` or
-`grid.estimate_batch_chunks`. Each part has an objective per successful estimate.
-The [time-series guide](https://hupe1980.github.io/gridflow/docs/estimation/#time-series)
-shows how to find the step with the largest mismatch.
+Solve a year in chunks that each keep the normal tables and errors, and read only what the study
+needs: `part.voltages()` for voltages, `part.loadings()` for branch loading.
 
 ```python
 import gridflow
@@ -99,13 +82,11 @@ grid = gridflow.example()
 updates = {"branches": {"id": [30], "status": [[1], [0], [1]]}}
 for start, part in grid.solve_batch_chunks(updates, chunk_size=2):
     print(start, part.ok, part.voltages()["energized"])
-
-limits = grid.envelopes(updates, nodes=[3])
-assert limits["import_limit"][1] == "unsupplied"
 ```
 
-A disconnected selection gets zero common import and export. A failed base solve reports
-`not_converged`. The two directions test equal simultaneous dispatch at every selected connection.
+The [batch guide](https://hupe1980.github.io/gridflow/docs/batches/) covers profiles, inverter ratings
+per scenario and switching states; [time series](https://hupe1980.github.io/gridflow/docs/estimation/#time-series)
+of meter readings work the same way with `estimate_batch_chunks`.
 
 ## Status
 
@@ -131,6 +112,9 @@ What the [verification guide](https://hupe1980.github.io/gridflow/docs/verificat
   with smart meters and matches an exhaustive search over all 25 positions of two
   transformers; from a series of 96 steps with one meter per transformer it recovers all 30
   taps of a feeder where single steps recover fewer than nine in ten.
+- On a recorded feeder, a week of the SoCal 28-Bus dataset (five 2.4/0.48 kV transformers), taps
+  estimated from two days bring the voltage error at held-out meters over the other five days
+  from 6.24 V to 0.96 V (0.35 % of 277 V).
 - 180 operating points of generated weak, meshed, inverter-heavy low-voltage grids either
   converge or stop as `unsolvable` near the collapse point, naming the terminal.
 - The same bits on Linux, macOS, Windows and WebAssembly for any number of threads. The Rust
@@ -138,10 +122,9 @@ What the [verification guide](https://hupe1980.github.io/gridflow/docs/verificat
 
 What is not shown:
 
-- Grids exported by distribution system operators: the stress corpus and the tap-estimation
-  grids are synthetic.
-- Comparison with field measurements of a real feeder (held-out meters give the comparison
-  for any data set).
+- Grids exported by distribution system operators: the stress corpus is synthetic.
+- Field measurements of more than one feeder, or of a low-voltage network with households. The
+  recorded feeder's true tap positions are unknown.
 - Unbalanced results against pandapower's three-phase power flow; unbalanced grids are compared
   with Power Grid Model and OpenDSS.
 - CGMES models with HVDC, several units at different nodes regulating one node, or controllers

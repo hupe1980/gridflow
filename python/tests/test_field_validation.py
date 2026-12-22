@@ -203,3 +203,21 @@ def test_the_command_line_estimates_taps_from_a_series(
     assert main([*args, "--table", "steps"]) == 0
     rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out)))
     assert len(rows) == 24
+
+
+def test_a_line_to_line_meter_is_batched_and_held_out() -> None:
+    model = json.loads(gridflow.example("measured").to_json())
+    sensor = {"kind": "voltage", "node": 3, "connection": "delta", "u_v": 380, "sigma_v": 1}
+    model["measurements"] += [{**sensor, "id": 60, "terminal": t} for t in "abc"]
+    grid = gridflow.Grid.from_json(json.dumps(model))
+    readings = np.array([[[381.0, 382.0, 383.0]], [[381.0, np.nan, 383.0]]])
+    batch = grid.estimate_batch({"measurements": {"id": [60], "value": readings}}, held_out=[60])
+    assert batch.held_out["count"].tolist() == [3, 2]
+    table = batch.estimate(0).measurements
+    rows = np.flatnonzero(table["id"] == 60)
+    assert [table["quantity"][k] for k in rows] == ["u_ll"] * 3
+    assert table["measured"][rows].tolist() == [381.0, 382.0, 383.0]
+    u = batch.solution(0)
+    a, b = u.voltage(3, "a"), u.voltage(3, "b")
+    assert a is not None and b is not None
+    assert abs(table["estimated"][rows[0]] - abs(a - b)) < 1e-6

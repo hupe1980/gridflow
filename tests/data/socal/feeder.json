@@ -1,0 +1,73 @@
+{"frequency_hz": 60.0,
+"nodes": [
+  {"id": 1034, "u_rated_v": 2400},
+  {"id": 1068, "u_rated_v": 2400},
+  {"id": 1069, "u_rated_v": 480},
+  {"id": 1081, "u_rated_v": 2400},
+  {"id": 1082, "u_rated_v": 480},
+  {"id": 1093, "u_rated_v": 2400},
+  {"id": 1097, "u_rated_v": 480},
+  {"id": 1105, "u_rated_v": 2400},
+  {"id": 1106, "u_rated_v": 480},
+  {"id": 1117, "u_rated_v": 2400},
+  {"id": 1118, "u_rated_v": 480}
+],
+"sources": [
+  {"id": 1, "node": 1034}
+],
+"lines": [
+  {"id": 30, "from": 1034, "to": 1117, "length_m": 21.336, "sequence": {"r1_ohm": 0.001946, "x1_ohm": 0.00177077, "r0_ohm": 0.005838, "x0_ohm": 0.0053123}},
+  {"id": 31, "from": 1034, "to": 1081, "length_m": 283.464, "sequence": {"r1_ohm": 0.012927, "x1_ohm": 0.011763, "r0_ohm": 0.038781, "x0_ohm": 0.0352889}},
+  {"id": 32, "from": 1081, "to": 1068, "length_m": 149.352, "sequence": {"r1_ohm": 0.013622, "x1_ohm": 0.0123954, "r0_ohm": 0.040866, "x0_ohm": 0.0371861}},
+  {"id": 33, "from": 1081, "to": 1105, "length_m": 128.016, "sequence": {"r1_ohm": 0.005838, "x1_ohm": 0.0053123, "r0_ohm": 0.017514, "x0_ohm": 0.0159369}},
+  {"id": 34, "from": 1081, "to": 1093, "length_m": 106.68, "sequence": {"r1_ohm": 0.004865, "x1_ohm": 0.00442692, "r0_ohm": 0.014595, "x0_ohm": 0.0132808}}
+],
+"transformers": [
+  {"id": 103, "from": 1105, "to": 1106, "u1_v": 2400.0, "u2_v": 480.0, "sn_va": 1000000, "uk": 0.065, "pk_w": 5183.44, "winding_from": "d", "winding_to": "yn", "clock": 1, "tap": {"side": "from", "pos": 0, "min": -2, "max": 2, "size_v": 60.0}},
+  {"id": 107, "from": 1117, "to": 1118, "u1_v": 2460.0, "u2_v": 480.0, "sn_va": 1500000, "uk": 0.0588, "pk_w": 7033.53, "winding_from": "d", "winding_to": "yn", "clock": 1, "tap": {"side": "from", "pos": 0, "min": -2, "max": 2, "size_v": 61.5}},
+  {"id": 109, "from": 1081, "to": 1082, "u1_v": 2400.0, "u2_v": 480.0, "sn_va": 1000000, "uk": 0.0574, "pk_w": 4577.38, "winding_from": "d", "winding_to": "yn", "clock": 1, "tap": {"side": "from", "pos": 0, "min": -2, "max": 2, "size_v": 60.0}},
+  {"id": 111, "from": 1068, "to": 1069, "u1_v": 2400.0, "u2_v": 480.0, "sn_va": 1500000, "uk": 0.0547, "pk_w": 6543.1, "winding_from": "d", "winding_to": "yn", "clock": 1, "tap": {"side": "from", "pos": 0, "min": -2, "max": 2, "size_v": 60.0}},
+  {"id": 113, "from": 1093, "to": 1097, "u1_v": 2400.0, "u2_v": 480.0, "sn_va": 750000, "uk": 0.0546, "pk_w": 3265.57, "winding_from": "d", "winding_to": "yn", "clock": 1, "tap": {"side": "from", "pos": 0, "min": -2, "max": 2, "size_v": 60.0}}
+],
+"loads": [
+  {"id": 203, "node": 1106, "p_w": 333333, "q_var": 0},
+  {"id": 207, "node": 1118, "p_w": 500000, "q_var": 0},
+  {"id": 209, "node": 1082, "p_w": 333333, "q_var": 0},
+  {"id": 211, "node": 1069, "p_w": 500000, "q_var": 0},
+  {"id": 213, "node": 1097, "p_w": 250000, "q_var": 0}
+],
+"measurements": [
+  {"kind": "voltage", "id": 50, "node": 1034, "terminal": "a", "connection": "delta", "u_v": 2400, "sigma_v": 12.0},
+  {"kind": "voltage", "id": 50, "node": 1034, "terminal": "b", "connection": "delta", "u_v": 2400, "sigma_v": 12.0},
+  {"kind": "voltage", "id": 50, "node": 1034, "terminal": "c", "connection": "delta", "u_v": 2400, "sigma_v": 12.0},
+  {"kind": "voltage", "id": 503, "node": 1106, "terminal": "a", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 403, "element": 203, "terminal": "a", "p_w": 111111, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 503, "node": 1106, "terminal": "b", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 403, "element": 203, "terminal": "b", "p_w": 111111, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 503, "node": 1106, "terminal": "c", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 403, "element": 203, "terminal": "c", "p_w": 111111, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 507, "node": 1118, "terminal": "a", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 407, "element": 207, "terminal": "a", "p_w": 166667, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 507, "node": 1118, "terminal": "b", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 407, "element": 207, "terminal": "b", "p_w": 166667, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 507, "node": 1118, "terminal": "c", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 407, "element": 207, "terminal": "c", "p_w": 166667, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 509, "node": 1082, "terminal": "a", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 409, "element": 209, "terminal": "a", "p_w": 111111, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 509, "node": 1082, "terminal": "b", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 409, "element": 209, "terminal": "b", "p_w": 111111, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 509, "node": 1082, "terminal": "c", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 409, "element": 209, "terminal": "c", "p_w": 111111, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 511, "node": 1069, "terminal": "a", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 411, "element": 211, "terminal": "a", "p_w": 166667, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 511, "node": 1069, "terminal": "b", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 411, "element": 211, "terminal": "b", "p_w": 166667, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 511, "node": 1069, "terminal": "c", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 411, "element": 211, "terminal": "c", "p_w": 166667, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 513, "node": 1097, "terminal": "a", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 413, "element": 213, "terminal": "a", "p_w": 83333, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 513, "node": 1097, "terminal": "b", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 413, "element": 213, "terminal": "b", "p_w": 83333, "q_var": 0, "sigma_w": 1000},
+  {"kind": "voltage", "id": 513, "node": 1097, "terminal": "c", "u_v": 277, "sigma_v": 1.385},
+  {"kind": "power", "id": 413, "element": 213, "terminal": "c", "p_w": 83333, "q_var": 0, "sigma_w": 1000}
+]}

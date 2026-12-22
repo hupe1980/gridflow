@@ -1,6 +1,6 @@
 +++
 title = "State estimation"
-description = "Estimate voltages, loads and unmetered transformer taps of a distribution grid from smart-meter series with gaps, checked against held-out meters, with observability and bad-data tests."
+description = "Estimate voltages, flows and transformer taps from smart meters and line-to-line readings, find bad data and check the estimate against held-out meters."
 weight = 45
 
 [extra]
@@ -33,6 +33,24 @@ standard deviation `sigma_*`:
 | `voltage` | magnitude, optionally the angle (`angle_rad`, a phasor measurement unit) | a node |
 | `power` | active and optionally reactive power | a load, generator, source, shunt, or a side of a line or transformer |
 | `current` | magnitude | a load, generator, or a side of a line or transformer |
+
+### Line-to-line voltages
+
+Voltage transformers in medium-voltage networks are often connected between two phases, and
+control rooms quote line-to-line values. Give such a reading as it is, with
+`"connection": "delta"`:
+
+```json
+{"kind": "voltage", "id": 54, "node": 1, "connection": "delta", "u_v": 10230, "sigma_v": 50}
+{"kind": "voltage", "id": 55, "node": 1, "connection": "delta", "terminal": "a", "u_v": 10230, "sigma_v": 50}
+```
+
+The first holds between every two phases and keeps a balanced estimate symmetric; the second is
+the voltage from a to b (`b`: b–c, `c`: c–a). Batches, missing readings, held-out meters and tap
+estimation take it like any other voltage. Its rows in the measurement table have the quantity
+`u_ll`. In Rust: `Measurement::line_voltage(54, 1, kv(10.23), v(50.0))`.
+
+### Phases
 
 Without `terminal`, a voltage or current is the same on every phase and a power is the
 total. With `terminal` it is one phase, so a smart meter on phase b is
@@ -92,7 +110,9 @@ estimated past its range stops at the limit with `at_limit`.
 
 Two-winding transformers with an in-phase tap qualify. Phase shifters, zigzag windings,
 transformers open on a side and transformers whose own power or current is measured do
-not: naming one is refused with the reason, and `None` skips them. On a synthetic feeder
+not: naming one is refused with the reason, and `None` skips them. On a
+[recorded feeder](@/docs/verification.md#against-a-recorded-feeder), estimated taps cut the error
+at held-out meters to about a sixth. On a synthetic feeder
 with 3,333 MV/LV transformers and smart meters at every LV node (1 V, 2 %), all but one tap
 round to the true position; the estimate takes about 70 ms (a first estimate at given taps:
 15 ms).
@@ -249,8 +269,8 @@ println!("{} meters, {:.2} V mean absolute error", errors.count, errors.mean_abs
 ```
 
 The command line prints the summary with `gridflow estimate GRID --held-out 51,52 --table
-held-out`. Errors are on each reading's own reference: phase to neutral where the node has
-a neutral, else phase to earth. Hold out a different set of meters in turn to see how the
+held-out`. Errors are on each reading's own reference: line to line for a `delta` reading,
+otherwise phase to neutral where the node has a neutral, else phase to earth. Hold out a different set of meters in turn to see how the
 error depends on which meters the estimate has. An id that is no measurement is refused.
 
 ## Accuracy

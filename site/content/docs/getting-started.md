@@ -25,6 +25,9 @@ at node 3 is **0.9551 pu**.
 cargo add gridflow
 ```
 
+[CGMES models](@/docs/cgmes.md) need the feature `cim` (`cargo add gridflow --features cim`);
+every other format is read by default.
+
 ```rust
 use gridflow::{Grid, Options, Terminal};
 

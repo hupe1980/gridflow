@@ -231,13 +231,30 @@ over the phases, or one value per phase connection.
 |---|---|---|---|
 | `node` | | required | |
 | `p_w`, `q_var` | W, var | 0 | a number (total) or a list (per phase connection) |
-| `phases` | | all phases of the node | `["a"]` is single-phase |
+| `phases` | | all phases of the node | `["a"]` is single-phase; the [order](#turn-a-house-connection) is the wiring |
 | `connection` | | `wye` | `wye`: phase to neutral (to earth without a neutral); `delta`: phase to phase |
 | `model` | | `power` | `power`, `current` or `impedance` (power ∝ voltage⁰, ¹, ²) |
 | `status` | | `true` | |
 
 A delta element over two phases is one connection between them; over three phases it is
 a–b, b–c, c–a.
+
+### Turn a house connection
+
+`phases` is an ordered list and says how the element is wired: value k of a per-phase `p_w` or
+`q_var` belongs to entry k, in wye that phase to neutral, in delta that phase to the next entry.
+To move a house one phase on (a→b, b→c, c→a), change the list and nothing else:
+
+```json
+{"id": 44, "node": 7, "phases": ["a", "b", "c"], "p_w": [3000, 500, 200]}
+{"id": 44, "node": 7, "phases": ["b", "c", "a"], "p_w": [3000, 500, 200]}
+```
+
+The 3 kW now load phase b. The result is the same as permuting the powers by hand, and per-phase
+values of a [batch](@/docs/batches.md) follow the list too, so one profile serves every wiring.
+`["c", "a", "b"]` turns it the other way. Swapping only two phases, such as `["b", "a", "c"]`,
+reverses the phase sequence at the connection, which a rotating machine would notice. In Rust:
+`load.on(&[Terminal::B, Terminal::C, Terminal::A])`.
 
 ### Grid-code control
 
@@ -411,6 +428,7 @@ Measured values for [state estimation](@/docs/estimation.md); a power flow ignor
 | `element` | | required for `power`, `current` | a load, generator, source, shunt (power only), line or transformer |
 | `side` | | required on a branch | `from` or `to` |
 | `terminal` | | none | a phase (or `n` for a current); none: every phase alike, or the total power |
+| `connection` | | `wye` | of a voltage: `wye` is phase to neutral (to earth without one); `delta` is line to line, `terminal` `a` for a–b, `b` for b–c, `c` for c–a |
 | `u_v`, `sigma_v` | V | required | voltage magnitude and its standard deviation |
 | `angle_rad` | rad | none | voltage angle (a phasor measurement unit) |
 | `p_w`, `sigma_w` | W | required | active power and its standard deviation |

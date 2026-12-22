@@ -1,6 +1,6 @@
 +++
 title = "CGMES models"
-description = "Open CGMES 2.4.15 and 3.0 models (IEC 61970 CIM/XML), equipment-only ones included, in Rust, Python or from the command line, with the transformer and phase-shifter equivalents of the CGMES specification."
+description = "Read CGMES 2.4.15 and 3.0 models (CIM/XML) in Rust, Python and on the command line, also equipment-only ones, with every assumption listed."
 weight = 59
 
 [extra]
@@ -31,8 +31,9 @@ let grid = gridflow::Grid::from_cgmes(&[&eq, &ssh, &tp])?;
 gridflow solve MiniGrid/ --table nodes
 ```
 
-In Rust, CGMES reading is the `cim` feature, on by default; `default-features = false`
-leaves it and its CIM dependency out.
+In Rust, CGMES reading is the feature `cim`: `cargo add gridflow --features cim`. It is off by
+default, so other builds carry no XML parser. The Python package and the command line include
+it.
 
 Give every document of the model together: equipment (EQ), steady-state hypothesis (SSH),
 topology (TP) for a bus-branch model and, for CGMES 2.4.15, the boundary set (EQ_BD, TP_BD).

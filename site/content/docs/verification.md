@@ -1,6 +1,6 @@
 +++
 title = "Verification and performance"
-description = "How gridflow agrees with Power Grid Model, pandapower, OpenDSS, MATPOWER and the ENTSO-E CGMES models, and its timings and peak memory."
+description = "gridflow against Power Grid Model, pandapower, OpenDSS, MATPOWER, CGMES models and a recorded feeder, with timings and peak memory."
 weight = 60
 
 [extra]
@@ -392,6 +392,53 @@ overload of the second example the exact hot spot is up to 3.7 K below the table
 of life 7867 min instead of 8851 min. With finer differences the annex's method approaches
 gridflow's result within 0.01 K.
 
+## Against a recorded feeder
+
+A week of real measurements, 14 to 21 November 2024, from the SoCal 28-Bus dataset (Xie, Werner,
+Chen, Le, Ortega & Low, [arXiv 2504.06588](https://arxiv.org/abs/2504.06588),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The part used is a 2.4 kV bus feeding
+five 2.4/0.48 kV service transformers over cables of up to 430 m, with a meter at the bus and one
+behind each transformer. The dataset's operators do not know the transformers' true taps.
+
+Taps are estimated once from the first two days (192 steps of 15 minutes). Then the other five
+days are estimated with service meters' voltages held out, and the estimate is compared with what
+those meters read: 476 steps, 7,140 phase voltages at 277 V.
+
+| Held out on days 3 to 7 | Taps | Mean absolute | RMS | Largest |
+|---|---|---|---|---|
+| all five service meters | nominal | 6.24 V | 7.81 V | 16.12 V |
+| all five service meters | estimated | **0.96 V** (0.35 %) | 1.12 V | 4.18 V |
+| one at a time | nominal | 6.47 V | 7.12 V | 12.38 V |
+| one at a time | estimated | **0.79 V** (0.29 %) | 0.93 V | 2.03 V |
+
+| Transformer | Estimated tap | Rounded |
+|---|---|---|
+| `tr_125` | 0.24 | 0 |
+| `tr_127` | −1.06 | −1 |
+| `tr_121` | 0.17 | 0 |
+| `tr_119` | −0.97 | −1 |
+| `tr_123` | −1.88 | −2 |
+
+Positions are in steps of 2.5 %, standard deviation 0.012 or less. Estimating them from the other
+five days instead gives the same to within 0.01 of a step. They are estimates without a known
+truth; what supports them is that agreement and the error at meters the fit did not see.
+
+How to read the errors:
+
+- Held-out meters lose their voltage only. Their powers stay in the fit, so this shows the
+  voltage model and the taps, not a forecast of unmetered loads.
+- The dataset bounds its sensors' error at 0.5 %, 1.4 V at this level: mean and RMS errors
+  at the estimated taps lie within it.
+- Banaei et al. 2026 ([arXiv 2609.29315](https://arxiv.org/abs/2609.29315)) report 0.641 V on one
+  day, and 0.807 to 0.867 V on three others, at three held-out meters of a 50-node 400 V feeder
+  with forecast loads. Feeder, voltage level and metering differ, so the figures do not rank the
+  methods.
+
+Conductors, lengths, nameplates and the vector group come from the dataset. Assumed, because it does
+not give them: tap ranges of ±2 × 2.5 %, X/R = 12.5 and no no-load losses in the transformers, and
+cables that touch. `tests/socal.rs` asserts every figure here from the 15-minute means in
+`tests/data/socal`; `oracle/socal.py` rebuilds those from the dataset's public sample.
+
 ## Built-in checks
 
 - Compare two-node solutions with closed-form answers and check power balance
@@ -508,6 +555,7 @@ network assembly and ordering. Calls on the same grid reuse that work.
 just oracle         # regenerate tests/data (Power Grid Model, OpenDSS, pandapower), check its networks and SimBench
 cargo test          # compare
 just python         # compare the pandapower interface
+uv run --project oracle python oracle/socal.py  # rebuild and evaluate the recorded feeder (350 MB)
 just bench --estimates # compare matched estimates at two metering densities
 just bench --loadings  # compare full and projected branch output locally
 just bench --quick  # short smoke test, temporary report

@@ -52,6 +52,16 @@ impl Terminal {
             Terminal::N => None,
         }
     }
+
+    /// The phase after this one: a, b, c, a; `None` for the neutral.
+    pub(crate) const fn next_phase(self) -> Option<Terminal> {
+        match self {
+            Terminal::A => Some(Terminal::B),
+            Terminal::B => Some(Terminal::C),
+            Terminal::C => Some(Terminal::A),
+            Terminal::N => None,
+        }
+    }
 }
 
 impl core::fmt::Display for Terminal {
@@ -204,10 +214,11 @@ impl Model {
 
 /// A measured quantity for state estimation, with the standard deviation of its error.
 ///
-/// A voltage at a node with a neutral is phase to neutral, otherwise phase to earth. Without
-/// a terminal a voltage or current is balanced (the same value on every phase) and a power is
-/// the total over the phases. Powers have the sign of the result tables: consumed by loads
-/// and shunts, produced by generators and sources, into a branch at its side.
+/// A voltage is phase to neutral at a node with a neutral, otherwise phase to earth, or with
+/// [`Connection::Delta`] line to line. Without a terminal a voltage or current is balanced (the
+/// same value on every phase) and a power is the total over the phases. Powers have the sign of
+/// the result tables: consumed by loads and shunts, produced by generators and sources, into a
+/// branch at its side.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Measurement {
@@ -220,6 +231,11 @@ pub enum Measurement {
         /// A phase, or none for every phase.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         terminal: Option<Terminal>,
+        /// Wye (default): the phase to neutral, or to earth without one. Delta: line to line,
+        /// from the phase to the next one (a–b, b–c, c–a), as a voltage transformer between
+        /// two phases or a rated voltage gives it.
+        #[serde(default, skip_serializing_if = "Connection::is_wye")]
+        connection: Connection,
         /// Measured magnitude.
         #[serde(rename = "u_v")]
         u: Volts,
@@ -280,7 +296,30 @@ impl Measurement {
     /// A balanced voltage magnitude at a node.
     #[must_use]
     pub fn voltage(id: Id, node: Id, u: Volts, sigma: Volts) -> Measurement {
-        Measurement::Voltage { id, node, terminal: None, u, sigma, angle_rad: None }
+        Measurement::Voltage {
+            id,
+            node,
+            terminal: None,
+            connection: Connection::Wye,
+            u,
+            sigma,
+            angle_rad: None,
+        }
+    }
+
+    /// A line-to-line voltage magnitude at a node, the same between every two phases; with
+    /// `.terminal(t)` the one from phase `t` to the next (a–b, b–c, c–a).
+    #[must_use]
+    pub fn line_voltage(id: Id, node: Id, u: Volts, sigma: Volts) -> Measurement {
+        Measurement::Voltage {
+            id,
+            node,
+            terminal: None,
+            connection: Connection::Delta,
+            u,
+            sigma,
+            angle_rad: None,
+        }
     }
 
     /// The total active power of an element (add `.q(..)`, `.side(..)`, `.terminal(..)`).
@@ -1111,6 +1150,14 @@ pub enum Connection {
     Delta,
 }
 
+impl Connection {
+    /// Whether it is wye, the default.
+    #[must_use]
+    pub const fn is_wye(&self) -> bool {
+        matches!(self, Connection::Wye)
+    }
+}
+
 /// Voltage dependence of a load or generator (ZIP).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1124,7 +1171,8 @@ pub enum LoadModel {
     Impedance,
 }
 
-/// Power of a load or generator: a total split evenly over its phases, or one value per phase.
+/// Power of a load or generator: a total split evenly over its phases, or one value per phase
+/// connection, in the order of [`Load::phases`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, expecting = "p_w and q_var take a number (the total) or a list of numbers (one per phase)")]
 pub enum PowerSpec {
@@ -1165,7 +1213,10 @@ pub struct Load {
     /// Wye or delta (default wye).
     #[serde(default)]
     pub connection: Connection,
-    /// Phases it connects to (default all phases of its node); `["a"]` is single-phase.
+    /// Phases it connects to (default all phases of its node); `["a"]` is single-phase. The
+    /// order is the wiring: value k of a per-phase power, here and in batch profiles, belongs
+    /// to entry k (wye: that phase to neutral; delta: that phase to the next entry). So
+    /// `["b", "c", "a"]` is the same connection turned one phase on.
     #[serde(default)]
     pub phases: Option<Vec<Terminal>>,
     /// Active power in watts: a total or one value per phase.
@@ -1456,7 +1507,18 @@ impl Load {
         }
     }
 
-    /// The same element connected to the given phases only.
+    /// The same element connected to the given phases, in this order (see [`Load::phases`]):
+    /// one phase for a single-phase element, b, c, a for a connection turned one phase on.
+    ///
+    /// ```
+    /// use gridflow::model::{Load, PowerSpec, Terminal::{A, B, C}};
+    /// use gridflow::units::{Vars, Watts};
+    ///
+    /// let mut house = Load::new(40, 3, Watts(0.0), Vars(0.0));
+    /// house.p = PowerSpec::PerPhase(vec![3000.0, 500.0, 200.0]);
+    /// let turned = house.on(&[B, C, A]); // the 3 kW now load phase b
+    /// # assert_eq!(turned.phases, Some(vec![B, C, A]));
+    /// ```
     #[must_use]
     pub fn on(mut self, phases: &[Terminal]) -> Load {
         self.phases = Some(phases.to_vec());

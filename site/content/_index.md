@@ -105,11 +105,15 @@ a = "Yes. grid.estimate(taps=True) estimates them from one snapshot; grid.estima
 
 [[extra.faq]]
 q = "How do I compare a state estimate with field measurements?"
-a = "Pass held_out=[meter ids]: those meters stay out of the fit and estimate.held_out reports the mean absolute, RMS and largest voltage error in volts."
+a = "Pass held_out=[meter ids]: those meters stay out of the fit and estimate.held_out reports the mean absolute, RMS and largest voltage error in volts. On a recorded week of a real feeder, estimated taps bring the mean error at held-out meters from 6.24 V to 0.96 V at 277 V."
+
+[[extra.faq]]
+q = "How do I move a house to other phases?"
+a = "List its phases in another order: \"phases\": [\"b\", \"c\", \"a\"] turns a three-phase connection one phase on. Its per-phase powers and batch profiles stay as they are."
 
 [[extra.faq]]
 q = "Can I open a CGMES model that has only the equipment profile?"
-a = "Yes. Switches, taps and shunts take their normal state, loads start at zero and every filled value is listed in grid.assumptions; supply operating points as batch profiles."
+a = "Yes. Switches, taps and shunts take their normal state, loads start at zero and every filled value is listed in grid.assumptions; supply operating points as batch profiles. In Rust, enable the feature cim."
 
 [[extra.faq]]
 q = "How do I check neutral loading?"

@@ -639,9 +639,25 @@ fn measurement(c: &mut Check, nodes: &HashMap<Id, &Node>, ends: &HashMap<Id, (K,
         }
     };
     match *m {
-        Measurement::Voltage { node, terminal, u, sigma, angle_rad, .. } => {
+        Measurement::Voltage { node, terminal, connection, u, sigma, angle_rad, .. } => {
             let found = c.node(nodes, k, id, "node", node);
             terminal_on(c, found, terminal, false);
+            if let (Connection::Delta, Some(n)) = (connection, found) {
+                let missing = Terminal::PHASES.into_iter().find(|&t| {
+                    let wanted = terminal.is_none_or(|from| from.next_phase() == Some(t));
+                    wanted && !n.terminals.contains(&t)
+                });
+                if let Some(t) = missing {
+                    c.push(
+                        k,
+                        Some(id),
+                        Some("connection"),
+                        "unknown_terminal",
+                        format!("node {} has no phase {t} for this line-to-line voltage", n.id),
+                        "measure between two phases of the node: terminal a is a-b, b is b-c, c is c-a",
+                    );
+                }
+            }
             c.non_negative(k, id, "u_v", u.0);
             c.positive(k, id, "sigma_v", sigma.0);
             if let Some(a) = angle_rad {

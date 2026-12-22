@@ -14,9 +14,9 @@
 //!
 //! A [`Grid`] is built from a [`Model`] or read from gridflow's JSON, Power Grid Model input,
 //! [`pandapower`] JSON, [`simbench`] CSV, a MATPOWER case ([`Grid::from_matpower`]) or a
-//! CGMES model (`Grid::from_cgmes`, feature `cim`). It is validated once, every problem reported at
-//! once, and solved as often as needed: symmetric or asymmetric, one scenario or a [`Batch`],
-//! whose scenarios may also switch branches ([`BranchProfile`]) and change line parameters
+//! CGMES model (`Grid::from_cgmes`, with the feature `cim`). It is validated once, every problem
+//! reported at once, and solved as often as needed: symmetric or asymmetric, one scenario or a
+//! [`Batch`], whose scenarios may also switch branches ([`BranchProfile`]) and change line parameters
 //! ([`LineProfile`]). Every node is a set of conductor terminals (a, b, c, n); neutral and
 //! earthing are modelled, never assumed. Generators can follow a grid-code
 //! [`Control`](model::Control) (cos φ, cos φ(P), Q(U), P(U)); a [`Regulator`] moves a
@@ -32,6 +32,13 @@
 //! [`Simulation`] steps through time with tap changer delays, batteries and transformer
 //! temperatures, the caller's own control running between the steps. A result either converged
 //! within the tolerance or is an [`Error`] that says why.
+//!
+//! # Features
+//!
+//! None is on by default.
+//!
+//! - `cim`: read CGMES models (IEC CIM/XML) with `Grid::from_cgmes`; adds the dependencies
+//!   cim-kit and quick-xml.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

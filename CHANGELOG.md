@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.21.0 (2026-12-22)
+
+**Results change: no.**
+
+### Added
+
+- Line-to-line voltage readings: `"connection": "delta"` on a voltage measurement
+  (`Measurement::line_voltage`), for one pair of phases or all three, with angle, in batches,
+  held out and with taps. Their rows have the quantity `u_ll` (`Quantity::Ull`).
+- Evidence on a recorded feeder: taps and held-out voltage errors on a week of the SoCal 28-Bus
+  dataset, asserted by `tests/socal.rs`, rebuilt by `oracle/socal.py`.
+- The order of a load's or generator's `phases` is documented as its wiring and tested: listing
+  b, c, a turns a house connection, in wye and delta, single solves and batches.
+
+### Changed
+
+- The CGMES reader (`cim`) is off by default: add `features = ["cim"]` to use
+  `Grid::from_cgmes`. The default build no longer depends on cim-kit and quick-xml and compiles
+  faster; a linked WebAssembly module that never reads CGMES keeps its size. The Python package
+  and the command line still read CGMES.
+- `Measurement::Voltage` has the field `connection`; struct literals need
+  `connection: Connection::Wye`.
+
 ## 0.20.0 (2026-12-20)
 
 **Results change: yes, for estimates only.** NaN in a measurement profile is a missing

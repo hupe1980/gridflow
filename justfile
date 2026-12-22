@@ -19,15 +19,16 @@ doctor:
     rustup target list --installed | grep -q '^wasm32-wasip1' && echo "ok       wasm32-wasip1" || echo "missing  rustup target add wasm32-wasip1 wasm32-unknown-unknown"
 
 test:
-    cargo test --locked
-    cargo +1.88.0 test --locked
+    cargo test --locked --all-features
+    cargo +1.88.0 test --locked --all-features
 
 lint:
     cargo fmt --all -- --check
     cargo clippy --locked --all-targets --all-features -- -D warnings
     # As docs.rs builds it: nightly, every feature, `--cfg docsrs`.
     RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo +nightly doc --locked --all-features --no-deps
-    # The crate as published builds on its own (dirty: a local tree has uncommitted work).
+    # The crate as published builds on its own with its default features (dirty: a local tree
+    # has uncommitted work).
     tools/check-crate.sh --allow-dirty
 
 fmt:
@@ -39,10 +40,10 @@ wasm:
     cargo build --locked --lib --target wasm32-unknown-unknown
     CARGO_TARGET_WASM32_WASIP1_RUNNER="node --no-warnings tools/wasi.mjs" cargo test --locked --target wasm32-wasip1 --test portable
 
-# Regenerate the oracle data in tests/data (Power Grid Model, OpenDSS, pandapower) and check
-# its bundled networks and SimBench against pandapower, and MATPOWER cases against MATPOWER's
-# equations, and CGMES conformity models against their published results when
-# CGMES_CONFORMITY names them (needs uv).
+# Regenerate the oracle data in tests/data (Power Grid Model, OpenDSS, pandapower) and the
+# recorded SoCal feeder (a 350 MB download). Check pandapower's bundled networks and SimBench
+# against pandapower, MATPOWER cases against MATPOWER's equations, and CGMES conformity models
+# against their published results when CGMES_CONFORMITY names them (needs uv).
 oracle:
     uv sync -q --project oracle --reinstall-package gridflow
     uv run --project oracle python oracle/generate.py
@@ -51,6 +52,8 @@ oracle:
     uv run --project oracle python oracle/phase_shift.py
     uv run --project oracle python oracle/estimation.py
     uv run --project oracle python oracle/taps.py
+    cd oracle && uv run python -m unittest -q test_socal
+    uv run --project oracle python oracle/socal.py
     uv run --project oracle python oracle/short_circuit.py
     uv run --project oracle python oracle/hosting.py
     uv run --project oracle python oracle/sensitivity.py
